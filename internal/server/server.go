@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log/slog"
@@ -40,20 +41,46 @@ type Server struct {
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
+	return newServer(cfg, ws, db, ix, log, secret.New(filepath.Join(cfg.Workspace, ".cowrite")))
+}
+
+// newServer takes the secret store explicitly so tests can keep it off the
+// OS keyring.
+func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger, secrets *secret.Store) *Server {
 	return &Server{
 		cfg: cfg, ws: ws, db: db, ix: ix, log: log,
 		renderer: render.New(),
-		secrets:  secret.New(filepath.Join(cfg.Workspace, ".cowrite")),
+		secrets:  secrets,
 		jobs:     newJobRegistry(),
 		history:  history.New(filepath.Join(cfg.Workspace, ".cowrite"), db),
 		events:   newEventBus(),
-		bridge:   bridge.New(),
+		bridge:   bridge.NewWithToken(pairingToken(secrets, log)),
 	}
+}
+
+// secretBridgeToken names the stored pairing token.
+const secretBridgeToken = "bridge-pairing"
+
+// pairingToken returns the extension pairing token kept from an earlier
+// run, minting and storing one the first time. Keeping it means the
+// extension stays paired across restarts instead of asking for a new code
+// every time the app starts.
+func pairingToken(secrets *secret.Store, log *slog.Logger) string {
+	if t, err := secrets.Get(secretBridgeToken); err == nil && bridge.ValidToken(t) {
+		return t
+	}
+	t := bridge.NewToken()
+	if err := secrets.Set(secretBridgeToken, t); err != nil {
+		// Still usable for this run; the user re-pairs after a restart.
+		log.Warn("could not store extension pairing token", "err", err)
+	}
+	return t
 }
 
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
+	r.Use(s.guard)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/posts", s.handleListPosts)
@@ -113,11 +140,17 @@ func (s *Server) Handler() http.Handler {
 	return r
 }
 
-// staticHandler serves the UI from disk in dev mode so the frontend can be
-// rebuilt without restarting, and from the embedded copy otherwise.
+// devAssetsDir is where the UI lives in the source tree, relative to the
+// repository root that `cowrite --dev` is run from.
+const devAssetsDir = "internal/server/assets"
+
+// staticHandler serves the UI from disk in dev mode so edits to the
+// frontend show up on reload without rebuilding, and from the embedded
+// copy otherwise.
 func (s *Server) staticHandler() http.Handler {
 	if s.cfg.Dev {
-		return http.FileServer(http.Dir("web/dist"))
+		s.log.Info("serving web UI from disk", "dir", devAssetsDir)
+		return http.FileServer(http.Dir(devAssetsDir))
 	}
 	sub, err := fs.Sub(assetsFS, "assets")
 	if err != nil {
@@ -127,7 +160,9 @@ func (s *Server) staticHandler() http.Handler {
 	return http.FileServer(http.FS(sub))
 }
 
-func (s *Server) ListenAndServe() error {
+// ListenAndServe serves until ctx is cancelled, then shuts down gracefully:
+// in-flight requests (a save, a publish) get a few seconds to finish.
+func (s *Server) ListenAndServe(ctx context.Context) error {
 	if s.cfg.IsExposed() {
 		s.log.Warn("cowrite is bound beyond loopback and has NO authentication; "+
 			"anyone who can reach this address can read and publish your posts",
@@ -140,8 +175,29 @@ func (s *Server) ListenAndServe() error {
 	}
 	s.log.Info("cowrite listening", "url", "http://"+s.cfg.Addr(),
 		"workspace", s.cfg.Workspace)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
+
+	stopSweep := s.jobs.startSweeper(time.Minute)
+	defer stopSweep()
+
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+
+	select {
+	case err := <-errc:
+		if err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+	}
+
+	s.log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Long-lived streams (SSE, the extension socket) never finish on their
+	// own, so a timeout here is expected; close them rather than wait.
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
 	}
 	return nil
 }

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/corollad/cowrite/internal/ai"
@@ -86,10 +88,14 @@ func run() error {
 
 	srv := server.New(cfg, ws, db, ix, log)
 
+	// Ctrl+C or a service manager's SIGTERM ends the run through the
+	// deferred cleanup below (closing the index, flushing logs) instead of
+	// killing the process mid-write.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// Watch the workspace so edits made in another editor show up here,
 	// and tell any open browser about them.
-	ctx, stopWatch := context.WithCancel(context.Background())
-	defer stopWatch()
 	watcher := index.NewWatcher(ix, ws, func(c index.Change) {
 		log.Info("file changed on disk", "path", c.RelPath, "kind", c.Kind)
 		srv.Publish("file", c)
@@ -107,5 +113,5 @@ func run() error {
 		}
 	}()
 
-	return srv.ListenAndServe()
+	return srv.ListenAndServe(ctx)
 }

@@ -49,9 +49,9 @@ make build
 **环境**
 - 8 套配色：纸白、米黄、薄荷、淡绿、天青、深褐、极夜、墨蓝
 - 三种写作模式：Markdown 源码、富文本所见即所得、无干扰专注
-- 环境音：雨声、海浪、溪流、森林、风声，真实田野录音循环播放
-- 录音来自 radio aporee 声音地图，CC 授权，来源见 `sounds/CREDITS.md`
-- 想加自己的录音，界面上直接拖进去或选文件，也可放进 `~/cowrite/.cowrite/sounds/`
+- 环境音：循环播放你自己的录音（mp3 / ogg / wav / m4a / flac / opus），无缝衔接
+- 程序不自带音频。界面上直接拖进去或选文件，也可放进 `~/cowrite/.cowrite/sounds/`
+- 文件名是 `rain` / `waves` / `stream` / `forest` / `wind` 时显示为雨声、海浪、溪流、森林、风声
 
 **排版**
 - 代码高亮、表格、公式、Mermaid 图表，全部纯 Go 渲染，不需要 Node
@@ -80,7 +80,9 @@ make build
 ## 安全
 
 - 默认只绑 `127.0.0.1`。这个服务没有登录机制，不要绑到 `0.0.0.0`
-- 扩展用的 WebSocket 会校验来源和配对码，防止你访问的任意网页连上来读文章、以你的身份发内容
+- 所有请求校验 Host（防 DNS rebinding）；会改数据的请求还校验 Origin 和 Content-Type（防 CSRF）。你访问的网页没法借浏览器调用本机接口
+- 页面带 CSP，只执行本程序自己的脚本；文章里的原始 HTML 在富文本模式下还会先清洗，`<script>`、`onerror` 之类不会执行
+- 扩展用的 WebSocket 会校验来源和配对码，防止你访问的任意网页连上来读文章、以你的身份发内容。配对码存在系统钥匙串里，重启后不用重新配对
 - API 密钥走系统钥匙串，没有钥匙串时降级到 0600 权限的文件
 - 语音音频转写完即丢，不落盘
 
@@ -100,4 +102,7 @@ make vet
 make release   # 交叉编译 macOS / Linux / Windows
 ```
 
-Go ≥ 1.26.4（公式库要求）。前端是原生 TypeScript，没有构建步骤。
+Go ≥ 1.26.4（公式库要求）。前端是原生 JavaScript（`internal/server/assets/` 下的
+`index.html` + `app.js` + `app.css`），没有构建步骤；`--dev` 直接读磁盘上的前端文件，改完刷新即可。
+
+`make` 默认用 PATH 里的 `go`，可用 `make GO=/path/to/go build` 指定。CI 在 Linux / macOS / Windows 上跑 vet 和测试。

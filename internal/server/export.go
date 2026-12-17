@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -55,8 +57,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
-		doc := fmt.Sprintf(printableHTML, htmlEscape(p.Title), res.CSS, res.HTML)
+		doc := fmt.Sprintf(printableHTML, htmlEscape(p.Title), res.CSS, res.HTML, printScript)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", printablePolicy)
 		_, _ = w.Write([]byte(doc))
 
 	case "html":
@@ -111,12 +114,22 @@ body { max-width: 760px; margin: 0 auto; padding: 0 16px; }
 <body>
 <div class="hint">在打印对话框里选择「存储为 PDF」即可导出。未自动弹出时按 ⌘P / Ctrl+P。</div>
 %s
-<script>
-  addEventListener('load', () => setTimeout(() => window.print(), 400));
-</script>
+<script>%s</script>
 </body>
 </html>
 `
+
+// printScript opens the print dialog. It is the one inline script cowrite
+// serves, allowed by hash so the post HTML on the same page still cannot
+// run any script of its own.
+const printScript = `addEventListener('load', () => setTimeout(() => window.print(), 400));`
+
+var printablePolicy = func() string {
+	sum := sha256.Sum256([]byte(printScript))
+	hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	return strings.Replace(contentSecurityPolicy,
+		"script-src 'self'", "script-src "+hash, 1)
+}()
 
 func setDownloadHeaders(w http.ResponseWriter, filename, contentType string) {
 	w.Header().Set("Content-Type", contentType)

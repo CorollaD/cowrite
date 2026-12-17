@@ -249,6 +249,10 @@ cowrite --help                           # 看全部参数
 同一个网络里的任何人都能打开你的文章、用你的 AI 额度、
 以你的身份往各平台发内容。
 
+另外，为了防 DNS rebinding，服务只认用 IP、`localhost` 或 `--host` 指定的名字来访问。
+绑了 `0.0.0.0` 之后用 `http://192.168.x.x:8080` 能打开，
+用 `http://mymac.local:8080` 这类主机名会返回 403——要用主机名，就把 `--host` 设成它。
+
 真要在服务器上跑给自己远程用，正确做法是**保持默认绑定，用 SSH 隧道**：
 
 ```bash
@@ -341,7 +345,12 @@ make release        # 交叉编译全部五个平台，产物在 dist/
 ```
 
 不用装 C 编译器——SQLite 用的是纯 Go 实现，`CGO_ENABLED=0`。
-前端是原生 TypeScript，没有构建步骤，也不需要 Node。
+前端是原生 JavaScript（ES module），没有构建步骤，也不需要 Node。
+页面在 `internal/server/assets/`：`index.html` 是结构，样式和逻辑分别在 `app.css`、`app.js`。
+改前端时用 `./bin/cowrite --dev`（在仓库根目录运行）直接读磁盘上的文件，刷新浏览器即可，不用重新编译。
+
+`make` 默认用 PATH 里的 `go`；如果模块缓存里已经有本平台的 Go 1.26 工具链，会优先用它。
+想指定别的 Go，用 `make GO=/path/to/go build`。
 
 ---
 

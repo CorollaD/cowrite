@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/corollad/cowrite/internal/ai"
 	"github.com/go-chi/chi/v5"
@@ -27,19 +28,28 @@ type aiJob struct {
 	req    ai.Request
 	client *ai.Client
 	cancel context.CancelFunc
+	added  time.Time
 }
+
+// jobTTL bounds how long a prepared job waits for its EventSource. The
+// browser opens the stream immediately, so a job still waiting after this
+// was abandoned (tab closed, network dropped) and is only holding memory
+// and an API key.
+const jobTTL = 2 * time.Minute
 
 type jobRegistry struct {
 	mu   sync.Mutex
 	jobs map[string]*aiJob
+	now  func() time.Time
 }
 
 func newJobRegistry() *jobRegistry {
-	return &jobRegistry{jobs: make(map[string]*aiJob)}
+	return &jobRegistry{jobs: make(map[string]*aiJob), now: time.Now}
 }
 
 func (r *jobRegistry) add(id string, j *aiJob) {
 	r.mu.Lock()
+	j.added = r.now()
 	r.jobs[id] = j
 	r.mu.Unlock()
 }
@@ -49,6 +59,9 @@ func (r *jobRegistry) take(id string) (*aiJob, bool) {
 	defer r.mu.Unlock()
 	j, ok := r.jobs[id]
 	delete(r.jobs, id)
+	if ok && r.now().Sub(j.added) > jobTTL {
+		return nil, false
+	}
 	return j, ok
 }
 
@@ -63,6 +76,46 @@ func (r *jobRegistry) cancel(id string) bool {
 		}
 	}
 	return ok
+}
+
+// sweep drops jobs that were never streamed and returns how many it removed.
+func (r *jobRegistry) sweep() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for id, j := range r.jobs {
+		if r.now().Sub(j.added) > jobTTL {
+			delete(r.jobs, id)
+			if j.cancel != nil {
+				j.cancel()
+			}
+			n++
+		}
+	}
+	return n
+}
+
+func (r *jobRegistry) size() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.jobs)
+}
+
+// startSweeper sweeps every interval until the returned stop is called.
+func (r *jobRegistry) startSweeper(every time.Duration) (stop func()) {
+	t := time.NewTicker(every)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-t.C:
+				r.sweep()
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() { t.Stop(); close(done) }
 }
 
 // newJobID mints an id for a prepared streaming job.

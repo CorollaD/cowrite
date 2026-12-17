@@ -28,8 +28,8 @@ func (s *Server) soundsDir() string {
 	return filepath.Join(s.cfg.Workspace, ".cowrite", "sounds")
 }
 
-// handleListSounds reports audio files the user dropped into the workspace,
-// so their own recordings sit alongside the synthesised ones.
+// handleListSounds reports the audio files in the workspace sounds
+// directory. cowrite ships no audio of its own: these are all the user's.
 func (s *Server) handleListSounds(w http.ResponseWriter, r *http.Request) {
 	dir := s.soundsDir()
 	entries, err := os.ReadDir(dir)

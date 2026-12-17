@@ -1,0 +1,2561 @@
+import {
+  EditorView, basicSetup, markdown,
+  syntaxHighlighting, tagHighlighter, tags,
+  Decoration, ViewPlugin, MatchDecorator, WidgetType, keymap, Prec,
+} from './vendor/codemirror.js';
+
+// A pasted image arrives as a base64 data URI, thousands of characters on
+// one line, which buries the text around it. Show it as a small label
+// instead. The document is unchanged: this only affects display, and the
+// range is atomic so the cursor steps over it rather than into it.
+class DataUriWidget extends WidgetType {
+  constructor(mime, bytes) { super(); this.mime = mime; this.bytes = bytes; }
+  eq(other) { return other.mime === this.mime && other.bytes === this.bytes; }
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = 'cm-datauri';
+    const kb = this.bytes >= 1024 * 1024
+      ? (this.bytes / 1024 / 1024).toFixed(1) + ' MB'
+      : Math.max(1, Math.round(this.bytes / 1024)) + ' KB';
+    const kind = this.mime.startsWith('image/') ? '图片' : '内嵌数据';
+    el.textContent = `${kind} · ${this.mime.split('/')[1] || this.mime} · ${kb}`;
+    el.title = '内嵌的 base64 数据，已折叠显示，文件内容没有改动';
+    return el;
+  }
+  ignoreEvent() { return false; }
+}
+
+const dataUriMatcher = new MatchDecorator({
+  regexp: /data:([\w/+.-]+);base64,[A-Za-z0-9+/=]{120,}/g,
+  decoration: m => Decoration.replace({
+    widget: new DataUriWidget(m[1], Math.round((m[0].length - m[1].length) * 0.75)),
+  }),
+});
+
+const collapseDataUris = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = dataUriMatcher.createDeco(view); }
+  update(u) { this.decorations = dataUriMatcher.updateDeco(u, this.decorations); }
+}, {
+  decorations: v => v.decorations,
+  provide: plugin => EditorView.atomicRanges.of(
+    view => view.plugin(plugin)?.decorations || Decoration.none),
+});
+
+// Markdown tokens get plain class names rather than inline colours, so the
+// stylesheet decides how they look and every writing background can style
+// them through its own variables. Markup characters (#, **, >) are faded
+// so the text reads as prose rather than syntax.
+const markdownClasses = tagHighlighter([
+  { tag: tags.heading1, class: 'tok-h1' },
+  { tag: tags.heading2, class: 'tok-h2' },
+  { tag: tags.heading,  class: 'tok-h3' },
+  { tag: tags.strong, class: 'tok-strong' },
+  { tag: tags.emphasis, class: 'tok-em' },
+  { tag: tags.strikethrough, class: 'tok-strike' },
+  { tag: tags.link, class: 'tok-link' },
+  { tag: tags.url, class: 'tok-url' },
+  { tag: tags.monospace, class: 'tok-code' },
+  { tag: tags.quote, class: 'tok-quote' },
+  { tag: tags.contentSeparator, class: 'tok-hr' },
+  { tag: tags.processingInstruction, class: 'tok-mark' },
+  { tag: tags.labelName, class: 'tok-label' },
+  { tag: tags.comment, class: 'tok-comment' },
+]);
+
+const $ = s => document.querySelector(s);
+
+// CodeMirror replaces the textarea, but the rest of the app was written
+// against `value`, `selectionStart` and `selectionEnd`. Exposing those on
+// the view keeps thirty call sites unchanged and keeps the editor
+// swappable later.
+function createEditor(mount, { onInput, onBlur, onSelection }) {
+  const view = new EditorView({
+    parent: mount,
+    doc: '',
+    extensions: [
+      basicSetup,
+      markdown(),
+      syntaxHighlighting(markdownClasses),
+      collapseDataUris,
+      EditorView.lineWrapping,
+      EditorView.updateListener.of(u => {
+        if (u.docChanged) onInput?.();
+        if (u.docChanged || u.selectionSet) onSelection?.();
+      }),
+      // High precedence: the default keymap binds Mod-i to selecting the
+      // parent syntax node, which would swallow italic.
+      Prec.high(keymap.of([
+        { key: 'Mod-b', run: () => formatCommand('bold') },
+        { key: 'Mod-i', run: () => formatCommand('italic') },
+        { key: 'Mod-u', run: () => formatCommand('underline') },
+        { key: 'Mod-Shift-x', run: () => formatCommand('strike') },
+        { key: 'Mod-e', run: () => formatCommand('code') },
+        { key: 'Mod-k', run: () => formatCommand('link') },
+      ])),
+      EditorView.domEventHandlers({ blur: () => { onBlur?.(); } }),
+    ],
+  });
+
+  return {
+    view,
+    get value() { return view.state.doc.toString(); },
+    set value(text) {
+      if (text === this.value) return;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+      });
+    },
+    get selectionStart() { return view.state.selection.main.from; },
+    get selectionEnd() { return view.state.selection.main.to; },
+    setSelectionRange(from, to) {
+      const max = view.state.doc.length;
+      view.dispatch({
+        selection: { anchor: Math.min(from, max), head: Math.min(to, max) },
+      });
+    },
+    focus() { view.focus(); },
+    // Kept so existing display toggles still work on the container.
+    style: mount.style,
+    addEventListener() {},   // input and blur are wired above
+  };
+}
+
+const listEl = $('#list'), statusEl = $('#status'),
+      wordsEl = $('#words'), emptyEl = $('#empty'), panesEl = $('#panes'),
+      previewEl = $('#preview'), themeSel = $('#theme'), toastEl = $('#toast');
+
+let theme = localStorage.getItem('cw.theme') || 'default';
+let renderTimer = null;
+
+const editor = createEditor($('#editor'), {
+  onInput: () => handleEditorInput(),
+  onBlur: () => save(),
+  onSelection: () => syncFormatState(),
+});
+
+// Scroll sync between the markdown source and the preview.
+//
+// The server tags each preview block with the source line it starts on
+// (data-line). Positions between two tagged blocks are interpolated, so
+// untagged content such as code blocks and diagrams still tracks smoothly.
+// Whichever side the user scrolls leads; the other side's scroll events are
+// ignored until the leader has been still for a moment, or the two would
+// chase each other.
+const scrollSync = (() => {
+  const view = editor.view, scroller = view.scrollDOM;
+  let anchors = [];        // [{ line, top }], ascending in both
+  let lead = null, leadTimer = 0, frame = 0;
+
+  const claim = side => {
+    lead = side;
+    clearTimeout(leadTimer);
+    leadTimer = setTimeout(() => { lead = null; }, 150);
+  };
+  const later = fn => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(fn);
+  };
+
+  // Maps a value of one key to the other by interpolating between the
+  // anchors on either side of it.
+  function interpolate(key, val, out) {
+    if (!anchors.length) return 0;
+    let lo = 0, hi = anchors.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (anchors[mid][key] <= val) lo = mid; else hi = mid - 1;
+    }
+    const a = anchors[lo], b = anchors[lo + 1];
+    if (!b || b[key] === a[key]) return a[out];
+    const t = Math.min(1, Math.max(0, (val - a[key]) / (b[key] - a[key])));
+    return a[out] + t * (b[out] - a[out]);
+  }
+
+  function measure() {
+    const doc = previewDoc();
+    anchors = [];
+    if (!doc) return;
+    const y = doc.defaultView.scrollY;
+    const list = [{ line: 1, top: 0 }];
+    for (const el of doc.querySelectorAll('[data-line]')) {
+      const line = +el.dataset.line;
+      const top = el.getBoundingClientRect().top + y;
+      const prev = list[list.length - 1];
+      // A nested block shares its parent's line; floated or positioned
+      // content can sit above what precedes it. Either would break the
+      // ordering the interpolation relies on.
+      if (line <= prev.line || top < prev.top) continue;
+      list.push({ line, top });
+    }
+    const root = doc.querySelector('.cw-root');
+    const end = root ? root.getBoundingClientRect().bottom + y : doc.body.scrollHeight;
+    list.push({
+      line: view.state.doc.lines + 1,
+      top: Math.max(end, list[list.length - 1].top),
+    });
+    anchors = list;
+  }
+
+  // The source line at the top of the editor, with the fraction of it
+  // already scrolled past.
+  function editorLine() {
+    const y = scroller.getBoundingClientRect().top - view.documentTop;
+    if (y <= 0) return 1;
+    const block = view.lineBlockAtHeight(y);
+    const first = view.state.doc.lineAt(block.from).number;
+    const last = view.state.doc.lineAt(block.to).number;
+    const t = Math.min(1, Math.max(0, (y - block.top) / (block.height || 1)));
+    return first + t * (last - first + 1);
+  }
+
+  function scrollEditorTo(line) {
+    const doc = view.state.doc;
+    const n = Math.min(doc.lines, Math.max(1, Math.floor(line)));
+    const block = view.lineBlockAt(doc.line(n).from);
+    const target = block.top + Math.min(1, line - n) * block.height;
+    const current = scroller.getBoundingClientRect().top - view.documentTop;
+    scroller.scrollTop += target - current;
+  }
+
+  function toPreview() {
+    const doc = previewDoc();
+    if (!doc) return;
+    const top = scroller.scrollTop <= 0 ? 0 : interpolate('line', editorLine(), 'top');
+    doc.defaultView.scrollTo(0, top);
+  }
+
+  function toEditor() {
+    const doc = previewDoc();
+    if (!doc) return;
+    const y = doc.defaultView.scrollY;
+    if (y <= 0) scroller.scrollTop = 0;
+    else scrollEditorTo(interpolate('top', y, 'line'));
+  }
+
+  scroller.addEventListener('scroll', () => {
+    if (lead === 'preview') return;
+    claim('editor');
+    later(toPreview);
+  }, { passive: true });
+
+  return {
+    // Called with each new preview document, whose window is new too.
+    attach(win) {
+      win.addEventListener('scroll', () => {
+        if (lead === 'editor') return;
+        claim('preview');
+        later(toEditor);
+      }, { passive: true });
+      // Images change the layout as they arrive.
+      win.document.addEventListener('load', e => {
+        if (e.target.tagName === 'IMG') this.refresh();
+      }, true);
+    },
+    // After the preview's content or size changes, the editor leads: it is
+    // where the writing happens.
+    refresh() {
+      measure();
+      if (lead === 'preview') return;
+      later(toPreview);
+    },
+  };
+})();
+
+let current = null;   // { id, hash }
+let saveTimer = null;
+let dirty = false;
+
+const api = async (method, path, body) => {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, data });
+  return data;
+};
+
+// Counting lives on the server so the editor, the post list and the
+// stats panel can never disagree. A local estimate keeps the toolbar
+// responsive between round trips.
+const estimateWords = t => (t
+  .replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/g, '')
+  .replace(/\]\([^)\s]*\)/g, ']')
+  .match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[A-Za-z0-9]+/g) || []).length;
+
+async function refreshList() {
+  const posts = await api('GET', '/posts');
+  listEl.innerHTML = '';
+  for (const p of posts) {
+    const el = document.createElement('div');
+    el.className = 'item' + (current?.id === p.id ? ' active' : '');
+    el.innerHTML = `<div class="t"></div><div class="m"></div>`;
+    el.querySelector('.t').textContent = p.title || '无标题';
+    el.querySelector('.m').textContent =
+      `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}`;
+    el.onclick = () => open(p.id);
+
+    const del = document.createElement('button');
+    del.className = 'item-del';
+    del.textContent = '×';
+    del.title = '删除';
+    del.onclick = e => {
+      e.stopPropagation();   // do not open the post we are removing
+      deletePost(p);
+    };
+    el.append(del);
+
+    listEl.append(el);
+  }
+  $('#postCount').textContent = posts.length || '';
+}
+
+async function deletePost(p) {
+  const name = p.title || '无标题';
+  // Two separate outcomes, so the wording says exactly which one happens.
+  const purge = confirm(
+    `删除「${name}」\n\n` +
+    `确定 = 连同 .md 文件一起删除\n` +
+    `取消 = 只从列表移除，文件保留在 ${p.path}`
+  );
+  try {
+    await api('DELETE', `/posts/${p.id}${purge ? '?purge=1' : ''}`);
+  } catch (err) {
+    toast('删除失败：' + err.message);
+    return;
+  }
+  if (current?.id === p.id) {
+    current = null;
+    panesEl.style.display = 'none';
+    document.body.classList.remove('editing');
+    emptyEl.style.display = '';
+    setStatus('选择或新建一篇文章');
+    updateAIButtons();
+  }
+  await refreshList();
+  toast(purge ? '已删除文件' : '已从列表移除，文件仍在');
+}
+
+async function open(id) {
+  if (dirty) await save();
+  const p = await api('GET', `/posts/${id}`);
+  current = { id: p.id, hash: p.hash };
+  editor.value = p.body;
+  panesEl.style.display = '';
+  document.body.classList.add('editing');
+  emptyEl.style.display = 'none';
+  dirty = false;
+  externalPending = false;
+  setStatus('已保存');
+  updateWords();
+  renderPreview();
+  updateAIButtons();
+  if (mode === 'rich') showRich();
+  refreshList();
+}
+
+async function save() {
+  if (!current || !dirty) return;
+  clearTimeout(saveTimer);
+  setStatus('保存中…');
+  try {
+    const p = await api('PUT', `/posts/${current.id}`, {
+      body: editor.value,
+      baseHash: current.hash,
+    });
+    current.hash = p.hash;
+    dirty = false;
+    externalPending = false;
+    setStatus('已保存');
+    refreshList();
+  } catch (err) {
+    if (err.status === 409) {
+      // The file changed underneath us. Never silently overwrite.
+      setStatus('文件已在外部修改', true);
+      const keepMine = confirm(
+        '这个文件在别处被改过了。\n\n' +
+        '确定 = 用编辑器里的版本覆盖磁盘\n' +
+        '取消 = 丢弃编辑器内容，载入磁盘版本'
+      );
+      if (keepMine) {
+        current.hash = err.data.diskHash;
+        dirty = true;
+        return save();
+      }
+      editor.value = err.data.diskBody;
+      current.hash = err.data.diskHash;
+      dirty = false;
+      setStatus('已载入磁盘版本');
+      updateWords();
+    } else {
+      setStatus('保存失败：' + err.message, true);
+    }
+  }
+}
+
+function setStatus(text, warn = false) {
+  statusEl.textContent = text;
+  statusEl.className = warn ? 'warn' : '';
+}
+let statsTimer = null, lastStats = null;
+
+function updateWords() {
+  // Show the estimate at once, then reconcile with the server.
+  wordsEl.textContent = estimateWords(editor.value) + ' 字';
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(refreshStats, 500);
+}
+
+async function refreshStats() {
+  try {
+    lastStats = await api('POST', '/stats', { body: editor.value });
+  } catch {
+    return; // keep the estimate rather than blanking the count
+  }
+  const goal = Number(localStorage.getItem('cw.goal') || 0);
+  wordsEl.textContent = goal > 0
+    ? `${lastStats.words} / ${goal} 字`
+    : `${lastStats.words} 字`;
+  if (statsDlg.open) renderStats();
+}
+
+// The preview document, once it has loaded one of our renders; null while
+// a new one is loading or after a link in it navigated the frame away.
+let previewLoading = false;
+function previewDoc() {
+  if (previewLoading) return null;
+  const doc = previewEl.contentDocument;
+  return doc && doc.getElementById('cw-style') ? doc : null;
+}
+
+previewEl.addEventListener('load', () => {
+  previewLoading = false;
+  const doc = previewDoc();
+  if (!doc) return;
+  scrollSync.attach(doc.defaultView);
+  scrollSync.refresh();
+});
+new ResizeObserver(() => scrollSync.refresh()).observe(previewEl);
+
+async function renderPreview() {
+  if (panesEl.style.display === 'none' || mode !== 'markdown') return;
+  try {
+    const r = await api('POST', '/render',
+      { body: editor.value, profile: 'preview', theme });
+    // srcdoc + sandbox: post styles cannot leak into the app, and post
+    // content cannot run script. allow-same-origin only lets the app reach
+    // in to update and scroll it; without allow-scripts nothing in the
+    // post can use that access.
+    // The preview is its own document, so the skin's colours are passed
+    // in: a white pane beside a sepia editor is jarring to write against.
+    const css = getComputedStyle(document.documentElement);
+    const bg = css.getPropertyValue('--panel').trim();
+    const fg = css.getPropertyValue('--text').trim();
+    const muted = css.getPropertyValue('--muted').trim();
+    const border = css.getPropertyValue('--border').trim();
+    const dark = ['dark', 'nord', 'ink'].includes(document.documentElement.dataset.skin);
+    const style =
+      `body{margin:0 auto;max-width:760px;padding:40px 44px 30vh;background:${bg};color:${fg};}` +
+      `${r.css}` +
+      // The theme's own colours are tuned for a light page, so on a dark
+      // skin they are overridden after the theme rather than before it,
+      // where they would lose on specificity and leave text unreadable.
+      (dark
+        ? `.cw-root,.cw-root h1,.cw-root h2,.cw-root h3,.cw-root h4,` +
+          `.cw-root strong,.cw-root p,.cw-root li,.cw-root td,.cw-root th` +
+          `{color:${fg};}` +
+          `.cw-root blockquote{background:transparent;color:${muted};}` +
+          `.cw-root th{background:${bg};}` +
+          `.cw-root code,.cw-root pre{background:${bg};color:${fg};}` +
+          `.cw-root th,.cw-root td,.cw-root hr{border-color:${border};}`
+        : '');
+    // Updating the loaded document in place keeps its scroll position;
+    // assigning srcdoc would reload it, jumping to the top on every key.
+    const doc = previewDoc();
+    if (doc) {
+      doc.getElementById('cw-style').textContent = style;
+      doc.body.innerHTML = r.html;
+      scrollSync.refresh();
+    } else {
+      previewLoading = true;
+      previewEl.srcdoc = `<!doctype html><meta charset="utf-8">` +
+        `<style id="cw-style">${style}</style>` + r.html;
+    }
+  } catch (err) {
+    setStatus('预览失败：' + err.message, true);
+  }
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  setTimeout(() => toastEl.classList.remove('show'), 1800);
+}
+
+function handleEditorInput() {
+  dirty = true;
+  setStatus('未保存');
+  updateWords();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 800);   // debounce
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(renderPreview, 250);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault(); } });
+
+async function newPost() {
+  const p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n' });
+  await refreshList();
+  await open(p.id);
+  // Rich text keeps its own DOM, so it has to be refilled before focusing.
+  if (mode === 'rich') {
+    await showRich();
+    richEl.focus();
+  } else {
+    editor.focus();
+  }
+}
+
+$('#new').onclick = newPost;
+$('#newInBar').onclick = newPost;
+$('#emptyNew').onclick = newPost;
+
+$('#toggle').onclick = () => {
+  document.body.classList.toggle('solo');
+  renderPreview();
+};
+
+themeSel.onchange = () => {
+  theme = themeSel.value;
+  localStorage.setItem('cw.theme', theme);
+  renderPreview();
+};
+
+$('#copy').onclick = async () => {
+  if (!current) return;
+  try {
+    const r = await api('POST', '/render',
+      { body: editor.value, profile: 'wechat', theme });
+    // Copy as text/html so the styling survives the paste into WeChat.
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([r.html], { type: 'text/html' }),
+      'text/plain': new Blob([r.html], { type: 'text/plain' }),
+    })]);
+    toast('已复制，去公众号编辑器粘贴');
+  } catch (err) {
+    toast('复制失败：' + err.message);
+  }
+};
+
+async function loadThemes() {
+  const list = await api('GET', '/themes');
+  themeSel.innerHTML = '';
+  for (const t of list) {
+    const o = document.createElement('option');
+    o.value = t.id;
+    o.textContent = t.name;
+    themeSel.append(o);
+  }
+  if (!list.some(t => t.id === theme)) theme = 'default';
+  themeSel.value = theme;
+}
+
+// ---- AI ----------------------------------------------------------------
+
+const resultEl = $('#result'), resultText = $('#resultText'),
+      resultTitle = $('#resultTitle'), dlg = $('#aiDialog'),
+      modelInput = $('#model'), modelList = $('#modelList'),
+      apiKeyInput = $('#apiKey'), aiState = $('#aiState');
+
+let providers = [], commands = [], aiCfg = null, voiceCfg = null;
+let pickedProvider = '', pickedVoiceProvider = '';
+let activeStream = null, activeJob = null, lastScope = null;
+
+for (const b of document.querySelectorAll('.dlg-tabs button')) {
+  b.onclick = () => {
+    for (const x of document.querySelectorAll('.dlg-tabs button')) x.classList.toggle('on', x === b);
+    for (const pane of document.querySelectorAll('.tabpane')) {
+      pane.hidden = pane.dataset.pane !== b.dataset.tab;
+    }
+  };
+}
+
+// Cards make the choice legible: which are free, and what each is for.
+function renderCards(box, picked, onPick, filter) {
+  box.innerHTML = '';
+  for (const p of providers) {
+    if (filter && !filter(p)) continue;
+    const el = document.createElement('div');
+    el.className = 'pcard' + (p.id === picked ? ' sel' : '');
+    el.innerHTML = '<div class="n"></div><div class="d"></div>';
+    const n = el.querySelector('.n');
+    n.textContent = p.name;
+    if (p.free) {
+      const t = document.createElement('span');
+      t.className = 'tag-free';
+      t.textContent = '免费';
+      n.append(t);
+    }
+    el.querySelector('.d').textContent = p.notes || '';
+    el.onclick = () => onPick(p);
+    box.append(el);
+  }
+}
+
+const canChat  = p => p.chat;
+const canVoice = p => p.voice;
+
+function setState(text, kind) {
+  aiState.textContent = text;
+  aiState.className = 'pill' + (kind ? ' ' + kind : '');
+}
+
+function describeState() {
+  if (!aiCfg || !aiCfg.baseURL || !aiCfg.model) { setState('未配置'); return; }
+  setState(aiCfg.model, 'ok');
+}
+
+async function loadAI() {
+  const r = await api('GET', '/ai/config');
+  providers = r.providers; commands = r.commands; aiCfg = r.config;
+  pickedProvider = aiCfg.providerId || '';
+
+  renderCards($('#providerCards'), pickedProvider, pickProvider, canChat);
+  modelInput.value = aiCfg.model || '';
+  syncKeyHint();
+  describeState();
+  updateAIButtons();
+  await loadVoice();
+}
+
+function pickProvider(p) {
+  pickedProvider = p.id;
+  renderCards($('#providerCards'), pickedProvider, pickProvider, canChat);
+  modelInput.value = p.models?.[0] || '';
+  modelList.innerHTML = '';
+  for (const m of (p.models || [])) {
+    const o = document.createElement('option');
+    o.value = m;
+    modelList.append(o);
+  }
+  syncKeyHint();
+}
+
+function syncKeyHint() {
+  const p = providers.find(x => x.id === pickedProvider);
+  apiKeyInput.placeholder = p?.auth === 'none'
+    ? '本地服务，不需要 key'
+    : (aiCfg?.hasKey && p?.id === aiCfg.providerId ? '已保存，留空则不修改' : '粘贴你的 API Key');
+}
+
+function updateAIButtons() {
+  const ready = aiCfg && aiCfg.baseURL && aiCfg.model;
+  for (const b of document.querySelectorAll('#ai button[data-cmd]')) {
+    b.disabled = !ready || !current;
+  }
+}
+
+$('#aiSettings').onclick = async () => {
+  await loadAI();
+  dlg.showModal();
+};
+
+$('#fetchModels').onclick = async () => {
+  setState('拉取中…');
+  try {
+    const models = await api('GET', '/ai/models');
+    modelList.innerHTML = '';
+    for (const m of models) {
+      const o = document.createElement('option');
+      o.value = m;
+      modelList.append(o);
+    }
+    setState(`${models.length} 个可用模型`, 'ok');
+  } catch (err) {
+    setState('拉取失败', 'bad');
+    toast(err.message);
+  }
+};
+
+$('#aiTest').onclick = async () => {
+  setState('测试中…');
+  try {
+    // A tiny real completion is the only honest check that key, base URL
+    // and model all work together.
+    const { jobId } = await api('POST', '/ai/run', { command: 'polish', text: '测试。' });
+    await new Promise((resolve, reject) => {
+      const es = new EventSource(`/api/ai/stream/${jobId}`);
+      let got = false;
+      es.addEventListener('delta', () => { got = true; es.close(); resolve(); });
+      es.addEventListener('done', () => { es.close(); got ? resolve() : reject(new Error('无响应')); });
+      es.addEventListener('error', e => { es.close(); reject(new Error(e.data || '连接失败')); });
+      setTimeout(() => { es.close(); got ? resolve() : reject(new Error('超时')); }, 25000);
+    });
+    setState('连接正常', 'ok');
+  } catch (err) {
+    setState('连接失败', 'bad');
+    toast(err.message);
+  }
+};
+
+$('#aiSave').onclick = async () => {
+  try {
+    aiCfg = await api('PUT', '/ai/config', {
+      providerId: pickedProvider,
+      model: modelInput.value.trim(),
+      apiKey: apiKeyInput.value,
+    });
+    apiKeyInput.value = '';
+    voiceCfg = await api('PUT', '/voice/config', {
+      providerId: pickedVoiceProvider,
+      model: $('#vModel').value.trim(),
+      language: $('#vLang').value.trim(),
+      vocabulary: $('#vVocab').value.trim(),
+      apiKey: $('#vKey').value,
+      volcAppId: $('#vVolcAppId').value.trim(),
+      volcCluster: $('#vVolcCluster').value.trim(),
+    });
+    $('#vKey').value = '';
+    describeState();
+    updateAIButtons();
+    toast('已保存');
+  } catch (err) {
+    toast('保存失败：' + err.message);
+  }
+};
+
+// The selected text, from whichever surface is being written in. In rich
+// text the selection lives in the page, not in the hidden markdown editor,
+// so reading the editor there gave a stale range or none at all, and a
+// command meant for one sentence ran on the whole article.
+function selectionScope() {
+  if (mode === 'rich') {
+    const r = richRange && richEl.contains(richRange.commonAncestorContainer) ? richRange.cloneRange() : null;
+    return r && r.toString().trim() ? { text: r.toString(), range: r } : null;
+  }
+  const start = editor.selectionStart, end = editor.selectionEnd;
+  const text = editor.value.slice(start, end);
+  return text.trim() ? { text, start, end } : null;
+}
+
+// Everything before the cursor, with the cursor as the insertion point.
+function cursorScope() {
+  if (mode === 'rich') {
+    const at = document.createRange();
+    if (richRange && richEl.contains(richRange.endContainer)) at.setStart(richRange.endContainer, richRange.endOffset);
+    else { at.selectNodeContents(richEl); at.collapse(false); }
+    at.collapse(true);
+    const before = document.createRange();
+    before.setStart(richEl, 0);
+    before.setEnd(at.startContainer, at.startOffset);
+    return { text: before.toString(), range: at, append: true };
+  }
+  const end = editor.selectionEnd;
+  return { text: editor.value.slice(0, end), start: end, end, append: true };
+}
+
+// Pick the text a command runs on: its selection, the text before the
+// cursor, or the whole document.
+function textFor(scope) {
+  const whole = { text: editor.value, start: 0, end: editor.value.length };
+  if (scope === 'selection') return selectionScope() || whole;
+  if (scope === 'cursor') return cursorScope();
+  return { ...whole, readonly: true };
+}
+
+// Puts a result where its rich-text range was. The result is markdown, so
+// it is rendered first; a one-line result goes in without its paragraph,
+// or replacing a few words would split the paragraph around them.
+async function insertIntoRich(range, md) {
+  const { html } = await api('POST', '/render', { body: md, profile: 'generic', theme });
+  const out = md.trim().includes('\n') ? html : html.trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
+  richEl.focus();
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  exec('insertHTML', out);
+}
+
+async function runCommand(id) {
+  const cmd = commands.find(c => c.id === id);
+  if (!cmd) return;
+
+  // The whole-article scopes read the markdown, which must include the
+  // latest rich-text edits.
+  if (mode === 'rich') await syncRichToEditor();
+  const scope = textFor(cmd.scope);
+  if (!scope.text.trim()) { toast('没有可处理的文字'); return; }
+  lastScope = scope;
+
+  resultTitle.textContent = cmd.label + ' 生成中…';
+  $('#resultInsert').textContent = scope.readonly ? '复制' : '采用';
+  resultText.textContent = '';
+  resultEl.classList.add('show');
+
+  try {
+    const { jobId } = await api('POST', '/ai/run', { command: id, text: scope.text });
+    activeJob = jobId;
+    const es = new EventSource(`/api/ai/stream/${jobId}`);
+    activeStream = es;
+
+    es.addEventListener('delta', e => { resultText.textContent += JSON.parse(e.data); });
+    es.addEventListener('done', () => {
+      resultTitle.textContent = cmd.label;
+      es.close(); activeStream = null; activeJob = null;
+    });
+    es.addEventListener('error', e => {
+      resultTitle.textContent = cmd.label + ' 失败';
+      if (e.data) resultText.textContent += '\n\n[' + e.data + ']';
+      es.close(); activeStream = null; activeJob = null;
+    });
+  } catch (err) {
+    resultTitle.textContent = cmd.label + ' 失败';
+    resultText.textContent = err.message;
+  }
+}
+
+for (const b of document.querySelectorAll('#ai button[data-cmd]')) {
+  b.onclick = () => runCommand(b.dataset.cmd);
+}
+
+function stopStream() {
+  if (activeStream) { activeStream.close(); activeStream = null; }
+  if (activeJob) { api('DELETE', `/ai/stream/${activeJob}`).catch(() => {}); activeJob = null; }
+}
+
+$('#resultStop').onclick = () => { stopStream(); resultTitle.textContent = '已停止'; };
+$('#resultDismiss').onclick = () => { stopStream(); resultEl.classList.remove('show'); };
+
+// Insert replaces the range the command read, so the result lands exactly
+// where it came from rather than at the cursor.
+$('#resultInsert').onclick = async () => {
+  stopStream();
+  const out = resultText.textContent;
+  if (!out || !lastScope) return;
+
+  // Titles and summaries describe the article; replacing the body with
+  // them would destroy the post.
+  if (lastScope.readonly) {
+    try {
+      await navigator.clipboard.writeText(out);
+      toast('已复制到剪贴板');
+    } catch {
+      toast('请手动复制上面的内容');
+    }
+    resultEl.classList.remove('show');
+    return;
+  }
+
+  resultEl.classList.remove('show');
+  if (lastScope.range && mode === 'rich') {
+    await insertIntoRich(lastScope.range, out);
+    await syncRichToEditor();
+  } else {
+    const v = editor.value;
+    editor.value = lastScope.append
+      ? v.slice(0, lastScope.start) + out + v.slice(lastScope.start)
+      : v.slice(0, lastScope.start) + out + v.slice(lastScope.end);
+    if (mode === 'rich') await showRich();
+  }
+  dirty = true;
+  updateWords();
+  renderPreview();
+  save();
+};
+
+// ---- 语音输入 -----------------------------------------------------------
+
+const micBtn = $('#mic'),
+      rawToggle = $('#rawToggle'), rawText = $('#rawText');
+
+let recorder = null, chunks = [], recording = false;
+
+async function loadVoice() {
+  const r = await api('GET', '/voice/config');
+  voiceCfg = r.config;
+  pickedVoiceProvider = voiceCfg.providerId || '';
+  renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
+  $('#vModel').value = voiceCfg.model || '';
+  $('#vLang').value = voiceCfg.language || '';
+  $('#vVocab').value = voiceCfg.vocabulary || '';
+  $('#vVolcAppId').value = voiceCfg.volcAppId || '';
+  $('#vVolcCluster').value = voiceCfg.volcCluster || '';
+  syncVoiceFields();
+  syncVoiceKeyHint();
+}
+
+// Volcengine takes an appid/token/cluster triple instead of a model name.
+function syncVoiceFields() {
+  const p = providers.find(x => x.id === pickedVoiceProvider);
+  const volc = p?.custom === 'volcengine';
+  $('#vVolcFields').hidden = !volc;
+  $('#vModelField').hidden = volc;
+}
+
+function pickVoiceProvider(p) {
+  pickedVoiceProvider = p.id;
+  renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
+  if (p.models?.length && p.custom !== 'volcengine') $('#vModel').value = p.models[0];
+  syncVoiceFields();
+  syncVoiceKeyHint();
+}
+
+function syncVoiceKeyHint() {
+  const p = providers.find(x => x.id === pickedVoiceProvider);
+  const saved = voiceCfg?.hasKey && p?.id === voiceCfg.providerId;
+  $('#vKey').placeholder = p?.auth === 'none'
+    ? '本地服务，不需要 key'
+    : p?.custom === 'volcengine'
+      ? (saved ? '已保存，留空则不修改' : '粘贴 Access Token')
+      : (saved ? '已保存，留空则不修改' : '粘贴你的 API Key');
+}
+
+// Chunks are transcribed while the recording is still running, so text
+// appears as someone speaks rather than only after they stop. Groq has no
+// streaming transcription endpoint, so the stream is built from short
+// segments instead.
+const CHUNK_MS = 4000;
+
+let partials = [];      // transcribed text per finished chunk
+let pendingChunks = 0;  // chunk requests still in flight
+let recorderStream = null;
+
+async function startRecording() {
+  if (recording) return;
+  try {
+    recorderStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    partials = [];
+    pendingChunks = 0;
+
+    recorder = new MediaRecorder(recorderStream);
+    recorder.ondataavailable = e => {
+      if (!e.data.size) return;
+      chunks.push(e.data);
+      // Each slice is a standalone clip: transcribe it now.
+      transcribeChunk(e.data, partials.length);
+    };
+    recorder.onstop = async () => {
+      // Release the mic as soon as recording ends: a live indicator that
+      // outlasts the recording is alarming and rightly so.
+      recorderStream.getTracks().forEach(t => t.stop());
+      recorderStream = null;
+      await finishRecording();
+    };
+
+    // timeslice makes MediaRecorder emit data periodically instead of
+    // once at the end.
+    recorder.start(CHUNK_MS);
+    recording = true;
+    micBtn.classList.add('rec');
+    setStatus('录音中…');
+
+    resultTitle.textContent = '听写中…';
+    resultText.textContent = '';
+    resultText.style.opacity = '.55';
+    rawToggle.style.display = 'none';
+    rawText.classList.remove('show');
+    resultEl.classList.add('show');
+  } catch (err) {
+    toast('无法录音：' + err.message);
+  }
+}
+
+async function transcribeChunk(blob, index) {
+  // A webm slice after the first carries no header, so it is sent with
+  // the first slice prepended to stay decodable.
+  const payload = index === 0
+    ? blob
+    : new Blob([chunks[0], blob], { type: recorder.mimeType || 'audio/webm' });
+
+  partials[index] = '';
+  pendingChunks++;
+  try {
+    const fd = new FormData();
+    fd.append('audio', payload, 'chunk.webm');
+    const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.text) {
+      partials[index] = data.text;
+      showPartials();
+    }
+  } catch {
+    // A dropped chunk is not fatal: the final pass still has the audio.
+  } finally {
+    pendingChunks--;
+  }
+}
+
+function showPartials() {
+  const text = partials.filter(Boolean).join('');
+  if (text) resultText.textContent = text;
+}
+function stopRecording() {
+  if (!recording) return;
+  recording = false;
+  micBtn.classList.remove('rec');
+  recorder.stop();
+  setStatus('整理中…');
+}
+
+// finishRecording waits for the chunks still in flight, then cleans up the
+// assembled transcript in one pass rather than per chunk.
+async function finishRecording() {
+  resultTitle.textContent = '整理中…';
+
+  for (let i = 0; i < 60 && pendingChunks > 0; i++) {
+    await new Promise(r => setTimeout(r, 200));
+  }
+
+  const transcript = partials.filter(Boolean).join('').trim();
+  if (!transcript) {
+    // Nothing came back from the chunks; fall back to sending the whole
+    // recording, which also covers a clip shorter than one slice.
+    await sendAudio(new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' }));
+    return;
+  }
+
+  setStatus('已保存');
+  rawText.textContent = transcript;
+  rawToggle.style.display = '';
+  rawToggle.textContent = '查看原始转写';
+
+  const picked = selectionScope();
+  const sel = picked?.text || '';
+  lastScope = picked || cursorScope();
+
+  const fd = new FormData();
+  fd.append('transcript', transcript);
+  if (sel.trim()) fd.append('selection', sel);
+
+  let r;
+  try {
+    const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+    r = await res.json();
+    if (!res.ok) throw new Error(r.error || res.statusText);
+  } catch (err) {
+    resultTitle.textContent = '整理失败，已保留原始转写';
+    resultText.textContent = transcript;
+    resultText.style.opacity = '';
+    return;
+  }
+
+  if (!r.jobId) {
+    resultTitle.textContent = '转写结果（未整理）';
+    resultText.textContent = r.raw || transcript;
+    resultText.style.opacity = '';
+    return;
+  }
+
+  streamCleanup(r, transcript);
+}
+
+// streamCleanup renders the cleaned text as it arrives.
+function streamCleanup(r, transcript) {
+  resultTitle.textContent = r.instruction ? '按语音指令修改中…' : '整理中…';
+  if (r.instruction) rawToggle.textContent = '查看你说的指令';
+
+  let first = true;
+  const es = new EventSource(`/api/ai/stream/${r.jobId}`);
+  activeStream = es;
+  activeJob = r.jobId;
+
+  es.addEventListener('delta', e => {
+    if (first) {
+      resultText.textContent = '';
+      resultText.style.opacity = '';
+      first = false;
+    }
+    resultText.textContent += JSON.parse(e.data);
+  });
+  es.addEventListener('done', () => {
+    resultText.style.opacity = '';
+    resultTitle.textContent = r.instruction ? '语音指令结果' : '语音整理';
+    es.close(); activeStream = null; activeJob = null;
+  });
+  es.addEventListener('error', () => {
+    // Cleanup failed, but the transcript is good: show it rather than
+    // losing what was just said.
+    resultTitle.textContent = '整理失败，已保留原始转写';
+    if (!resultText.textContent) resultText.textContent = transcript;
+    resultText.style.opacity = '';
+    es.close(); activeStream = null; activeJob = null;
+  });
+}
+
+async function sendAudio(blob) {
+  if (!blob.size) { setStatus('没有录到声音', true); return; }
+
+  const fd = new FormData();
+  fd.append('audio', blob, 'clip.webm');
+  // With text selected, a short recording is treated as an instruction
+  // about it rather than prose to insert.
+  const picked = selectionScope();
+  const sel = picked?.text || '';
+  if (sel) fd.append('selection', sel);
+
+  resultTitle.textContent = '转写中…';
+  $('#resultInsert').textContent = '采用';
+  resultText.textContent = '';
+  rawText.textContent = '';
+  rawText.classList.remove('show');
+  rawToggle.style.display = 'none';
+  resultEl.classList.add('show');
+  lastScope = picked || cursorScope();
+
+  let r;
+  try {
+    const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+    r = await res.json();
+    if (!res.ok) throw new Error(r.error || res.statusText);
+  } catch (err) {
+    resultTitle.textContent = '转写失败';
+    resultText.textContent = err.message;
+    setStatus('转写失败', true);
+    return;
+  }
+
+  setStatus('已保存');
+  if (!r.raw) {
+    resultTitle.textContent = '没有识别到内容';
+    resultEl.classList.remove('show');
+    toast('没有识别到内容');
+    return;
+  }
+
+  // Keep the raw transcript reachable: the cleanup pass is an edit, and the
+  // user should always be able to see and take what was actually said.
+  rawText.textContent = r.raw;
+  rawToggle.style.display = '';
+
+  if (!r.jobId) {
+    resultTitle.textContent = '转写结果（未整理）';
+    resultText.textContent = r.raw;
+    return;
+  }
+
+  resultTitle.textContent = r.instruction ? '按语音指令修改中…' : '整理中…';
+  if (r.instruction) {
+    // The spoken words were the command, so showing them as "raw
+    // transcript" would be confusing.
+    rawToggle.textContent = '查看你说的指令';
+  } else {
+    // The transcript already exists, so show it straight away and let the
+    // cleaned version replace it as it streams. Staring at an empty panel
+    // is what makes dictation feel slow, not the seconds themselves.
+    resultText.textContent = r.raw;
+    resultText.style.opacity = '.55';
+  }
+
+  let firstDelta = true;
+  const es = new EventSource(`/api/ai/stream/${r.jobId}`);
+  activeStream = es;
+  activeJob = r.jobId;
+  es.addEventListener('delta', e => {
+    if (firstDelta) {
+      // Clear the placeholder transcript once the real answer starts.
+      resultText.textContent = '';
+      resultText.style.opacity = '';
+      firstDelta = false;
+    }
+    resultText.textContent += JSON.parse(e.data);
+  });
+  es.addEventListener('done', () => {
+    resultText.style.opacity = '';
+    resultTitle.textContent = r.instruction ? '语音指令结果' : '语音整理';
+    es.close(); activeStream = null; activeJob = null;
+  });
+  es.addEventListener('error', () => {
+    // Cleanup failed, but the transcript is still good: show it rather
+    // than losing what the user just said.
+    resultTitle.textContent = '整理失败，已保留原始转写';
+    if (!resultText.textContent) resultText.textContent = r.raw;
+    es.close(); activeStream = null; activeJob = null;
+  });
+}
+
+rawToggle.onclick = () => {
+  const open = !rawText.classList.contains('show');
+  rawText.classList.toggle('show', open);
+  const isCmd = resultTitle.textContent.includes('指令');
+  rawToggle.textContent = open
+    ? (isCmd ? '收起指令' : '收起原始转写')
+    : (isCmd ? '查看你说的指令' : '查看原始转写');
+};
+
+micBtn.onclick = () => recording ? stopRecording() : startRecording();
+
+// Push-to-talk: hold the key, speak, release. Matches how dictation
+// actually feels better than a toggle does.
+addEventListener('keydown', e => {
+  if (e.code === 'F2' && !e.repeat && current) { e.preventDefault(); startRecording(); }
+});
+addEventListener('keyup', e => {
+  if (e.code === 'F2') { e.preventDefault(); stopRecording(); }
+});
+
+// Right-click the mic to jump straight to transcription settings.
+micBtn.oncontextmenu = async e => {
+  e.preventDefault();
+  await loadAI();
+  document.querySelector('.dlg-tabs button[data-tab="voice"]').click();
+  dlg.showModal();
+};
+
+// ---- 版本历史 -----------------------------------------------------------
+
+const histDlg = $('#histDialog'), vlist = $('#vlist'),
+      verPreview = $('#verPreview'), histNote = $('#histNote'),
+      histRestore = $('#histRestore');
+
+let selectedVersion = null;
+// Set when the file changed on disk while the editor had unsaved text.
+let externalPending = false;
+
+const KIND_LABEL = {
+  auto: '自动', manual: '手动',
+  'pre-publish': '发布前', 'pre-merge': '冲突前',
+};
+
+async function loadVersions() {
+  if (!current) return;
+  selectedVersion = null;
+  histRestore.disabled = true;
+  verPreview.classList.remove('show');
+
+  const list = await api('GET', `/posts/${current.id}/versions`);
+  vlist.innerHTML = '';
+  if (!list.length) {
+    histNote.textContent = '还没有快照。编辑一段时间后会自动存，也可以手动存一个。';
+    return;
+  }
+  histNote.textContent = '点一个版本可以先预览，再决定要不要恢复。';
+
+  for (const v of list) {
+    const el = document.createElement('div');
+    el.className = 'ver';
+    el.innerHTML = '<span class="when"></span><span class="meta"></span>';
+    el.querySelector('.when').textContent =
+      new Date(v.createdAt * 1000).toLocaleString('zh-CN');
+    el.querySelector('.meta').innerHTML =
+      `${v.wordCount} 字 <span class="tag">${KIND_LABEL[v.kind] || v.kind}</span>`;
+    el.onclick = async () => {
+      const r = await api('GET', `/posts/${current.id}/versions/${v.id}`);
+      selectedVersion = v.id;
+      verPreview.textContent = r.body;
+      verPreview.classList.add('show');
+      histRestore.disabled = false;
+    };
+    vlist.append(el);
+  }
+}
+
+$('#hist').onclick = async () => {
+  if (!current) { toast('先打开一篇文章'); return; }
+  await loadVersions();
+  histDlg.showModal();
+};
+
+$('#histClose').onclick = () => histDlg.close();
+
+$('#histSnapshot').onclick = async () => {
+  if (dirty) await save();
+  try {
+    await api('POST', `/posts/${current.id}/versions`);
+    await loadVersions();
+    toast('已存快照');
+  } catch (err) {
+    toast('失败：' + err.message);
+  }
+};
+
+$('#histRestore').onclick = async () => {
+  if (!selectedVersion) return;
+  try {
+    // The server snapshots the current text first, so this is undoable.
+    const r = await api('POST',
+      `/posts/${current.id}/versions/${selectedVersion}/restore`,
+      { baseHash: current.hash });
+    editor.value = r.body;
+    current.hash = r.hash;
+    dirty = false;
+    histDlg.close();
+    updateWords();
+    renderPreview();
+    refreshList();
+    toast('已恢复（当前内容也存了快照）');
+  } catch (err) {
+    toast('恢复失败：' + err.message);
+  }
+};
+
+// ---- 发布 ---------------------------------------------------------------
+
+const pubDlg = $('#pubDialog'), wxAppId = $('#wxAppId'), wxSecret = $('#wxSecret'),
+      wxAuthor = $('#wxAuthor'), pubDigest = $('#pubDigest'), pubRecords = $('#pubRecords');
+
+async function loadPublish() {
+  const r = await api('GET', '/publish/config');
+  wxAppId.value = r.wechat.appId || '';
+  wxAuthor.value = r.wechat.author || '';
+  wxSecret.placeholder = r.wechat.hasSecret ? '已保存，留空则不修改' : '粘贴 AppSecret';
+
+  if (!current) { pubRecords.innerHTML = ''; return; }
+  await loadBridge();
+
+  const recs = await api('GET', `/posts/${current.id}/publishes`);
+  const PLATFORM_LABEL = { wechat: '公众号', zhihu: '知乎', juejin: '掘金' };
+  const STATUS_LABEL = { draft: '已进草稿箱', filled: '已填进编辑器', failed: '失败' };
+  pubRecords.innerHTML = recs.length
+    ? '<div class="dlg-note">最近发布：<br>' + recs.slice(0, 4).map(x =>
+        `${new Date(x.createdAt * 1000).toLocaleString('zh-CN')} · ` +
+        `${PLATFORM_LABEL[x.platform] || x.platform} · ` +
+        `${STATUS_LABEL[x.status] || x.status}`).join('<br>') + '</div>'
+    : '';
+}
+
+$('#pub').onclick = async () => {
+  if (!current) { toast('先打开一篇文章'); return; }
+  if (dirty) await save();
+  await loadPublish();
+  pubDlg.showModal();
+};
+
+async function loadBridge() {
+  const b = await api('GET', '/publish/bridge');
+  $('#bridgeToken').value = b.token;
+
+  const state = $('#bridgeState');
+  state.textContent = b.connected
+    ? '扩展已连接。文章会填进平台编辑器，最后一步由你自己点发布。'
+    : '扩展未连接。装好扩展并填入配对码后，这里会变成已连接。';
+  state.style.color = b.connected ? '' : 'var(--accent)';
+
+  const box = $('#bridgePlatforms');
+  box.innerHTML = '';
+  for (const p of b.platforms) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '填到' + p.name;
+    btn.disabled = !b.connected;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = '发送中…';
+      try {
+        await api('POST', `/posts/${current.id}/publish/extension`,
+          { platform: p.id, theme });
+        toast(`已填进${p.name}编辑器，检查后自己点发布`);
+        await loadPublish();
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '填到' + p.name;
+      }
+    };
+    box.append(btn);
+  }
+}
+
+$('#pubClose').onclick = () => pubDlg.close();
+
+$('#pubSave').onclick = async () => {
+  try {
+    await api('PUT', '/publish/config', {
+      appId: wxAppId.value.trim(),
+      author: wxAuthor.value.trim(),
+      appSecret: wxSecret.value,
+    });
+    wxSecret.value = '';
+    await loadPublish();
+    toast('已保存');
+  } catch (err) {
+    toast('保存失败：' + err.message);
+  }
+};
+
+$('#pubTest').onclick = async () => {
+  toast('测试中…');
+  try {
+    await api('POST', '/publish/wechat/validate');
+    toast('连接正常');
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+$('#pubGo').onclick = async () => {
+  const btn = $('#pubGo');
+  btn.disabled = true;
+  btn.textContent = '发送中…';
+  try {
+    const r = await api('POST', `/posts/${current.id}/publish/wechat`, {
+      digest: pubDigest.value.trim(),
+      theme,
+    });
+    await loadPublish();
+    toast('已进草稿箱，去公众号后台确认后群发');
+    if (r.remoteUrl) window.open(r.remoteUrl, '_blank');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '发到草稿箱';
+  }
+};
+
+// ---- 磁盘变更提醒 --------------------------------------------------------
+
+// The watcher reports edits made outside this browser. Reloading silently
+// would throw away whatever the user is typing, so an unsaved buffer only
+// gets a warning and the choice stays with them.
+const events = new EventSource('/api/events');
+events.addEventListener('change', async e => {
+  let msg;
+  try { msg = JSON.parse(e.data); } catch { return; }
+  if (msg.kind !== 'file' || !msg.data) return;
+
+  const c = msg.data;
+  refreshList();
+  if (!current || c.postId !== current.id) return;
+
+  if (c.kind === 'removed') {
+    setStatus('这篇文章的文件已被删除', true);
+    return;
+  }
+  if (dirty) {
+    // Reloading would discard what they are typing, so the buffer is left
+    // alone and the choice is deferred to the save, which detects the
+    // conflict and shows both versions.
+    externalPending = true;
+    setStatus('文件已在外部修改（你有未保存的改动）', true);
+    toast('文件在别处被改了，保存时会让你选择');
+    return;
+  }
+  externalPending = false;
+  const p = await api('GET', `/posts/${current.id}`);
+  editor.value = p.body;
+  current.hash = p.hash;
+  updateWords();
+  renderPreview();
+  setStatus('已载入外部修改');
+});
+
+// ---- 环境音 -------------------------------------------------------------
+
+// Plays the field recordings in the workspace sounds directory. Web Audio
+// rather than <audio> so a loop has no gap at the seam, and so volume is
+// shared across clips.
+const Ambience = (() => {
+  let ctx = null, master = null, source = null, current = null;
+  const cache = new Map();
+
+  function audio() {
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      master = ctx.createGain();
+      master.gain.value = Number(localStorage.getItem('cw.vol') || 0.4);
+      master.connect(ctx.destination);
+    }
+    return ctx;
+  }
+
+  async function buffer(url) {
+    if (cache.has(url)) return cache.get(url);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('读取音频失败');
+    const buf = await audio().decodeAudioData(await res.arrayBuffer());
+    cache.set(url, buf);
+    return buf;
+  }
+
+  return {
+    playing: () => current,
+    async play(id, url) {
+      this.stop();
+      const c = audio();
+      // Browsers keep the context suspended until a user gesture.
+      if (c.state === 'suspended') await c.resume();
+
+      const buf = await buffer(url);
+      source = c.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+      // Skip the fades baked into each clip so the loop joins cleanly.
+      source.loopStart = 1.5;
+      source.loopEnd = Math.max(buf.duration - 1.5, 2);
+      source.connect(master);
+      source.start();
+      current = id;
+    },
+    stop() {
+      if (source) { try { source.stop(); } catch {} source = null; }
+      current = null;
+    },
+    volume(v) {
+      audio();
+      master.gain.value = v;
+      localStorage.setItem('cw.vol', String(v));
+    },
+    getVolume: () => Number(localStorage.getItem('cw.vol') || 0.4),
+  };
+})();
+
+// ---- 搜索 ---------------------------------------------------------------
+
+const searchEl = $('#search');
+let searchTimer = null;
+
+async function runSearch(q) {
+  if (!q.trim()) { refreshList(); return; }
+  const hits = await api('GET', `/search?q=${encodeURIComponent(q)}`);
+  listEl.innerHTML = '';
+  if (!hits.length) {
+    listEl.innerHTML = '<div class="item"><div class="m">没有匹配的文章</div></div>';
+    return;
+  }
+  for (const h of hits) {
+    const el = document.createElement('div');
+    el.className = 'item' + (current?.id === h.postId ? ' active' : '');
+    el.innerHTML = '<div class="t"></div><div class="snip"></div>';
+    el.querySelector('.t').textContent = h.title || '无标题';
+    el.querySelector('.snip').textContent = h.snippet;
+    el.onclick = () => open(h.postId);
+    listEl.append(el);
+  }
+}
+
+searchEl.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => runSearch(searchEl.value), 200);
+});
+searchEl.addEventListener('search', () => runSearch(searchEl.value));
+
+// ---- 导出 ---------------------------------------------------------------
+
+// ---- 字数统计 -----------------------------------------------------------
+
+const statsDlg = $('#statsDialog');
+
+const STAT_FIELDS = [
+  ['words',      '字数',   '中文按字、西文按词'],
+  ['characters', '字符数', '含空格'],
+  ['noSpaces',   '字符数', '不含空格'],
+  ['paragraphs', '段落'],
+  ['sentences',  '句子'],
+  ['readMinutes','阅读时长', '分钟'],
+];
+
+function renderStats() {
+  const grid = $('#statGrid');
+  grid.innerHTML = '';
+  if (!lastStats) return;
+
+  for (const [key, label, hint] of STAT_FIELDS) {
+    const el = document.createElement('div');
+    el.className = 'stat';
+    el.innerHTML = '<div class="v"></div><div class="k"></div>';
+    el.querySelector('.v').textContent = lastStats[key];
+    el.querySelector('.k').textContent = hint ? `${label} · ${hint}` : label;
+    grid.append(el);
+  }
+
+  $('#statNote').textContent =
+    `中文 ${lastStats.cjk} 字，西文 ${lastStats.latin} 词。` +
+    `阅读时长按每分钟 400 字估算。`;
+
+  renderGoal();
+}
+
+function renderGoal() {
+  const goal = Number($('#goalInput').value || 0);
+  const words = lastStats?.words || 0;
+  const pct = goal > 0 ? Math.min(100, Math.round((words / goal) * 100)) : 0;
+  $('#goalBar').style.width = pct + '%';
+  $('#goalPct').textContent = goal > 0 ? pct + '%' : '';
+}
+
+$('#goalInput').addEventListener('input', () => {
+  const goal = Number($('#goalInput').value || 0);
+  // Remembered per browser: a goal is a personal habit, not part of the
+  // document, so it does not belong in the file.
+  if (goal > 0) localStorage.setItem('cw.goal', String(goal));
+  else localStorage.removeItem('cw.goal');
+  renderGoal();
+  refreshStats();
+});
+
+wordsEl.onclick = async () => {
+  if (!current) { toast('先打开一篇文章'); return; }
+  $('#goalInput').value = localStorage.getItem('cw.goal') || '';
+  await refreshStats();
+  renderStats();
+  statsDlg.showModal();
+};
+
+$('#statsClose').onclick = () => statsDlg.close();
+
+const EXPORT_FORMATS = [
+  ['md',   'Markdown', '源文件，含 front matter，可无损再导入'],
+  ['html', 'HTML',     '独立网页，样式和公式都内嵌，双击即可打开'],
+  ['docx', 'Word',     '.docx 文档，标题、列表、引用都保留样式'],
+  ['pdf',  'PDF',      '在浏览器打印对话框里选「存储为 PDF」'],
+];
+
+const exportDlg = $('#exportDialog');
+
+function renderExportCards() {
+  const box = $('#exportCards');
+  box.innerHTML = '';
+  for (const [fmt, name, desc] of EXPORT_FORMATS) {
+    const el = document.createElement('div');
+    el.className = 'pcard';
+    el.innerHTML = '<div class="n"></div><div class="d"></div>';
+    el.querySelector('.n').textContent = name;
+    el.querySelector('.d').textContent = desc;
+    el.onclick = () => {
+      const url = `/api/posts/${current.id}/export` +
+        `?format=${fmt}&theme=${encodeURIComponent(theme)}`;
+      // PDF renders through the browser's print engine, so it opens;
+      // the rest are downloads.
+      if (fmt === 'pdf') window.open(url, '_blank');
+      else window.location.href = url;
+      exportDlg.close();
+    };
+    box.append(el);
+  }
+}
+
+$('#export').onclick = async () => {
+  if (!current) { toast('先打开一篇文章'); return; }
+  if (dirty) await save();
+  renderExportCards();
+  exportDlg.showModal();
+};
+
+$('#exportClose').onclick = () => exportDlg.close();
+
+// ---- 写作模式与配色 ------------------------------------------------------
+
+const richEl = $('#rich'), modeSel = $('#mode'), skinSel = $('#skin');
+let mode = localStorage.getItem('cw.mode') || 'markdown';
+
+const SKINS = [
+  ['paper', '纸白'], ['sepia', '米黄'], ['mint', '薄荷'],
+  ['sage', '淡绿'], ['sky', '天青'],
+  ['dark', '深褐'], ['nord', '极夜'], ['ink', '墨蓝'],
+];
+
+function applySkin(id) {
+  document.documentElement.dataset.skin = id;
+  localStorage.setItem('cw.skin', id);
+  // The preview renders in its own document, so it has to be told too.
+  renderPreview();
+}
+
+for (const [id, name] of SKINS) {
+  const o = document.createElement('option');
+  o.value = id; o.textContent = name;
+  skinSel.append(o);
+}
+skinSel.value = localStorage.getItem('cw.skin') || 'paper';
+applySkin(skinSel.value);
+skinSel.onchange = () => applySkin(skinSel.value);
+
+// Rich text edits are converted back to markdown before saving, so the
+// file on disk is markdown no matter which mode wrote it.
+// When paragraphs are merged or text is pasted, the browser wraps the text
+// in spans carrying the stylesheet's own values (the theme's text colour, a
+// heading's 1.6em) to keep it looking the same. Saved, they would pin that
+// look onto the text for good, so any declaration that changes nothing on
+// screen is dropped, as is any relative size: the toolbar only sets pixels.
+function richHTMLForSave() {
+  const copy = richEl.cloneNode(true);
+  const live = richEl.querySelectorAll('[style]');
+  const copies = copy.querySelectorAll('[style]');
+  live.forEach((el, i) => {
+    const c = copies[i], parent = getComputedStyle(el.parentElement);
+    let bgEl = el.parentElement;
+    while (bgEl !== richEl && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(bgEl).backgroundColor)) {
+      bgEl = bgEl.parentElement;
+    }
+    const s = c.style;
+    if (s.color === parent.color) s.removeProperty('color');
+    if (s.fontFamily === parent.fontFamily) s.removeProperty('font-family');
+    if (/(r?em|%)$/.test(s.fontSize) || s.fontSize === parent.fontSize) s.removeProperty('font-size');
+    if (s.backgroundColor === getComputedStyle(bgEl).backgroundColor) s.removeProperty('background-color');
+    if (!s.length) c.removeAttribute('style');
+  });
+  return copy.innerHTML;
+}
+
+async function syncRichToEditor() {
+  if (mode !== 'rich') return;
+  const r = await api('POST', '/to-markdown', { html: richHTMLForSave() });
+  if (r.markdown !== editor.value) {
+    editor.value = r.markdown;
+    dirty = true;
+  }
+}
+
+// Rendered posts keep their raw HTML, and rich mode puts that HTML into
+// the app's own page, where a stray <img onerror> would run with full
+// access to the API. The CSP already refuses inline script; this strips it
+// at the source too. Parsing happens in an inert <template>, so nothing in
+// the post loads or runs while it is being cleaned.
+const DROP_TAGS = new Set([
+  'SCRIPT', 'IFRAME', 'FRAME', 'FRAMESET', 'OBJECT', 'EMBED', 'APPLET',
+  'BASE', 'META', 'LINK', 'FORM', 'NOSCRIPT', 'TEMPLATE',
+  // SVG animation can rewrite href to javascript: after insertion.
+  'SET', 'ANIMATE', 'ANIMATETRANSFORM', 'ANIMATEMOTION',
+]);
+const URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background']);
+const SAFE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml);/i;
+
+function sanitizeHTML(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_ELEMENT);
+  const drop = [];
+  for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+    if (DROP_TAGS.has(el.tagName.toUpperCase())) { drop.push(el); continue; }
+    for (const { name, value } of [...el.attributes]) {
+      const n = name.toLowerCase();
+      if (n.startsWith('on') || n === 'srcdoc') { el.removeAttribute(name); continue; }
+      if (URL_ATTRS.has(n)) {
+        // Strip whitespace and control characters browsers ignore, so
+        // "java\tscript:" is caught too.
+        const v = value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+        if (v.startsWith('javascript:') || v.startsWith('vbscript:') ||
+            (v.startsWith('data:') && !(n === 'src' && SAFE_DATA_URL.test(v)))) {
+          el.removeAttribute(name);
+        }
+      }
+    }
+  }
+  drop.forEach(el => el.remove());
+  return tpl.content;
+}
+
+async function showRich() {
+  const r = await api('POST', '/render',
+    { body: editor.value, profile: 'generic', theme });
+  richEl.replaceChildren(sanitizeHTML(r.html));
+}
+
+async function applyMode(next) {
+  disarmPainter();
+  // Carry pending edits across the switch in whichever direction.
+  if (mode === 'rich' && next !== 'rich') await syncRichToEditor();
+
+  mode = next;
+  localStorage.setItem('cw.mode', mode);
+  modeSel.value = mode;
+  document.body.classList.toggle('focus', mode === 'focus');
+  // Rich text already shows the rendered article, so a preview beside it
+  // would only repeat it.
+  document.body.classList.toggle('rich', mode === 'rich');
+
+  const rich = mode === 'rich';
+  richEl.style.display = rich ? '' : 'none';
+  editor.style.display = rich ? 'none' : '';
+  if (rich) await showRich();
+  if (mode === 'markdown') renderPreview();
+}
+
+modeSel.onchange = () => applyMode(modeSel.value);
+
+richEl.addEventListener('input', () => {
+  dropStylesAddedByEdit();
+  dirty = true;
+  setStatus('未保存');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    await syncRichToEditor();
+    save();
+  }, 900);
+});
+richEl.addEventListener('blur', async () => {
+  await syncRichToEditor();
+  save();
+});
+
+// ---- 环境音界面 ----------------------------------------------------------
+
+const soundDlg = $('#soundDialog'), soundList = $('#soundList'), volEl = $('#vol');
+
+const SOUND_NAMES = {
+  waves: '海浪', rain: '雨声', stream: '溪流',
+  wind: '风声', forest: '森林',
+};
+
+async function loadSounds() {
+  soundList.innerHTML = '';
+  let files = [];
+  try { files = await api('GET', '/sounds'); } catch {}
+
+  if (!files.length) {
+    soundList.innerHTML = '<div class="dlg-note">还没有音频，用下面的方式添加。</div>';
+    return;
+  }
+
+  for (const f of files) {
+    const id = 'file:' + f.file;
+    const row = document.createElement('div');
+    row.className = 'sound-row';
+
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = SOUND_NAMES[f.name] || f.name;
+    if (Ambience.playing() === id) {
+      b.style.borderColor = 'var(--accent)';
+      b.style.color = 'var(--accent)';
+    }
+    b.onclick = async () => {
+      if (Ambience.playing() === id) Ambience.stop();
+      else {
+        try {
+          await Ambience.play(id, '/api/sounds/' + encodeURIComponent(f.file));
+        } catch (err) { toast('播放失败：' + err.message); }
+      }
+      updateSoundBadge();
+      loadSounds();
+    };
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.textContent = '×';
+    del.title = '移除';
+    del.onclick = async () => {
+      if (!confirm(`移除「${SOUND_NAMES[f.name] || f.name}」？文件会从音频目录删除。`)) return;
+      if (Ambience.playing() === id) Ambience.stop();
+      try {
+        await api('DELETE', '/sounds/' + encodeURIComponent(f.file));
+        updateSoundBadge();
+        loadSounds();
+      } catch (err) { toast('删除失败：' + err.message); }
+    };
+
+    row.append(b, del);
+    soundList.append(row);
+  }
+}
+
+// Import: the file picker and drag-and-drop feed the same path.
+async function uploadSounds(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  let ok = 0;
+  for (const file of files) {
+    const fd = new FormData();
+    fd.append('audio', file, file.name);
+    try {
+      const res = await fetch('/api/sounds', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      ok++;
+    } catch (err) {
+      toast(`${file.name}：${err.message}`);
+    }
+  }
+  if (ok) toast(`已导入 ${ok} 个音频`);
+  await loadSounds();
+}
+
+function updateSoundBadge() {
+  $('#sound').classList.toggle('on', Boolean(Ambience.playing()));
+}
+
+$('#sound').onclick = async () => { await loadSounds(); soundDlg.showModal(); };
+$('#soundClose').onclick = () => soundDlg.close();
+$('#soundStop').onclick = () => { Ambience.stop(); updateSoundBadge(); loadSounds(); };
+
+$('#soundPick').onclick = () => $('#soundFile').click();
+$('#soundFile').onchange = e => {
+  uploadSounds(e.target.files);
+  e.target.value = '';
+};
+
+const dropZone = $('#soundDrop');
+for (const ev of ['dragenter', 'dragover']) {
+  dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.classList.add('over'); });
+}
+for (const ev of ['dragleave', 'drop']) {
+  dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.classList.remove('over'); });
+}
+dropZone.addEventListener('drop', e => {
+  if (e.dataTransfer?.files?.length) uploadSounds(e.dataTransfer.files);
+});
+
+volEl.value = String(Ambience.getVolume());
+volEl.oninput = () => Ambience.volume(Number(volEl.value));
+
+// ---- 格式栏 -------------------------------------------------------------
+
+// One command set, two implementations. Rich text uses the browser's own
+// editing commands; markdown inserts syntax through CodeMirror, so each
+// action is a single undoable step and the cursor lands where expected.
+//
+// Colour, size and font have no markdown syntax. In both modes they are
+// written as an inline <span style>, which the renderer passes through and
+// the WeChat export keeps; see FilterStyle in render/tomarkdown.go for the
+// properties that survive.
+
+const TEXT_COLORS = [
+  '#d0312d', '#e8710a', '#c49000', '#2e7d32', '#00838f',
+  '#1565c0', '#5e35b1', '#ad1457', '#616161', '#212121',
+];
+const HILITE_COLORS = [
+  '#fff3a3', '#ffe0b2', '#d4f4dd', '#d6eefc', '#e8deff',
+  '#fde2e4', '#e0f2f1', '#f5f5f5', '#ffd6d6', '#e3f2c1',
+];
+const FONTS = [
+  ['', '字体'],
+  ['__clear', '默认字体'],
+  ['"Songti SC", "SimSun", serif', '宋体'],
+  ['"Kaiti SC", "STKaiti", "KaiTi", serif', '楷体'],
+  ['"PingFang SC", "Microsoft YaHei", sans-serif', '黑体'],
+  ['ui-monospace, Menlo, monospace', '等宽'],
+];
+const SIZES = [
+  ['', '字号'], ['__clear', '默认字号'],
+  ['13px', '13'], ['14px', '14'], ['16px', '16'],
+  ['18px', '18'], ['20px', '20'], ['24px', '24'], ['28px', '28'],
+];
+
+const fmtBar = $('#fmt'), fmtBlock = $('#fmtBlock'),
+      fmtFont = $('#fmtFont'), fmtSize = $('#fmtSize');
+
+for (const [v, label] of FONTS) fmtFont.add(new Option(label, v));
+for (const [v, label] of SIZES) fmtSize.add(new Option(label, v));
+
+const escapeHTML = t => t.replace(/[&<>"]/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---- rich text ----
+
+// Clicking a toolbar control moves focus out of the editor and the browser
+// forgets the selection, so the last selection inside it is kept here and
+// put back before each command.
+let richRange = null;
+document.addEventListener('selectionchange', () => {
+  const sel = getSelection();
+  if (sel.rangeCount && richEl.contains(sel.anchorNode)) {
+    richRange = sel.getRangeAt(0).cloneRange();
+    if (mode === 'rich') syncFormatState();
+  }
+});
+
+function restoreRich() {
+  richEl.focus();
+  if (!richRange) return;
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(richRange);
+}
+
+function exec(cmd, value = null, css = false) {
+  // CSS mode only for the commands that need a span with a style;
+  // otherwise bold would come out as <span style="font-weight">, which
+  // markdown cannot represent.
+  stylesBeforeEdit = null;
+  document.execCommand('styleWithCSS', false, css);
+  document.execCommand(cmd, false, value);
+  document.execCommand('styleWithCSS', false, false);
+  if (css) moveStylesToSpans();
+}
+
+// On text that is already bold, the browser puts the colour on the <b>
+// itself. Markdown keeps styles only on spans, so they are moved onto one
+// inside the tag.
+function moveStylesToSpans() {
+  const styled = richEl.querySelectorAll(
+    'b[style], strong[style], i[style], em[style], u[style], s[style], strike[style], code[style]');
+  if (!styled.length) return;
+  keepingSelection(() => {
+    for (const el of styled) {
+      const span = document.createElement('span');
+      span.setAttribute('style', el.getAttribute('style'));
+      el.removeAttribute('style');
+      span.append(...el.childNodes);
+      el.append(span);
+    }
+  });
+}
+
+// Moving nodes collapses the selection, and whatever runs next (the
+// format painter's next command, or the person typing) needs it, so it is
+// put back after.
+function keepingSelection(fn) {
+  const sel = getSelection();
+  const ends = sel.rangeCount
+    ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
+  fn();
+  if (ends && ends[0].isConnected && ends[2].isConnected) sel.setBaseAndExtent(...ends);
+}
+
+// When paragraphs are merged or text is pasted, the browser wraps text in
+// spans that pin the look it had before (a heading's size, the theme's
+// colour). Saved, those would stay on the text for good. Typing, deleting
+// and pasting fire beforeinput while toolbar commands do not, so styles are
+// noted before each such edit, and any style that did not exist anywhere
+// before it is removed after. A copy of an existing style, as when Enter
+// splits red text in two, is left alone.
+let stylesBeforeEdit = null;
+richEl.addEventListener('beforeinput', e => {
+  // Redo brings back a colour on purpose.
+  if (/^(history|format)/.test(e.inputType)) { stylesBeforeEdit = null; return; }
+  stylesBeforeEdit = new Set([...richEl.querySelectorAll('[style]')].map(el => el.getAttribute('style')));
+});
+function dropStylesAddedByEdit() {
+  const before = stylesBeforeEdit;
+  stylesBeforeEdit = null;
+  if (!before) return;
+  const added = [...richEl.querySelectorAll('[style]')].filter(el => !before.has(el.getAttribute('style')));
+  if (!added.length) return;
+  keepingSelection(() => {
+    for (const el of added) {
+      if (el.tagName === 'SPAN') el.replaceWith(...el.childNodes);
+      else el.removeAttribute('style');
+    }
+  });
+}
+
+// The browser has no command for "font size 18px" or "no colour". Each is
+// applied with a marker value the browser does support, and the resulting
+// spans are then rewritten to the real value.
+function applyMarkedStyle(cmd, marker, matches, apply) {
+  exec(cmd, marker, true);
+  for (const el of richEl.querySelectorAll('[style], font')) {
+    if (matches(el)) apply(el);
+  }
+}
+
+// formatBlock reports nothing for text sitting directly in a blockquote,
+// so the selection's ancestors are checked instead.
+function inRichQuote() {
+  const anchor = getSelection().anchorNode;
+  const el = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+  return Boolean(el?.closest?.('#rich blockquote'));
+}
+
+const SENTINEL = '#010203', SENTINEL_RGB = 'rgb(1, 2, 3)';
+
+const rich = {
+  bold: () => exec('bold'),
+  italic: () => exec('italic'),
+  underline: () => exec('underline'),
+  strike: () => exec('strikeThrough'),
+  block: tag => exec('formatBlock', `<${tag}>`),
+  quote: () => {
+    // formatBlock <p> nests a paragraph inside the quote; outdent is
+    // what takes the text back out of it.
+    if (inRichQuote()) exec('outdent');
+    else exec('formatBlock', '<blockquote>');
+  },
+  ul: () => exec('insertUnorderedList'),
+  ol: () => exec('insertOrderedList'),
+  hr: () => exec('insertHorizontalRule'),
+  link: () => {
+    const url = prompt('链接地址', 'https://');
+    if (!url) return;
+    const sel = getSelection();
+    if (sel.isCollapsed) exec('insertHTML', `<a href="${escapeHTML(url)}">${escapeHTML(url)}</a>`);
+    else exec('createLink', url);
+  },
+  image: () => {
+    const url = prompt('图片地址', 'https://');
+    if (url) exec('insertImage', url);
+  },
+  code: () => {
+    const text = getSelection().toString() || '代码';
+    exec('insertHTML', `<code>${escapeHTML(text)}</code>`);
+  },
+  codeblock: () => exec('formatBlock', '<pre>'),
+  table: () => exec('insertHTML',
+    '<table><thead><tr><th>列 1</th><th>列 2</th><th>列 3</th></tr></thead>' +
+    '<tbody><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>' +
+    '<tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>'),
+  clear: () => {
+    exec('removeFormat');
+    exec('unlink');
+  },
+  color: c => c
+    ? exec('foreColor', c, true)
+    : applyMarkedStyle('foreColor', SENTINEL,
+        el => el.style.color === SENTINEL_RGB || el.getAttribute('color') === SENTINEL,
+        el => { el.style.color = ''; el.removeAttribute('color'); }),
+  hilite: c => c
+    ? exec('hiliteColor', c, true)
+    : applyMarkedStyle('hiliteColor', SENTINEL,
+        el => el.style.backgroundColor === SENTINEL_RGB,
+        el => { el.style.backgroundColor = ''; }),
+  size: px => applyMarkedStyle('fontSize', 7,
+    el => el.style.fontSize === 'xxx-large' || el.getAttribute('size') === '7',
+    el => { el.style.fontSize = px || ''; el.removeAttribute('size'); }),
+  font: family => applyMarkedStyle('fontName', 'cw-font-marker',
+    el => (el.style.fontFamily || el.getAttribute('face') || '').includes('cw-font-marker'),
+    el => { el.style.fontFamily = family || ''; el.removeAttribute('face'); }),
+};
+
+function runRich(name, arg) {
+  restoreRich();
+  rich[name](arg);
+  // Not every command fires input, and saving depends on it.
+  richEl.dispatchEvent(new Event('input'));
+  syncFormatState();
+}
+
+// ---- markdown ----
+
+function mdView() { return editor.view; }
+
+// Wraps the selection in markers, or unwraps it when it already is, so the
+// same button turns bold on and off.
+function mdWrap(before, after = before, placeholder = '文字') {
+  const v = mdView(), st = v.state, { from, to } = st.selection.main;
+  const text = st.sliceDoc(from, to);
+  const outerBefore = st.sliceDoc(Math.max(0, from - before.length), from);
+  const outerAfter = st.sliceDoc(to, to + after.length);
+
+  // A lone * next to another * belongs to bold, not italic: unwrapping it
+  // would turn **bold** into *italic*.
+  const partOfLonger = before.length === 1 &&
+    st.sliceDoc(Math.max(0, from - 2), from - 1) === before;
+
+  if (before && !partOfLonger && outerBefore === before && outerAfter === after) {
+    v.dispatch({
+      changes: [{ from: from - before.length, to: from }, { from: to, to: to + after.length }],
+      selection: { anchor: from - before.length, head: to - before.length },
+    });
+  } else if (text.length > before.length + after.length &&
+             text.startsWith(before) && text.endsWith(after)) {
+    const inner = text.slice(before.length, text.length - after.length);
+    v.dispatch({
+      changes: { from, to, insert: inner },
+      selection: { anchor: from, head: from + inner.length },
+    });
+  } else {
+    const inner = text || placeholder;
+    v.dispatch({
+      changes: { from, to, insert: before + inner + after },
+      selection: { anchor: from + before.length, head: from + before.length + inner.length },
+    });
+  }
+  v.focus();
+}
+
+// Applies a prefix to every line the selection touches. If every line
+// already has it, it is removed instead.
+function mdLines(prefixFor, strip) {
+  const v = mdView(), st = v.state, { from, to } = st.selection.main;
+  const first = st.doc.lineAt(from).number, last = st.doc.lineAt(to).number;
+  const lines = [];
+  for (let n = first; n <= last; n++) lines.push(st.doc.line(n));
+
+  const allHave = lines.every((l, i) => l.text.startsWith(prefixFor(i)));
+  const changes = lines.map((l, i) => {
+    const existing = (l.text.match(strip) || [''])[0];
+    const insert = allHave ? '' : prefixFor(i);
+    return { from: l.from, to: l.from + existing.length, insert };
+  });
+  v.dispatch({ changes });
+  v.focus();
+}
+
+// Inserts a block on its own lines, with a blank line either side. By
+// default it goes after the line the cursor is on, leaving any selected
+// text alone; `replace` is for blocks built from the selection itself.
+function mdBlock(text, selectFrom = 0, selectLen = 0, replace = false) {
+  const v = mdView(), st = v.state;
+  let { from, to } = st.selection.main;
+  if (!replace) {
+    const end = st.doc.lineAt(to).to;
+    from = to = end;
+  }
+  const before = st.sliceDoc(Math.max(0, from - 2), from);
+  const lead = from === 0 ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+  const insert = lead + text + '\n\n';
+  const start = from + lead.length + selectFrom;
+  v.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: start, head: start + selectLen },
+  });
+  v.focus();
+}
+
+const stripInline = text => text
+  .replace(/<\/?(span|u|font)\b[^>]*>/g, '')
+  .replace(/(\*\*|__|~~|\*|_|`)(.+?)\1/g, '$2')
+  .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+
+// Removes inline markup and style spans from the selection.
+function mdClear() {
+  const v = mdView(), st = v.state, { from, to } = st.selection.main;
+  if (from === to) return v.focus();
+  const plain = stripInline(st.sliceDoc(from, to));
+  v.dispatch({ changes: { from, to, insert: plain }, selection: { anchor: from, head: from + plain.length } });
+  v.focus();
+}
+
+function mdStyle(prop, value) {
+  if (!value) return mdClear();
+  mdWrap(`<span style="${prop}: ${value}">`, '</span>');
+}
+
+const heading = /^(#{1,6}\s+|>\s?|[-*+]\s+(\[[ x]\]\s+)?|\d+\.\s+)?/;
+
+const md = {
+  bold: () => mdWrap('**'),
+  italic: () => mdWrap('*'),
+  underline: () => mdWrap('<u>', '</u>'),
+  strike: () => mdWrap('~~'),
+  block: tag => {
+    const marks = { p: '', h1: '# ', h2: '## ', h3: '### ' }[tag] ?? '';
+    // Headings replace each other rather than stacking, and "正文"
+    // simply removes the heading.
+    const v = mdView(), st = v.state;
+    const line = st.doc.lineAt(st.selection.main.head);
+    const existing = (line.text.match(/^#{1,6}\s+/) || [''])[0];
+    v.dispatch({ changes: { from: line.from, to: line.from + existing.length, insert: marks } });
+    v.focus();
+  },
+  quote: () => mdLines(() => '> ', /^>\s?/),
+  ul: () => mdLines(() => '- ', heading),
+  ol: () => mdLines(i => `${i + 1}. `, heading),
+  hr: () => mdBlock('---'),
+  link: () => {
+    const v = mdView(), st = v.state, { from, to } = st.selection.main;
+    const text = st.sliceDoc(from, to) || '链接文字';
+    const insert = `[${text}](https://)`;
+    // Leave the address selected, since it is what has to be typed next.
+    const urlAt = from + text.length + 3;
+    v.dispatch({ changes: { from, to, insert }, selection: { anchor: urlAt, head: urlAt + 8 } });
+    v.focus();
+  },
+  image: () => mdBlock('![图片描述](https://)', 8, 8),
+  code: () => mdWrap('`', '`', '代码'),
+  codeblock: () => {
+    const v = mdView(), st = v.state, { from, to } = st.selection.main;
+    const body = st.sliceDoc(from, to) || '代码';
+    mdBlock('```\n' + body + '\n```', 4, body.length, true);
+  },
+  table: () => mdBlock('| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |', 2, 3),
+  clear: () => mdClear(),
+  color: c => mdStyle('color', c),
+  hilite: c => mdStyle('background-color', c),
+  size: px => mdStyle('font-size', px),
+  font: family => mdStyle('font-family', family),
+};
+
+// ---- shared ----
+
+function formatCommand(name, arg) {
+  if (!current) return false;
+  if (mode === 'rich') runRich(name, arg);
+  else md[name](arg);
+  return true;
+}
+
+// Reflects where the cursor is: bold lit while inside bold text, and the
+// paragraph menu showing the current block.
+function syncFormatState() {
+  if (!document.body.classList.contains('editing')) return;
+  const on = {};
+  let block = 'p';
+  if (mode === 'rich') {
+    for (const [name, cmd] of [['bold', 'bold'], ['italic', 'italic'],
+                               ['underline', 'underline'], ['strike', 'strikeThrough'],
+                               ['ul', 'insertUnorderedList'], ['ol', 'insertOrderedList']]) {
+      try { on[name] = document.queryCommandState(cmd); } catch {}
+    }
+    const b = (document.queryCommandValue('formatBlock') || '').toLowerCase();
+    if (/^h[1-3]$/.test(b)) block = b;
+    on.quote = inRichQuote();
+  } else {
+    const st = editor.view.state;
+    const line = st.doc.lineAt(st.selection.main.head).text;
+    const m = line.match(/^(#{1,3})\s/);
+    if (m) block = 'h' + m[1].length;
+    on.quote = /^>\s?/.test(line);
+    on.ul = /^\s*[-*+]\s/.test(line);
+    on.ol = /^\s*\d+\.\s/.test(line);
+  }
+  for (const btn of fmtBar.querySelectorAll('button[data-fmt]')) {
+    btn.classList.toggle('on', Boolean(on[btn.dataset.fmt]));
+  }
+  fmtBlock.value = block;
+}
+
+// Buttons must not take focus, or rich text loses its selection and
+// CodeMirror its cursor before the command runs.
+fmtBar.addEventListener('mousedown', e => {
+  if (e.target.closest('button')) e.preventDefault();
+});
+for (const btn of fmtBar.querySelectorAll('button[data-fmt]')) {
+  btn.onclick = () => formatCommand(btn.dataset.fmt);
+}
+
+fmtBlock.onchange = () => formatCommand('block', fmtBlock.value);
+
+// Font and size are actions rather than state, so the menu returns to its
+// label after each use.
+for (const [sel, name] of [[fmtFont, 'font'], [fmtSize, 'size']]) {
+  sel.onchange = () => {
+    const v = sel.value;
+    sel.value = '';
+    if (v) formatCommand(name, v === '__clear' ? '' : v);
+  };
+}
+
+function buildPalette(el, colors, onPick, clearLabel) {
+  el.innerHTML = '';
+  for (const c of colors) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.background = c;
+    b.title = c;
+    b.onclick = () => { closePalettes(); onPick(c); };
+    el.append(b);
+  }
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'clear';
+  clear.textContent = clearLabel;
+  clear.onclick = () => { closePalettes(); onPick(''); };
+  el.append(clear);
+  el.addEventListener('mousedown', e => e.preventDefault());
+}
+
+function closePalettes() {
+  for (const p of document.querySelectorAll('.palette.open')) p.classList.remove('open');
+}
+
+// The bar scrolls horizontally, which would clip an absolutely positioned
+// menu, so palettes are fixed and placed under their button.
+function togglePalette(btn, pal) {
+  const wasOpen = pal.classList.contains('open');
+  closePalettes();
+  if (wasOpen) return;
+  const r = btn.getBoundingClientRect();
+  pal.style.left = Math.min(r.left, innerWidth - 170) + 'px';
+  pal.style.top = (r.bottom + 6) + 'px';
+  pal.classList.add('open');
+}
+
+buildPalette($('#palColor'), TEXT_COLORS, c => {
+  if (c) $('#fmtColorBar').style.background = c;
+  formatCommand('color', c);
+}, '清除颜色');
+buildPalette($('#palHilite'), HILITE_COLORS, c => formatCommand('hilite', c), '清除高亮');
+
+$('#fmtColor').onclick = e => { e.stopPropagation(); togglePalette($('#fmtColor'), $('#palColor')); };
+$('#fmtHilite').onclick = e => { e.stopPropagation(); togglePalette($('#fmtHilite'), $('#palHilite')); };
+document.addEventListener('mousedown', e => {
+  if (!e.target.closest('.palette, #fmtColor, #fmtHilite')) closePalettes();
+});
+addEventListener('resize', closePalettes);
+
+// ---- format painter ----
+
+// The painter copies inline formatting only: what a span of text looks
+// like, not which kind of paragraph it sits in.
+let painter = null; // { fmt, sticky }
+
+const STYLE_KEYS = [['color', 'color'], ['background-color', 'hilite'],
+                    ['font-size', 'size'], ['font-family', 'font']];
+
+function parseStyle(style, into) {
+  for (const decl of style.split(';')) {
+    const [name, ...rest] = decl.split(':');
+    const key = STYLE_KEYS.find(([prop]) => prop === name.trim().toLowerCase());
+    const value = rest.join(':').trim();
+    if (key && value && !(key[1] in into)) into[key[1]] = value;
+  }
+}
+
+function captureRich() {
+  restoreRich();
+  const fmt = {};
+  for (const [name, cmd] of [['bold', 'bold'], ['italic', 'italic'],
+                             ['underline', 'underline'], ['strike', 'strikeThrough']]) {
+    try { fmt[name] = document.queryCommandState(cmd); } catch {}
+  }
+  const start = getSelection().getRangeAt(0).startContainer;
+  // Nearest styled ancestor wins, as it does on screen.
+  for (let el = start.nodeType === Node.TEXT_NODE ? start.parentElement : start;
+       el && el !== richEl; el = el.parentElement) {
+    if (el.tagName === 'CODE') fmt.code = true;
+    if (el.getAttribute('style')) parseStyle(el.getAttribute('style'), fmt);
+    if (el.tagName === 'FONT') {
+      if (el.color && !fmt.color) fmt.color = el.color;
+      if (el.face && !fmt.font) fmt.font = el.face;
+    }
+  }
+  return fmt;
+}
+
+function paintRich(fmt) {
+  const sel = getSelection();
+  if (sel.isCollapsed) {
+    sel.modify('move', 'backward', 'word');
+    sel.modify('extend', 'forward', 'word');
+  }
+  if (sel.isCollapsed) return;
+  exec('removeFormat');
+  // Compare rather than toggle: text in a heading is already bold.
+  for (const [name, cmd] of [['bold', 'bold'], ['italic', 'italic'],
+                             ['underline', 'underline'], ['strike', 'strikeThrough']]) {
+    if (document.queryCommandState(cmd) !== Boolean(fmt[name])) exec(cmd);
+  }
+  for (const [, key] of STYLE_KEYS) if (fmt[key]) rich[key](fmt[key]);
+  if (fmt.code) rich.code();
+  richEl.dispatchEvent(new Event('input'));
+  syncFormatState();
+}
+
+// Finds the inline markup that encloses the selection on its line.
+function captureMd() {
+  const st = mdView().state, { from, to } = st.selection.main;
+  const line = st.doc.lineAt(from);
+  const a = from - line.from, b = Math.min(to, line.to) - line.from;
+  const encloses = (start, end) => a === b ? start < a && a < end : start <= a && b <= end;
+  const fmt = {};
+
+  // Bold is masked out first so its stars are not read as italics.
+  const masked = line.text.replace(/\*\*|__/g, '\u0001\u0001');
+  for (const [name, re, text] of [
+    ['bold', /\u0001\u0001(?!\s).+?\u0001\u0001/g, masked],
+    ['italic', /\*(?![\s*]).*?\*/g, masked],
+    ['strike', /~~.+?~~/g, line.text],
+    ['code', /`[^`]+`/g, line.text],
+  ]) {
+    for (const m of text.matchAll(re)) {
+      if (encloses(m.index, m.index + m[0].length)) fmt[name] = true;
+    }
+  }
+
+  // HTML tags can nest, so they are paired with a stack.
+  const stack = [], found = [];
+  for (const m of line.text.matchAll(/<(\/?)(span|u)\b([^>]*)>/g)) {
+    if (!m[1]) { stack.push({ tag: m[2], attrs: m[3], start: m.index }); continue; }
+    const i = stack.findLastIndex(t => t.tag === m[2]);
+    if (i < 0) continue;
+    const [open] = stack.splice(i, 1);
+    if (encloses(open.start, m.index + m[0].length)) found.push(open);
+  }
+  // Inner tags close first, so they come first and win.
+  for (const t of found) {
+    if (t.tag === 'u') fmt.underline = true;
+    const style = t.attrs.match(/style="([^"]*)"/);
+    if (style) parseStyle(style[1], fmt);
+  }
+  return fmt;
+}
+
+const MD_PAIRS = [['**', '**'], ['~~', '~~'], ['`', '`'], ['*', '*'], ['<u>', '</u>']];
+
+function paintMd(fmt) {
+  const v = mdView(), st = v.state;
+  let { from, to } = st.selection.main;
+  if (from === to) {
+    const word = st.wordAt(from);
+    if (!word) return;
+    ({ from, to } = word);
+  }
+  // Take in markup hugging the selection, so painting plain text over
+  // bold text replaces the bold instead of sitting inside it.
+  for (let grew = true; grew;) {
+    grew = false;
+    const before = st.sliceDoc(Math.max(0, from - 200), from), after = st.sliceDoc(to, to + 10);
+    const span = before.match(/<span style="[^"]*">$/);
+    if (span && after.startsWith('</span>')) {
+      from -= span[0].length; to += 7; grew = true; continue;
+    }
+    for (const [open, close] of MD_PAIRS) {
+      if (before.endsWith(open) && after.startsWith(close)) {
+        from -= open.length; to += close.length; grew = true; break;
+      }
+    }
+  }
+
+  let text = stripInline(st.sliceDoc(from, to));
+  if (fmt.code) text = '`' + text + '`';
+  if (fmt.italic) text = '*' + text + '*';
+  if (fmt.bold) text = '**' + text + '**';
+  if (fmt.strike) text = '~~' + text + '~~';
+  if (fmt.underline) text = '<u>' + text + '</u>';
+  const style = STYLE_KEYS
+    .filter(([, key]) => fmt[key])
+    .map(([prop, key]) => `${prop}: ${fmt[key].replaceAll('"', "'")}`)
+    .join('; ');
+  if (style) text = `<span style="${style}">${text}</span>`;
+  v.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from, head: from + text.length } });
+  v.focus();
+}
+
+const paintBtn = $('#fmtPaint');
+
+function armPainter(sticky) {
+  if (!current) return;
+  painter = { fmt: mode === 'rich' ? captureRich() : captureMd(), sticky };
+  paintBtn.classList.add('on');
+  document.body.classList.add('painting');
+}
+
+function disarmPainter() {
+  painter = null;
+  paintBtn.classList.remove('on');
+  document.body.classList.remove('painting');
+}
+
+// A second click within a double-click keeps the painter loaded.
+paintBtn.onclick = e => {
+  if (e.detail >= 2) armPainter(true);
+  else if (painter) disarmPainter();
+  else armPainter(false);
+};
+
+for (const surface of [richEl, $('#editor')]) {
+  surface.addEventListener('mouseup', () => {
+    if (!painter) return;
+    // Let the editor settle the selection the mouse just made.
+    setTimeout(() => {
+      if (!painter) return;
+      if (mode === 'rich') paintRich(painter.fmt);
+      else paintMd(painter.fmt);
+      if (!painter.sticky) disarmPainter();
+    });
+  });
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && painter) disarmPainter();
+});
+
+// ---- line width ----
+
+const fmtWidth = $('#fmtWidth');
+function applyWidth(w) {
+  document.body.style.setProperty('--measure', w);
+  fmtWidth.value = w;
+  localStorage.setItem('cw.width', w);
+}
+fmtWidth.onchange = () => applyWidth(fmtWidth.value);
+applyWidth(localStorage.getItem('cw.width') || '760px');
+
+// Shortcuts the browser does not provide for rich text on its own.
+richEl.addEventListener('keydown', e => {
+  if (!(e.metaKey || e.ctrlKey)) return;
+  const k = e.key.toLowerCase();
+  const name = k === 'k' ? 'link' : k === 'e' ? 'code' : (k === 'x' && e.shiftKey) ? 'strike' : null;
+  if (name) { e.preventDefault(); formatCommand(name); }
+});
+
+loadThemes();
+loadAI();
+applyMode(mode);
+refreshList();

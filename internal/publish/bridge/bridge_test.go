@@ -207,3 +207,19 @@ func TestTokenIsRandomPerInstance(t *testing.T) {
 		t.Errorf("pairing token is too short to resist guessing: %d chars", len(a))
 	}
 }
+
+func TestNewWithToken(t *testing.T) {
+	kept := NewToken()
+	if got := NewWithToken(kept).Token(); got != kept {
+		t.Errorf("stored token not reused: %q", got)
+	}
+	for _, bad := range []string{"", "short", strings.Repeat("z", 48)} {
+		got := NewWithToken(bad).Token()
+		if got == bad || !ValidToken(got) {
+			t.Errorf("invalid token %q accepted or not replaced: %q", bad, got)
+		}
+	}
+	if New().Token() == New().Token() {
+		t.Error("fresh tokens repeat")
+	}
+}

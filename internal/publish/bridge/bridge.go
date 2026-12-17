@@ -62,12 +62,35 @@ type Bridge struct {
 	pending   map[string]chan Response
 }
 
-func New() *Bridge {
-	return &Bridge{token: newToken(), pending: make(map[string]chan Response)}
+// New returns a bridge with a freshly minted pairing token.
+func New() *Bridge { return NewWithToken(NewToken()) }
+
+// NewWithToken returns a bridge that accepts the given pairing token, so a
+// token kept from an earlier run keeps the extension paired. An invalid
+// token is replaced with a fresh one rather than accepted.
+func NewWithToken(token string) *Bridge {
+	if !ValidToken(token) {
+		token = NewToken()
+	}
+	return &Bridge{token: token, pending: make(map[string]chan Response)}
 }
 
-func newToken() string {
-	b := make([]byte, 24)
+// tokenBytes is the pairing token's entropy; it is hex-encoded.
+const tokenBytes = 24
+
+// ValidToken reports whether t has the shape NewToken produces, so a
+// corrupted or hand-edited stored value is never used as the secret.
+func ValidToken(t string) bool {
+	if len(t) != tokenBytes*2 {
+		return false
+	}
+	_, err := hex.DecodeString(t)
+	return err == nil
+}
+
+// NewToken mints a random pairing token.
+func NewToken() string {
+	b := make([]byte, tokenBytes)
 	if _, err := rand.Read(b); err != nil {
 		// A token that is not random is worse than refusing to run.
 		panic("bridge: cannot generate pairing token: " + err.Error())

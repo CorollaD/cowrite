@@ -32,6 +32,12 @@ func New(dir string) *Store {
 	return &Store{fallbackPath: filepath.Join(dir, "secrets.json")}
 }
 
+// NewFileOnly returns a store that never touches the OS keyring. Tests use
+// it so they neither read nor overwrite the developer's real keys.
+func NewFileOnly(dir string) *Store {
+	return &Store{fallbackPath: filepath.Join(dir, "secrets.json"), useFile: true}
+}
+
 // Set stores a secret under key. An empty value deletes it.
 func (s *Store) Set(key, value string) error {
 	if value == "" {

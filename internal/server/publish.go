@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -155,8 +156,13 @@ func (s *Server) handlePublishWeChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An empty body is fine (digest and theme are optional); a malformed
+	// one is a client bug and must not publish with silent defaults.
 	var req publishRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
 
 	pub, err := s.wechatPublisher()
 	if err != nil {

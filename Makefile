@@ -1,7 +1,12 @@
-# The system Go install is unreliable on this machine, so builds pin the
-# toolchain Go itself downloaded into the module cache.
-GOROOT := $(HOME)/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.8.darwin-amd64
-GO     := $(GOROOT)/bin/go
+# Go comes from PATH; go.mod's `go` line makes it fetch the right
+# toolchain itself (GOTOOLCHAIN=auto). Where the PATH install is broken,
+# point GO at a working binary: `make GO=/path/to/go build`, or export it.
+# If GO is unset and a toolchain Go already downloaded for this platform
+# sits in the module cache, that one is used.
+HOST_OS   := $(shell uname -s | tr A-Z a-z)
+HOST_ARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+CACHED_GO := $(shell ls -d $(HOME)/go/pkg/mod/golang.org/toolchain@*-go1.26.*.$(HOST_OS)-$(HOST_ARCH)/bin/go 2>/dev/null | sort -V | tail -1)
+GO ?= $(if $(CACHED_GO),$(CACHED_GO),go)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
@@ -17,7 +22,7 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	$(GOROOT)/bin/gofmt -w cmd internal
+	$(GO) fmt ./...
 
 run: build
 	./bin/cowrite
