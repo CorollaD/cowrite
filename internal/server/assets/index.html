@@ -776,7 +776,7 @@
       <div id="editor"></div>
       <div id="rich" contenteditable="true" spellcheck="false"
            data-placeholder="开始写…" style="display:none"></div>
-      <iframe id="preview" sandbox=""></iframe>
+      <iframe id="preview" sandbox="allow-same-origin"></iframe>
     </div>
   </main>
   <div id="result">
@@ -1128,6 +1128,134 @@ const editor = createEditor($('#editor'), {
   onSelection: () => syncFormatState(),
 });
 
+// Scroll sync between the markdown source and the preview.
+//
+// The server tags each preview block with the source line it starts on
+// (data-line). Positions between two tagged blocks are interpolated, so
+// untagged content such as code blocks and diagrams still tracks smoothly.
+// Whichever side the user scrolls leads; the other side's scroll events are
+// ignored until the leader has been still for a moment, or the two would
+// chase each other.
+const scrollSync = (() => {
+  const view = editor.view, scroller = view.scrollDOM;
+  let anchors = [];        // [{ line, top }], ascending in both
+  let lead = null, leadTimer = 0, frame = 0;
+
+  const claim = side => {
+    lead = side;
+    clearTimeout(leadTimer);
+    leadTimer = setTimeout(() => { lead = null; }, 150);
+  };
+  const later = fn => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(fn);
+  };
+
+  // Maps a value of one key to the other by interpolating between the
+  // anchors on either side of it.
+  function interpolate(key, val, out) {
+    if (!anchors.length) return 0;
+    let lo = 0, hi = anchors.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (anchors[mid][key] <= val) lo = mid; else hi = mid - 1;
+    }
+    const a = anchors[lo], b = anchors[lo + 1];
+    if (!b || b[key] === a[key]) return a[out];
+    const t = Math.min(1, Math.max(0, (val - a[key]) / (b[key] - a[key])));
+    return a[out] + t * (b[out] - a[out]);
+  }
+
+  function measure() {
+    const doc = previewDoc();
+    anchors = [];
+    if (!doc) return;
+    const y = doc.defaultView.scrollY;
+    const list = [{ line: 1, top: 0 }];
+    for (const el of doc.querySelectorAll('[data-line]')) {
+      const line = +el.dataset.line;
+      const top = el.getBoundingClientRect().top + y;
+      const prev = list[list.length - 1];
+      // A nested block shares its parent's line; floated or positioned
+      // content can sit above what precedes it. Either would break the
+      // ordering the interpolation relies on.
+      if (line <= prev.line || top < prev.top) continue;
+      list.push({ line, top });
+    }
+    const root = doc.querySelector('.cw-root');
+    const end = root ? root.getBoundingClientRect().bottom + y : doc.body.scrollHeight;
+    list.push({
+      line: view.state.doc.lines + 1,
+      top: Math.max(end, list[list.length - 1].top),
+    });
+    anchors = list;
+  }
+
+  // The source line at the top of the editor, with the fraction of it
+  // already scrolled past.
+  function editorLine() {
+    const y = scroller.getBoundingClientRect().top - view.documentTop;
+    if (y <= 0) return 1;
+    const block = view.lineBlockAtHeight(y);
+    const first = view.state.doc.lineAt(block.from).number;
+    const last = view.state.doc.lineAt(block.to).number;
+    const t = Math.min(1, Math.max(0, (y - block.top) / (block.height || 1)));
+    return first + t * (last - first + 1);
+  }
+
+  function scrollEditorTo(line) {
+    const doc = view.state.doc;
+    const n = Math.min(doc.lines, Math.max(1, Math.floor(line)));
+    const block = view.lineBlockAt(doc.line(n).from);
+    const target = block.top + Math.min(1, line - n) * block.height;
+    const current = scroller.getBoundingClientRect().top - view.documentTop;
+    scroller.scrollTop += target - current;
+  }
+
+  function toPreview() {
+    const doc = previewDoc();
+    if (!doc) return;
+    const top = scroller.scrollTop <= 0 ? 0 : interpolate('line', editorLine(), 'top');
+    doc.defaultView.scrollTo(0, top);
+  }
+
+  function toEditor() {
+    const doc = previewDoc();
+    if (!doc) return;
+    const y = doc.defaultView.scrollY;
+    if (y <= 0) scroller.scrollTop = 0;
+    else scrollEditorTo(interpolate('top', y, 'line'));
+  }
+
+  scroller.addEventListener('scroll', () => {
+    if (lead === 'preview') return;
+    claim('editor');
+    later(toPreview);
+  }, { passive: true });
+
+  return {
+    // Called with each new preview document, whose window is new too.
+    attach(win) {
+      win.addEventListener('scroll', () => {
+        if (lead === 'editor') return;
+        claim('preview');
+        later(toEditor);
+      }, { passive: true });
+      // Images change the layout as they arrive.
+      win.document.addEventListener('load', e => {
+        if (e.target.tagName === 'IMG') this.refresh();
+      }, true);
+    },
+    // After the preview's content or size changes, the editor leads: it is
+    // where the writing happens.
+    refresh() {
+      measure();
+      if (lead === 'preview') return;
+      later(toPreview);
+    },
+  };
+})();
+
 let current = null;   // { id, hash }
 let saveTimer = null;
 let dirty = false;
@@ -1288,13 +1416,33 @@ async function refreshStats() {
   if (statsDlg.open) renderStats();
 }
 
+// The preview document, once it has loaded one of our renders; null while
+// a new one is loading or after a link in it navigated the frame away.
+let previewLoading = false;
+function previewDoc() {
+  if (previewLoading) return null;
+  const doc = previewEl.contentDocument;
+  return doc && doc.getElementById('cw-style') ? doc : null;
+}
+
+previewEl.addEventListener('load', () => {
+  previewLoading = false;
+  const doc = previewDoc();
+  if (!doc) return;
+  scrollSync.attach(doc.defaultView);
+  scrollSync.refresh();
+});
+new ResizeObserver(() => scrollSync.refresh()).observe(previewEl);
+
 async function renderPreview() {
   if (panesEl.style.display === 'none' || mode !== 'markdown') return;
   try {
     const r = await api('POST', '/render',
       { body: editor.value, profile: 'preview', theme });
     // srcdoc + sandbox: post styles cannot leak into the app, and post
-    // content cannot run script against it.
+    // content cannot run script. allow-same-origin only lets the app reach
+    // in to update and scroll it; without allow-scripts nothing in the
+    // post can use that access.
     // The preview is its own document, so the skin's colours are passed
     // in: a white pane beside a sepia editor is jarring to write against.
     const css = getComputedStyle(document.documentElement);
@@ -1303,9 +1451,8 @@ async function renderPreview() {
     const muted = css.getPropertyValue('--muted').trim();
     const border = css.getPropertyValue('--border').trim();
     const dark = ['dark', 'nord', 'ink'].includes(document.documentElement.dataset.skin);
-    previewEl.srcdoc =
-      `<!doctype html><meta charset="utf-8">` +
-      `<style>body{margin:0 auto;max-width:760px;padding:40px 44px 30vh;background:${bg};color:${fg};}` +
+    const style =
+      `body{margin:0 auto;max-width:760px;padding:40px 44px 30vh;background:${bg};color:${fg};}` +
       `${r.css}` +
       // The theme's own colours are tuned for a light page, so on a dark
       // skin they are overridden after the theme rather than before it,
@@ -1318,8 +1465,19 @@ async function renderPreview() {
           `.cw-root th{background:${bg};}` +
           `.cw-root code,.cw-root pre{background:${bg};color:${fg};}` +
           `.cw-root th,.cw-root td,.cw-root hr{border-color:${border};}`
-        : '') +
-      `</style>` + r.html;
+        : '');
+    // Updating the loaded document in place keeps its scroll position;
+    // assigning srcdoc would reload it, jumping to the top on every key.
+    const doc = previewDoc();
+    if (doc) {
+      doc.getElementById('cw-style').textContent = style;
+      doc.body.innerHTML = r.html;
+      scrollSync.refresh();
+    } else {
+      previewLoading = true;
+      previewEl.srcdoc = `<!doctype html><meta charset="utf-8">` +
+        `<style id="cw-style">${style}</style>` + r.html;
+    }
   } catch (err) {
     setStatus('预览失败：' + err.message, true);
   }

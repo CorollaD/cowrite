@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/util"
 	"go.abhg.dev/goldmark/frontmatter"
 )
 
@@ -47,8 +48,10 @@ type Result struct {
 type Renderer struct {
 	once     sync.Once
 	markdown goldmark.Markdown
-	cache    *svgCache
-	math     *mathRenderer
+	// preview is markdown plus source-line tags for scroll sync.
+	preview goldmark.Markdown
+	cache   *svgCache
+	math    *mathRenderer
 }
 
 func New() *Renderer {
@@ -57,32 +60,39 @@ func New() *Renderer {
 
 func (r *Renderer) init() {
 	r.once.Do(func() {
-		r.markdown = goldmark.New(
-			goldmark.WithExtensions(
-				extension.GFM,
-				extension.Footnote,
-				extension.DefinitionList,
-				&frontmatter.Extender{},
-				highlighting.NewHighlighting(
-					highlighting.WithStyle("github"),
-					// Emit inline styles rather than CSS classes: WeChat
-					// drops <style>, and chroma inlines more accurately
-					// than a generic CSS inliner can.
-					highlighting.WithFormatOptions(
-						chromahtml.WithClasses(false),
-					),
+		r.markdown = newMarkdown()
+		r.preview = newMarkdown(parser.WithASTTransformers(
+			util.Prioritized(sourceLines{}, 1000),
+		))
+	})
+}
+
+func newMarkdown(extra ...parser.Option) goldmark.Markdown {
+	return goldmark.New(
+		goldmark.WithExtensions(
+			extension.GFM,
+			extension.Footnote,
+			extension.DefinitionList,
+			&frontmatter.Extender{},
+			highlighting.NewHighlighting(
+				highlighting.WithStyle("github"),
+				// Emit inline styles rather than CSS classes: WeChat
+				// drops <style>, and chroma inlines more accurately
+				// than a generic CSS inliner can.
+				highlighting.WithFormatOptions(
+					chromahtml.WithClasses(false),
 				),
 			),
-			goldmark.WithParserOptions(
-				parser.WithAutoHeadingID(),
-			),
-			goldmark.WithRendererOptions(
-				// Raw HTML in a post is the author's own, and the output is
-				// sanitized per target before it leaves the app.
-				html.WithUnsafe(),
-			),
-		)
-	})
+		),
+		goldmark.WithParserOptions(
+			append([]parser.Option{parser.WithAutoHeadingID()}, extra...)...,
+		),
+		goldmark.WithRendererOptions(
+			// Raw HTML in a post is the author's own, and the output is
+			// sanitized per target before it leaves the app.
+			html.WithUnsafe(),
+		),
+	)
 }
 
 // Render converts markdown to HTML for the given profile and theme.
@@ -94,8 +104,12 @@ func (r *Renderer) Render(md string, profile Profile, themeID string) (*Result, 
 		theme = DefaultTheme()
 	}
 
+	gm := r.markdown
+	if profile == ProfilePreview {
+		gm = r.preview
+	}
 	var buf bytes.Buffer
-	if err := r.markdown.Convert([]byte(md), &buf); err != nil {
+	if err := gm.Convert([]byte(md), &buf); err != nil {
 		return nil, fmt.Errorf("render markdown: %w", err)
 	}
 	body := r.applyBlocks(buf.String())

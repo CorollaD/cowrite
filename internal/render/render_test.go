@@ -172,3 +172,36 @@ func TestUnknownThemeFallsBack(t *testing.T) {
 		t.Errorf("expected fallback to default, got %q", res.Theme)
 	}
 }
+
+func TestPreviewTagsSourceLines(t *testing.T) {
+	r := New()
+	md := "---\ntitle: x\n---\n\n# Head\n\npara\n\n- a\n- b\n\n```go\nx := 1\n```\n\n> q\n"
+	res, err := r.Render(md, ProfilePreview, "default")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, want := range []string{
+		`<h1 id="head" data-line="5">`,
+		`<p data-line="7">`,
+		`<ul data-line="9">`,
+		`<li data-line="10">`,
+		`<blockquote data-line="16">`,
+	} {
+		if !strings.Contains(res.HTML, want) {
+			t.Errorf("preview missing %s\n%s", want, res.HTML)
+		}
+	}
+	if strings.Contains(res.HTML, `<pre data-line`) {
+		t.Errorf("fenced code must not be tagged:\n%s", res.HTML)
+	}
+
+	for _, p := range []Profile{ProfileWeChat, ProfileGeneric} {
+		out, err := r.Render(md, p, "default")
+		if err != nil {
+			t.Fatalf("Render %s: %v", p, err)
+		}
+		if strings.Contains(out.HTML, "data-line") {
+			t.Errorf("%s output must not carry source lines", p)
+		}
+	}
+}
