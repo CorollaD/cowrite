@@ -500,3 +500,77 @@ func TestRenderEmbedsLocalImages(t *testing.T) {
 		t.Errorf("missing = %v", got.MissingImages)
 	}
 }
+
+func imageForm(t *testing.T, data []byte) (body, contentType string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("image", "image.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.Write(data)
+	mw.Close()
+	return buf.String(), mw.FormDataContentType()
+}
+
+// A pasted image is stored beside the post, shown through the server, and
+// carried along when the post is exported.
+func TestPasteImage(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("t", "x")
+	png := []byte("\x89PNG\r\n\x1a\nrest")
+
+	body, ct := imageForm(t, png)
+	rec := e.do("POST", "/api/posts/"+p.ID+"/images", body, map[string]string{"Content-Type": ct})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	path := decode[map[string]string](t, rec)["path"]
+	dir := filepath.Dir(filepath.Join(e.dir, p.Path))
+	if got, err := os.ReadFile(filepath.Join(dir, path)); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("stored image: %q, %v", got, err)
+	}
+
+	md := "![](" + path + ") ![](https://a.com/b.png)"
+	html := decode[struct{ HTML string }](t, e.do("POST", "/api/render",
+		renderRequest{Body: md, Profile: "rich", LinkFor: p.ID}, nil)).HTML
+	url := "/api/posts/" + p.ID + "/files/" + path
+	if !strings.Contains(html, `src="`+url+`"`) || !strings.Contains(html, `src="https://a.com/b.png"`) {
+		t.Errorf("linked html = %s", html)
+	}
+	rec = e.do("GET", url, nil, nil)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" ||
+		!bytes.Equal(rec.Body.Bytes(), png) {
+		t.Errorf("fetch: %d %v", rec.Code, rec.Header())
+	}
+
+	q := e.createPost("q", md)
+	for _, format := range []string{"html", "pdf"} {
+		rec = e.do("GET", "/api/posts/"+q.ID+"/export?format="+format, nil, nil)
+		if !strings.Contains(rec.Body.String(), `src="data:image/png;base64,`) {
+			t.Errorf("%s export does not carry the image", format)
+		}
+	}
+}
+
+func TestPasteImageRefusals(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("t", "x")
+	body, ct := imageForm(t, []byte("<svg onload=alert(1)></svg>"))
+	h := map[string]string{"Content-Type": ct}
+	if rec := e.do("POST", "/api/posts/"+p.ID+"/images", body, h); rec.Code != http.StatusBadRequest {
+		t.Errorf("non-image: got %d", rec.Code)
+	}
+	if rec := e.do("POST", "/api/posts/nope/images", body, h); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown post: got %d", rec.Code)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, "posts", "secret.png"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Base(p.Path), "..%2F..%2Fsecret.png", "../../secret.png"} {
+		if rec := e.do("GET", "/api/posts/"+p.ID+"/files/"+name, nil, nil); rec.Code == http.StatusOK {
+			t.Errorf("served %s", name)
+		}
+	}
+}

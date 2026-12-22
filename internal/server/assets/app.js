@@ -71,7 +71,7 @@ const $ = s => document.querySelector(s);
 //
 // onChange sees every change, with its CodeMirror ChangeSet; onInput only
 // those the person made, not text the app loaded.
-function createEditor(mount, { onInput, onChange, onBlur, onSelection }) {
+function createEditor(mount, { onInput, onChange, onBlur, onSelection, onPaste }) {
   let loading = false;
   const extensions = [
     basicSetup,
@@ -94,7 +94,10 @@ function createEditor(mount, { onInput, onChange, onBlur, onSelection }) {
       { key: 'Mod-e', run: () => formatCommand('code') },
       { key: 'Mod-k', run: () => formatCommand('link') },
     ])),
-    EditorView.domEventHandlers({ blur: () => { onBlur?.(); } }),
+    EditorView.domEventHandlers({
+      blur: () => { onBlur?.(); },
+      paste: e => onPaste?.(e) || false,
+    }),
   ];
   const view = new EditorView({ parent: mount, doc: '', extensions });
 
@@ -152,12 +155,17 @@ const editor = createEditor($('#editor'), {
   // Keeps a pending AI result aimed at the same words while text around
   // them is edited.
   onChange: changes => {
+    for (const p of pendingPastes) {
+      p.from = changes.mapPos(p.from, 1);
+      p.to = Math.max(p.from, changes.mapPos(p.to, -1));
+    }
     if (lastScope?.start === undefined) return;
     lastScope.start = changes.mapPos(lastScope.start, 1);
     lastScope.end = Math.max(lastScope.start, changes.mapPos(lastScope.end, -1));
   },
   onBlur: () => save(),
   onSelection: () => syncFormatState(),
+  onPaste: e => pasteImages(e),
 });
 
 // Scroll sync between the markdown source and the preview.
@@ -287,6 +295,10 @@ const scrollSync = (() => {
     },
   };
 })();
+
+// Where images still being stored will go in the markdown, moved along
+// with edits made in the meantime.
+const pendingPastes = new Set();
 
 let current = null;   // { id, hash }
 let saveTimer = null;
@@ -596,7 +608,7 @@ async function renderPreview() {
   const seq = ++renderSeq;
   try {
     const r = await api('POST', '/render',
-      { body: editor.value, profile: 'preview', theme });
+      { body: editor.value, profile: 'preview', theme, linkFor: current?.id });
     if (seq !== renderSeq) return;   // a newer render is on its way
     // srcdoc + sandbox: post styles cannot leak into the app, and post
     // content cannot run script. allow-same-origin only lets the app reach
@@ -965,7 +977,7 @@ function textFor(scope) {
 // it is rendered first; a one-line result goes in without its paragraph,
 // or replacing a few words would split the paragraph around them.
 async function insertIntoRich(range, md) {
-  const { html } = await api('POST', '/render', { body: md, profile: 'rich', theme });
+  const { html } = await api('POST', '/render', { body: md, profile: 'rich', theme, linkFor: current?.id });
   const box = document.createElement('div');
   box.append(sanitizeHTML(html));
   const clean = box.innerHTML;
@@ -1863,7 +1875,9 @@ skinSel.onchange = () => applySkin(skinSel.value);
 // look onto the text for good, so any declaration that changes nothing on
 // screen is dropped, as is any relative size: the toolbar only sets pixels.
 function richHTMLForSave() {
-  const copy = richEl.cloneNode(true);
+  // Copied into a document that loads nothing: giving an image back its
+  // relative path would otherwise make the page try to fetch it.
+  const copy = document.implementation.createHTMLDocument('').importNode(richEl, true);
   const live = richEl.querySelectorAll('[style]');
   const copies = copy.querySelectorAll('[style]');
   live.forEach((el, i) => {
@@ -1879,6 +1893,14 @@ function richHTMLForSave() {
     if (s.backgroundColor === getComputedStyle(bgEl).backgroundColor) s.removeProperty('background-color');
     if (!s.length) c.removeAttribute('style');
   });
+  // Images beside the post are shown through the server; the file keeps
+  // their relative path. Copying within the page makes addresses absolute.
+  const base = `/api/posts/${current?.id}/files/`;
+  for (const img of copy.querySelectorAll('img[src]')) {
+    let src = img.getAttribute('src');
+    if (src.startsWith(location.origin + '/')) src = src.slice(location.origin.length);
+    if (src.startsWith(base)) img.setAttribute('src', src.slice(base.length));
+  }
   return copy.innerHTML;
 }
 
@@ -1949,7 +1971,7 @@ function sanitizeHTML(html) {
 async function showRich() {
   const post = current;
   const r = await api('POST', '/render',
-    { body: editor.value, profile: 'rich', theme });
+    { body: editor.value, profile: 'rich', theme, linkFor: post?.id });
   if (current !== post) return;
   richEl.replaceChildren(sanitizeHTML(r.html));
   richDirty = false;
@@ -1994,6 +2016,78 @@ richEl.addEventListener('input', () => {
   markEdited(900);
 });
 richEl.addEventListener('blur', () => save());
+richEl.addEventListener('paste', e => pasteImages(e));
+
+// ---- 粘贴图片 ------------------------------------------------------------
+
+// The images in a paste, if images are what was meant. Word and Excel put a
+// picture of the text beside the text itself, and there the text is wanted.
+// A file copied in Finder also carries text, its name, but no HTML.
+function clipboardImages(data) {
+  const files = [...(data?.files || [])].filter(f => f.type.startsWith('image/'));
+  if (files.length && data.getData('text/html') && data.getData('text/plain').trim()) return [];
+  return files;
+}
+
+async function uploadImage(postId, file) {
+  const fd = new FormData();
+  fd.append('image', file, file.name || 'image');
+  const res = await fetch(`/api/posts/${postId}/images`, { method: 'POST', body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data.path;
+}
+
+// Stores pasted images beside the post and links them where the cursor was.
+// Returns whether the paste was taken over.
+function pasteImages(e) {
+  const files = clipboardImages(e.clipboardData);
+  if (!files.length || !current) return false;
+  e.preventDefault();
+  insertImages(files);
+  return true;
+}
+
+async function insertImages(files) {
+  const post = current, wasRich = mode === 'rich';
+  const sel = getSelection();
+  const range = wasRich && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+  const at = { from: editor.selectionStart, to: editor.selectionEnd };
+  if (!wasRich) pendingPastes.add(at);
+  const paths = [];
+  let failed = null;
+  try {
+    for (const file of files) paths.push(await uploadImage(post.id, file));
+  } catch (err) {
+    failed = err;
+  } finally {
+    pendingPastes.delete(at);
+  }
+  if (failed) toast('粘贴图片失败：' + failed.message);
+  if (!paths.length) return;
+  // The place it was meant for is gone.
+  if (current !== post || (mode === 'rich') !== wasRich ||
+      (wasRich && !(range && richEl.contains(range.commonAncestorContainer)))) {
+    toast('文章或模式已切换，图片没有插入，请重新粘贴');
+    return;
+  }
+
+  if (wasRich) {
+    richEl.focus();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    exec('insertHTML', paths
+      .map(p => `<img src="${escapeHTML(`/api/posts/${post.id}/files/${p}`)}" alt="">`).join(''));
+    return;
+  }
+  const insert = paths.map(p => `![](${p})`).join('\n\n');
+  editor.view.dispatch({
+    changes: { from: at.from, to: at.to, insert },
+    selection: { anchor: at.from + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input.paste',
+  });
+}
 
 // ---- 环境音界面 ----------------------------------------------------------
 

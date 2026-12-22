@@ -27,6 +27,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	postDir := filepath.Dir(filepath.Join(s.ws.Root, p.Path))
 	format := r.URL.Query().Get("format")
 	theme := r.URL.Query().Get("theme")
 	name := sanitizeFilename(p.Title)
@@ -57,6 +58,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
+		res.HTML, _ = embedLocalImages(res.HTML, postDir)
 		doc := fmt.Sprintf(printableHTML, htmlEscape(p.Title), res.CSS, res.HTML, printScript)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", printablePolicy)
@@ -68,6 +70,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
+		res.HTML, _ = embedLocalImages(res.HTML, postDir)
 		// Self-contained: styles inline in a <style> block so the file
 		// opens correctly anywhere, with no sidecar assets.
 		doc := fmt.Sprintf(

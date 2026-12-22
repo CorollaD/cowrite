@@ -20,6 +20,9 @@ type renderRequest struct {
 	// EmbedFor names the post whose local images are written into the HTML,
 	// for output that leaves this machine through the clipboard.
 	EmbedFor string `json:"embedFor"`
+	// LinkFor names the post whose local images should load from this
+	// server, for output shown inside the app.
+	LinkFor string `json:"linkFor"`
 }
 
 type renderResponse struct {
@@ -63,6 +66,9 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		}
 		res.HTML, out.MissingImages = embedLocalImages(res.HTML,
 			filepath.Dir(filepath.Join(s.ws.Root, p.Path)))
+	}
+	if req.LinkFor != "" {
+		res.HTML = linkLocalImages(res.HTML, req.LinkFor)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

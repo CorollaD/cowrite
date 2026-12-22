@@ -88,6 +88,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/posts", s.handleCreatePost)
 		r.Get("/posts/{id}", s.handleGetPost)
 		r.Get("/posts/{id}/export", s.handleExport)
+		r.Post("/posts/{id}/images", s.handleUploadImage)
+		r.Get("/posts/{id}/files/*", s.handleGetPostFile)
 		r.Get("/posts/{id}/versions", s.handleListVersions)
 		r.Post("/posts/{id}/versions", s.handleSnapshot)
 		r.Get("/posts/{id}/publishes", s.handleListPublishRecords)

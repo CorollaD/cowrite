@@ -1,0 +1,134 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"html"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/workspace"
+	"github.com/go-chi/chi/v5"
+)
+
+// maxImageBytes bounds one pasted image.
+const maxImageBytes = 20 << 20
+
+// imageDir is where pasted images go, relative to the post's directory, so
+// the markdown refers to them by a path any other editor understands.
+const imageDir = "images"
+
+// pastedImageExts maps the formats accepted to their file extensions. SVG
+// is left out: it can carry script.
+var pastedImageExts = map[string]string{
+	"image/png": ".png", "image/jpeg": ".jpg",
+	"image/gif": ".gif", "image/webp": ".webp",
+}
+
+// postDir returns the directory a post's relative image paths start from.
+func (s *Server) postDir(id string) (string, error) {
+	p, err := s.db.GetPost(id)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(filepath.Join(s.ws.Root, p.Path)), nil
+}
+
+func (s *Server) failPostLookup(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		s.fail(w, http.StatusNotFound, "post not found", err)
+		return
+	}
+	s.fail(w, http.StatusInternalServerError, "get post", err)
+}
+
+// handleUploadImage stores a pasted image beside the post and returns the
+// relative path to write into the markdown.
+func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
+	dir, err := s.postDir(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "读取图片失败", err)
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "读取图片失败", err)
+		return
+	}
+	if len(data) > maxImageBytes {
+		s.fail(w, http.StatusRequestEntityTooLarge, "图片太大（上限 20MB）", nil)
+		return
+	}
+	// Judged by content: the declared type and name are only claims.
+	ext, ok := pastedImageExts[http.DetectContentType(data)]
+	if !ok {
+		s.fail(w, http.StatusBadRequest, "只支持 PNG / JPEG / GIF / WebP 图片", nil)
+		return
+	}
+
+	// Named by content, so pasting the same image twice keeps one file and
+	// a name can never belong to a different image.
+	name := workspace.HashContent(data)[:16] + ext
+	dest := filepath.Join(dir, imageDir, name)
+	if _, err := os.Stat(dest); err != nil {
+		if err := workspace.WriteAtomic(dest, data, 0o644); err != nil {
+			s.fail(w, http.StatusInternalServerError, "保存图片失败", err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"path": imageDir + "/" + name})
+}
+
+// handleGetPostFile serves an image stored beside a post, for display in
+// the app. Anything that is not an image stays private to the disk.
+func (s *Server) handleGetPostFile(w http.ResponseWriter, r *http.Request) {
+	dir, err := s.postDir(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	_, name, _ := strings.Cut(r.URL.Path, "/files/")
+	data, ct, ok := readLocalImage(name, dir)
+	// readLocalImage calls an unknown extension JPEG, which would let
+	// through files such as the markdown itself.
+	if mime.TypeByExtension(filepath.Ext(name)) == "" {
+		ok = false
+	}
+	if !ok || !strings.HasPrefix(ct, "image/") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	// The preview is rebuilt on every edit; without this each keystroke
+	// would fetch every image again.
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
+// linkLocalImages points images stored beside the post at the address this
+// server serves them from. The app strips the prefix again before rich text
+// is converted back to markdown.
+func linkLocalImages(htmlStr, postID string) string {
+	prefix := html.EscapeString("/api/posts/" + postID + "/files/")
+	return imgSrcRe.ReplaceAllStringFunc(htmlStr, func(m string) string {
+		sub := imgSrcRe.FindStringSubmatch(m)
+		src := html.UnescapeString(sub[2])
+		if src == "" || isRemoteImage(src) || strings.HasPrefix(src, "/api/posts/") {
+			return m
+		}
+		return sub[1] + prefix + sub[2] + sub[3]
+	})
+}

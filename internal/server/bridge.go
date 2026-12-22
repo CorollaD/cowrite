@@ -90,6 +90,9 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, http.StatusInternalServerError, "render post", err)
 		return
 	}
+	// The platform cannot reach files on this machine.
+	rendered.HTML, _ = embedLocalImages(rendered.HTML,
+		filepath.Dir(filepath.Join(s.ws.Root, p.Path)))
 
 	if _, err := s.history.Snapshot(postID, entry.Post.Body, store.KindPrePublish); err != nil {
 		s.log.Warn("pre-publish snapshot failed", "post", postID, "err", err)
