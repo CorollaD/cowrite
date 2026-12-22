@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/corollad/cowrite/internal/publish"
+	"golang.org/x/net/html"
 )
 
 // Publisher submits articles to the WeChat draft box.
@@ -53,7 +54,7 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 		return nil, fmt.Errorf("公众号草稿必须有封面图：在文章 front matter 里加一行 cover: 图片文件名（图片放在文章同目录）")
 	}
 
-	html := a.HTML
+	body := a.HTML
 	// Body images must live on mmbiz.qpic.cn; anything else is stripped by
 	// the editor, leaving the article with broken images.
 	for i, img := range a.Images {
@@ -64,7 +65,10 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 		if err != nil {
 			return nil, fmt.Errorf("上传正文图片失败: %w", err)
 		}
-		html = strings.ReplaceAll(html, img.SrcURL, url)
+		// The whole attribute is matched: a bare filename may also occur in
+		// the text, or as the tail of another image's name.
+		body = strings.ReplaceAll(body,
+			`src="`+html.EscapeString(img.SrcURL)+`"`, `src="`+html.EscapeString(url)+`"`)
 	}
 
 	var thumbID string
@@ -86,7 +90,7 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 		Title:        title,
 		Author:       author,
 		Digest:       TrimDigest(a.Digest),
-		Content:      html,
+		Content:      body,
 		ThumbMediaID: thumbID,
 	}})
 	if err != nil {

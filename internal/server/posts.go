@@ -231,7 +231,11 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.db.SoftDeletePost(p.ID); err != nil {
+	remove := s.db.HidePost
+	if purge {
+		remove = s.db.SoftDeletePost
+	}
+	if err := remove(p.ID); err != nil {
 		s.fail(w, http.StatusInternalServerError, "delete post", err)
 		return
 	}

@@ -88,7 +88,7 @@
         </div>
         <span class="sep"></span>
         <div class="group">
-          <button id="copy" title="复制为公众号格式（内联样式，直接粘贴进公众号编辑器）"><svg class="ico"><use href="#i-copy"/></svg><span class="lbl">复制</span></button>
+          <button id="copy" title="复制后到公众号后台的编辑器里直接粘贴，排版、公式和本地图片都带上"><svg class="ico"><use href="#i-copy"/></svg><span class="lbl">复制到公众号</span></button>
           <button id="export" title="导出 Markdown / HTML / Word / PDF"><svg class="ico"><use href="#i-download"/></svg><span class="lbl">导出</span></button>
           <button id="pub" class="primary" title="发布到公众号和其他平台"><svg class="ico"><use href="#i-send"/></svg><span class="lbl">发布</span></button>
         </div>
@@ -366,6 +366,14 @@
     </div>
   </dialog>
 
+
+  <dialog id="askDialog">
+    <div class="dlg-body">
+      <h2 id="askTitle"></h2>
+      <div class="dlg-note" id="askText"></div>
+      <div class="dlg-actions" id="askActions"></div>
+    </div>
+  </dialog>
 
   <div id="toast"></div>
   </main>

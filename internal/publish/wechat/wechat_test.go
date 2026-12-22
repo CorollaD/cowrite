@@ -268,3 +268,81 @@ func TestCapsReflectWeChatConstraints(t *testing.T) {
 		t.Error("external links are stripped for unverified accounts")
 	}
 }
+
+// One image's name can be the tail of another's, and can appear in the text.
+func TestPublishRewritesOnlyMatchingSrc(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/token"):
+			fmt.Fprint(w, `{"access_token":"t","expires_in":7200}`)
+		case strings.HasSuffix(r.URL.Path, "/uploadimg"):
+			fmt.Fprintf(w, `{"url":"https://mmbiz/%d"}`, n.Add(1))
+		case strings.HasSuffix(r.URL.Path, "/add_material"):
+			fmt.Fprint(w, `{"media_id":"m"}`)
+		default:
+			var body struct {
+				Articles []DraftArticle `json:"articles"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			want := `<p>见 1.png</p><img src="https://mmbiz/1"/><img src="https://mmbiz/2"/><img src="https://mmbiz/3"/>`
+			if got := body.Articles[0].Content; got != want {
+				t.Errorf("content = %s\nwant      %s", got, want)
+			}
+			fmt.Fprint(w, `{"media_id":"d"}`)
+		}
+	}))
+	defer srv.Close()
+	c := New("a", "b", newMemStore())
+	c.BaseURL = srv.URL
+	_, err := NewPublisher(c, "").Publish(context.Background(), publish.Article{
+		Title: "t", Cover: []byte("c"),
+		HTML: `<p>见 1.png</p><img src="1.png"/><img src="11.png"/><img src="a&amp;b.png"/>`,
+		Images: []publish.Image{
+			{SrcURL: "1.png", Data: []byte("x")},
+			{SrcURL: "11.png", Data: []byte("x")},
+			{SrcURL: "a&b.png", Data: []byte("x")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+}
+
+// A token refreshed elsewhere invalidates the cached one, which would
+// otherwise keep failing until it expired hours later.
+func TestRejectedTokenIsRefreshedOnce(t *testing.T) {
+	var tokens atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/token") {
+			fmt.Fprintf(w, `{"access_token":"t%d","expires_in":7200}`, tokens.Add(1))
+			return
+		}
+		if r.URL.Query().Get("access_token") != "t2" {
+			fmt.Fprint(w, `{"errcode":40001,"errmsg":"invalid credential"}`)
+			return
+		}
+		fmt.Fprint(w, `{"media_id":"d"}`)
+	}))
+	defer srv.Close()
+	c := New("a", "b", newMemStore())
+	c.BaseURL = srv.URL
+	id, err := c.AddDraft(context.Background(), []DraftArticle{{Title: "t"}})
+	if err != nil || id != "d" {
+		t.Errorf("AddDraft = %q, %v", id, err)
+	}
+}
+
+// Network errors quote the URL, which carries the AppSecret, and end up in
+// the log, the publish history and the browser.
+func TestNetworkErrorsDoNotLeakSecrets(t *testing.T) {
+	c := New("appid", "TOPSECRET", newMemStore())
+	c.BaseURL = "http://127.0.0.1:1"
+	err := c.Validate(context.Background())
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), "TOPSECRET") {
+		t.Errorf("AppSecret leaked: %v", err)
+	}
+}

@@ -8,11 +8,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +87,11 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("微信接口错误 errcode %d: %s", e.Code, e.Msg)
 }
 
+// tokenRefused reports whether the access token itself was the problem.
+func (e *Error) tokenRefused() bool {
+	return e.Code == 40001 || e.Code == 40014 || e.Code == 42001
+}
+
 // hintFor turns the codes people actually hit into instructions.
 func hintFor(code int) string {
 	switch code {
@@ -129,15 +136,15 @@ func (c *Client) token_(ctx context.Context) (string, error) {
 		}
 	}
 
-	url := fmt.Sprintf("%s/cgi-bin/token?grant_type=client_credential&appid=%s&secret=%s",
-		c.base(), c.AppID, c.AppSecret)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	target := fmt.Sprintf("%s/cgi-bin/token?grant_type=client_credential&appid=%s&secret=%s",
+		c.base(), url.QueryEscape(c.AppID), url.QueryEscape(c.AppSecret))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return "", err
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("获取 access_token 失败: %w", err)
+		return "", fmt.Errorf("获取 access_token 失败: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -167,32 +174,62 @@ func (c *Client) token_(ctx context.Context) (string, error) {
 
 func tokenKey(appID string) string { return "wechat.token." + appID }
 
-// postJSON calls an API endpoint with a JSON body.
-func (c *Client) postJSON(ctx context.Context, path string, body, out any) error {
-	token, err := c.token_(ctx)
+// withoutURL drops the request URL that net/http puts in its errors. Here
+// it carries the AppSecret or a live token, and these errors reach the log,
+// the publish history and the browser.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// dropToken forgets a token WeChat has refused, unless another call has
+// already replaced it.
+func (c *Client) dropToken(token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != token {
+		return
+	}
+	c.token = ""
+	if c.Store != nil {
+		_ = c.Store.Set(tokenKey(c.AppID), "")
+	}
+}
+
+// post sends a body to an API endpoint and decodes the reply into out.
+//
+// A cached token can be refused before it expires, because refreshing it
+// anywhere else invalidates this copy, so that case gets one retry with a
+// new token.
+func (c *Client) post(ctx context.Context, path, query, contentType string, body []byte, out any) error {
+	for retried := false; ; retried = true {
+		token, err := c.token_(ctx)
+		if err != nil {
+			return err
+		}
+		err = c.postOnce(ctx, path, token, query, contentType, body, out)
+		var apiErr *Error
+		if retried || !errors.As(err, &apiErr) || !apiErr.tokenRefused() {
+			return err
+		}
+		c.dropToken(token)
+	}
+}
+
+func (c *Client) postOnce(ctx context.Context, path, token, query, contentType string, body []byte, out any) error {
+	target := c.base() + path + "?access_token=" + url.QueryEscape(token) + query
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-
-	// WeChat rejects escaped non-ASCII in some fields, so HTML escaping is
-	// disabled rather than using json.Marshal directly.
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(body); err != nil {
-		return fmt.Errorf("encode request: %w", err)
-	}
-
-	url := fmt.Sprintf("%s%s?access_token=%s", c.base(), path, token)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &buf)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("请求 %s 失败: %w", path, err)
+		return fmt.Errorf("请求 %s 失败: %w", path, withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -206,21 +243,27 @@ func (c *Client) postJSON(ctx context.Context, path string, body, out any) error
 			return err
 		}
 	}
-	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("解析 %s 响应失败: %w", path, err)
-		}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("解析 %s 响应失败: %w", path, err)
 	}
 	return nil
 }
 
+// postJSON calls an API endpoint with a JSON body.
+func (c *Client) postJSON(ctx context.Context, path string, body, out any) error {
+	// WeChat rejects escaped non-ASCII in some fields, so HTML escaping is
+	// disabled rather than using json.Marshal directly.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(body); err != nil {
+		return fmt.Errorf("encode request: %w", err)
+	}
+	return c.post(ctx, path, "", "application/json", buf.Bytes(), out)
+}
+
 // uploadFile posts a multipart file to a media endpoint.
 func (c *Client) uploadFile(ctx context.Context, path, field, filename, contentType string, data []byte, extra map[string]string, out any) error {
-	token, err := c.token_(ctx)
-	if err != nil {
-		return err
-	}
-
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 
@@ -246,38 +289,11 @@ func (c *Client) uploadFile(ctx context.Context, path, field, filename, contentT
 		return err
 	}
 
-	url := fmt.Sprintf("%s%s?access_token=%s", c.base(), path, token)
+	query := ""
 	if t, ok := extra["type"]; ok {
-		url += "&type=" + t
+		query = "&type=" + url.QueryEscape(t)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &buf)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("上传失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respData, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	var e apiError
-	if json.Unmarshal(respData, &e) == nil {
-		if err := e.err(); err != nil {
-			return err
-		}
-	}
-	if out != nil {
-		if err := json.Unmarshal(respData, out); err != nil {
-			return fmt.Errorf("解析上传响应失败: %w", err)
-		}
-	}
-	return nil
+	return c.post(ctx, path, query, mw.FormDataContentType(), buf.Bytes(), out)
 }
 
 // UploadImage uploads an inline image and returns its mmbiz URL.

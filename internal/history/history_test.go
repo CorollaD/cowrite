@@ -120,9 +120,12 @@ func TestPruneKeepsRecentAndManual(t *testing.T) {
 	add(store.KindAuto, 1*time.Hour, "recent")           // within 24h: kept
 	add(store.KindManual, 40*24*time.Hour, "old-manual") // manual: kept forever
 	// Three automatic snapshots in the same old hour: only one survives.
-	add(store.KindAuto, 48*time.Hour, "old-1")
-	add(store.KindAuto, 48*time.Hour+time.Minute, "old-2")
-	add(store.KindAuto, 48*time.Hour+2*time.Minute, "old-3")
+	// Aged from the middle of an hour, or the three would straddle two hours
+	// whenever the test ran just after one began.
+	mid := now.Sub(now.Add(-48 * time.Hour).Truncate(time.Hour).Add(30 * time.Minute))
+	add(store.KindAuto, mid, "old-1")
+	add(store.KindAuto, mid+time.Minute, "old-2")
+	add(store.KindAuto, mid+2*time.Minute, "old-3")
 
 	if _, err := h.Prune(); err != nil {
 		t.Fatalf("Prune: %v", err)
@@ -150,5 +153,28 @@ func TestSnapshotRequiresPostID(t *testing.T) {
 	h, _ := setup(t)
 	if _, err := h.Snapshot("", "body", store.KindManual); err == nil {
 		t.Error("expected an error with no post id")
+	}
+}
+
+// Thinning is per post: two posts edited in the same hour each keep their
+// own snapshot, rather than one post's history displacing the other's.
+func TestPruneTreatsPostsSeparately(t *testing.T) {
+	h, db := setup(t)
+	at := time.Now().Add(-48 * time.Hour).Unix()
+	for _, id := range []string{"a", "b"} {
+		if err := db.AddVersion(&store.Version{
+			PostID: id, BlobPath: id + "/x.md.zst", ContentHash: id,
+			Kind: store.KindAuto, CreatedAt: at,
+		}); err != nil {
+			t.Fatalf("AddVersion: %v", err)
+		}
+	}
+	if _, err := h.Prune(); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if left, _ := db.ListVersions(id); len(left) != 1 {
+			t.Errorf("post %s kept %d snapshots, want 1", id, len(left))
+		}
 	}
 }

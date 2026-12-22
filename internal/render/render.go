@@ -32,6 +32,10 @@ const (
 	ProfileWeChat Profile = "wechat"
 	// ProfileGeneric targets editors that accept ordinary semantic HTML.
 	ProfileGeneric Profile = "generic"
+	// ProfileRich targets cowrite's own rich-text editor, whose content is
+	// converted back with ToMarkdown: whatever markdown cannot be read off
+	// the HTML again is recorded in it.
+	ProfileRich Profile = "rich"
 )
 
 // Result is rendered output plus what the caller needs to present it.
@@ -50,8 +54,11 @@ type Renderer struct {
 	markdown goldmark.Markdown
 	// preview is markdown plus source-line tags for scroll sync.
 	preview goldmark.Markdown
-	cache   *svgCache
-	math    *mathRenderer
+	// rich records sources and leaves code unhighlighted, since the
+	// highlighter's output does not say which language it was.
+	rich  goldmark.Markdown
+	cache *svgCache
+	math  *mathRenderer
 }
 
 func New() *Renderer {
@@ -60,33 +67,34 @@ func New() *Renderer {
 
 func (r *Renderer) init() {
 	r.once.Do(func() {
-		r.markdown = newMarkdown()
-		r.preview = newMarkdown(parser.WithASTTransformers(
+		r.markdown = newMarkdown(mathExt{r: r}, highlighter())
+		r.preview = newMarkdown(mathExt{r: r}, highlighter())
+		r.preview.Parser().AddOptions(parser.WithASTTransformers(
 			util.Prioritized(sourceLines{}, 1000),
 		))
+		r.rich = newMarkdown(mathExt{r: r, keep: true})
 	})
 }
 
-func newMarkdown(extra ...parser.Option) goldmark.Markdown {
+func highlighter() goldmark.Extender {
+	return highlighting.NewHighlighting(
+		highlighting.WithStyle("github"),
+		// Emit inline styles rather than CSS classes: WeChat drops
+		// <style>, and chroma inlines more accurately than a generic CSS
+		// inliner can.
+		highlighting.WithFormatOptions(chromahtml.WithClasses(false)),
+	)
+}
+
+func newMarkdown(extra ...goldmark.Extender) goldmark.Markdown {
 	return goldmark.New(
-		goldmark.WithExtensions(
+		goldmark.WithExtensions(append([]goldmark.Extender{
 			extension.GFM,
 			extension.Footnote,
 			extension.DefinitionList,
 			&frontmatter.Extender{},
-			highlighting.NewHighlighting(
-				highlighting.WithStyle("github"),
-				// Emit inline styles rather than CSS classes: WeChat
-				// drops <style>, and chroma inlines more accurately
-				// than a generic CSS inliner can.
-				highlighting.WithFormatOptions(
-					chromahtml.WithClasses(false),
-				),
-			),
-		),
-		goldmark.WithParserOptions(
-			append([]parser.Option{parser.WithAutoHeadingID()}, extra...)...,
-		),
+		}, extra...)...),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 		goldmark.WithRendererOptions(
 			// Raw HTML in a post is the author's own, and the output is
 			// sanitized per target before it leaves the app.
@@ -105,14 +113,17 @@ func (r *Renderer) Render(md string, profile Profile, themeID string) (*Result, 
 	}
 
 	gm := r.markdown
-	if profile == ProfilePreview {
+	switch profile {
+	case ProfilePreview:
 		gm = r.preview
+	case ProfileRich:
+		gm = r.rich
 	}
 	var buf bytes.Buffer
 	if err := gm.Convert([]byte(md), &buf); err != nil {
 		return nil, fmt.Errorf("render markdown: %w", err)
 	}
-	body := r.applyBlocks(buf.String())
+	body := r.applyMermaid(buf.String(), profile == ProfileRich)
 
 	switch profile {
 	case ProfileWeChat:
@@ -122,7 +133,7 @@ func (r *Renderer) Render(md string, profile Profile, themeID string) (*Result, 
 		}
 		return &Result{HTML: out, Theme: theme.ID}, nil
 
-	case ProfileGeneric:
+	case ProfileGeneric, ProfileRich:
 		return &Result{HTML: body, Theme: theme.ID}, nil
 
 	default: // ProfilePreview

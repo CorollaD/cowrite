@@ -26,6 +26,9 @@ type Post struct {
 	CreatedAt   int64  `db:"created_at"`
 	UpdatedAt   int64  `db:"updated_at"`
 	DeletedAt   *int64 `db:"deleted_at"`
+	// Hidden marks a post the user took off the list while keeping its
+	// file, as opposed to one whose file disappeared.
+	Hidden bool `db:"hidden"`
 }
 
 func (p *Post) TagList() []string {
@@ -53,7 +56,7 @@ const upsertPostFields = `
     tags = excluded.tags, content_hash = excluded.content_hash,
     mtime = excluded.mtime, size = excluded.size,
     word_count = excluded.word_count, updated_at = excluded.updated_at,
-    deleted_at = NULL`
+    deleted_at = NULL, hidden = 0`
 
 const upsertPost = `
 INSERT INTO posts (id, path, title, slug, tags, content_hash, mtime, size,
@@ -153,6 +156,17 @@ func (db *DB) SoftDeletePost(id string) error {
 		time.Now().Unix(), id)
 	if err != nil {
 		return fmt.Errorf("soft delete post %s: %w", id, err)
+	}
+	return nil
+}
+
+// HidePost takes a post off the list while its file stays on disk. Unlike a
+// plain soft delete it outlasts a rescan, until the file is next edited.
+func (db *DB) HidePost(id string) error {
+	_, err := db.Exec(`UPDATE posts SET deleted_at = ?, hidden = 1 WHERE id = ?`,
+		time.Now().Unix(), id)
+	if err != nil {
+		return fmt.Errorf("hide post %s: %w", id, err)
 	}
 	return nil
 }

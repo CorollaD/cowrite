@@ -173,6 +173,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	srv.RegisterOnShutdown(s.events.close)
 	s.log.Info("cowrite listening", "url", "http://"+s.cfg.Addr(),
 		"workspace", s.cfg.Workspace)
 
@@ -194,8 +195,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	s.log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Long-lived streams (SSE, the extension socket) never finish on their
-	// own, so a timeout here is expected; close them rather than wait.
+	// Anything still running after the grace period, such as a long AI
+	// stream, is cut off rather than waited for.
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
 	}

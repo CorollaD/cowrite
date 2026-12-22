@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/vanng822/go-premailer/premailer"
@@ -92,7 +93,11 @@ func sanitizeWeChat(doc string) (string, error) {
 	return sb.String(), nil
 }
 
-var svgRe = regexp.MustCompile(`(?s)<svg\b.*?</svg>`)
+var (
+	svgRe = regexp.MustCompile(`(?s)<svg\b.*?</svg>`)
+	// svgAlignRe finds what lines an inline formula up with its text.
+	svgAlignRe = regexp.MustCompile(`^<svg\b[^>]*style="[^"]*(vertical-align: [^;"]+)`)
+)
 
 // svgToImage rewrites each inline SVG as an <img> with a data URI.
 func svgToImage(in string) string {
@@ -104,9 +109,13 @@ func svgToImage(in string) string {
 		if len(encoded) > 1<<20 {
 			return svg
 		}
+		style := "max-width: 100%"
+		if m := svgAlignRe.FindStringSubmatch(svg); m != nil {
+			style += "; " + m[1]
+		}
 		return fmt.Sprintf(
-			`<img src="data:image/svg+xml;base64,%s" style="max-width: 100%%"/>`,
-			encoded)
+			`<img src="data:image/svg+xml;base64,%s" style="%s"/>`,
+			encoded, style)
 	})
 }
 
@@ -147,10 +156,95 @@ func cleanNode(n *html.Node) {
 			c.DataAtom = 0
 		}
 
+		// Form controls are stripped, and with them whether a task is done.
+		if c.DataAtom == atom.Input {
+			box := "☐"
+			for _, a := range c.Attr {
+				if a.Key == "checked" {
+					box = "☑"
+				}
+			}
+			n.InsertBefore(&html.Node{Type: html.TextNode, Data: box}, c)
+			n.RemoveChild(c)
+			continue
+		}
+		if c.DataAtom == atom.Pre {
+			hardenCode(c)
+		}
+		if c.DataAtom == atom.Svg {
+			cleanSVG(c)
+			continue
+		}
+
 		c.Attr = filterAttrs(c.Attr)
 		cleanNode(c)
 	}
 }
+
+// cleanSVG removes scripting from a drawing and nothing else. It becomes a
+// self-contained image, so the rules for page markup do not apply, and its
+// parts refer to each other by id: an arrowhead is a marker used by name.
+func cleanSVG(n *html.Node) {
+	n.Attr = slices.DeleteFunc(n.Attr, func(a html.Attribute) bool {
+		return strings.HasPrefix(strings.ToLower(a.Key), "on")
+	})
+	var next *html.Node
+	for c := n.FirstChild; c != nil; c = next {
+		next = c.NextSibling
+		if c.Type == html.ElementNode && strings.EqualFold(c.Data, "script") {
+			n.RemoveChild(c)
+			continue
+		}
+		cleanSVG(c)
+	}
+}
+
+// hardenCode spells out the line breaks and indentation of a code block.
+// WeChat's editor collapses whitespace even inside <pre>, which would run
+// the code together on one line.
+func hardenCode(pre *html.Node) {
+	var texts []*html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type == html.TextNode {
+				texts = append(texts, c)
+				continue
+			}
+			// The highlighter lays lines out as flex rows; with explicit
+			// breaks that would space every line twice.
+			for i, a := range c.Attr {
+				if a.Key == "style" {
+					c.Attr[i].Val = flexRe.ReplaceAllString(a.Val, "")
+				}
+			}
+			walk(c)
+		}
+	}
+	walk(pre)
+
+	// The newline ending the last line would show as an empty one.
+	if len(texts) > 0 {
+		last := texts[len(texts)-1]
+		last.Data = strings.TrimSuffix(last.Data, "\n")
+	}
+	spaces := strings.NewReplacer(" ", "\u00a0", "\t", "\u00a0\u00a0\u00a0\u00a0")
+	for _, t := range texts {
+		for i, line := range strings.Split(t.Data, "\n") {
+			if i > 0 {
+				t.Parent.InsertBefore(&html.Node{
+					Type: html.ElementNode, Data: "br", DataAtom: atom.Br}, t)
+			}
+			if line != "" {
+				t.Parent.InsertBefore(&html.Node{
+					Type: html.TextNode, Data: spaces.Replace(line)}, t)
+			}
+		}
+		t.Parent.RemoveChild(t)
+	}
+}
+
+var flexRe = regexp.MustCompile(`display:\s*flex;?`)
 
 func filterAttrs(attrs []html.Attribute) []html.Attribute {
 	out := attrs[:0]

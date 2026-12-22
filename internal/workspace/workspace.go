@@ -74,8 +74,11 @@ type Entry struct {
 	MTime   time.Time
 }
 
-// Scan walks the posts tree and returns every post file.
-func (w *Workspace) Scan() ([]Entry, error) {
+// Scan walks the posts tree and returns every post file that parses.
+//
+// need, if not nil, is asked about each file before it is opened; returning
+// false leaves the file unread and out of the result.
+func (w *Workspace) Scan(need func(relPath string, info fs.FileInfo) bool) ([]Entry, error) {
 	var entries []Entry
 	err := filepath.WalkDir(w.PostsDir(), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -86,6 +89,19 @@ func (w *Workspace) Scan() ([]Entry, error) {
 		}
 		if strings.HasPrefix(d.Name(), ".") {
 			return nil
+		}
+		if need != nil {
+			info, err := d.Info()
+			if err != nil {
+				return nil // gone since the directory was read
+			}
+			rel, err := filepath.Rel(w.Root, path)
+			if err != nil {
+				rel = path
+			}
+			if !need(rel, info) {
+				return nil
+			}
 		}
 		e, err := w.Load(path)
 		if err != nil {

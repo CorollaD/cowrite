@@ -25,17 +25,27 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, versions)
 }
 
-// handleGetVersion returns the body stored in a snapshot so the browser can
-// show it before deciding whether to restore.
-func (s *Server) handleGetVersion(w http.ResponseWriter, r *http.Request) {
+// versionFor loads the snapshot a request names, answering it with an error
+// if there is none or if it belongs to a different post.
+func (s *Server) versionFor(w http.ResponseWriter, r *http.Request) (*store.Version, bool) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "versionId"), 10, 64)
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, "invalid version id", err)
-		return
+		return nil, false
 	}
 	v, err := s.db.GetVersion(id)
-	if err != nil {
+	if err != nil || v.PostID != chi.URLParam(r, "id") {
 		s.fail(w, http.StatusNotFound, "version not found", err)
+		return nil, false
+	}
+	return v, true
+}
+
+// handleGetVersion returns the body stored in a snapshot so the browser can
+// show it before deciding whether to restore.
+func (s *Server) handleGetVersion(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.versionFor(w, r)
+	if !ok {
 		return
 	}
 	body, err := s.history.Restore(v)
@@ -55,11 +65,6 @@ type restoreRequest struct {
 // The current text is snapshotted first, so restoring is itself undoable.
 func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 	postID := chi.URLParam(r, "id")
-	id, err := strconv.ParseInt(chi.URLParam(r, "versionId"), 10, 64)
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "invalid version id", err)
-		return
-	}
 
 	var req restoreRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
@@ -69,9 +74,8 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
 		return
 	}
-	v, err := s.db.GetVersion(id)
-	if err != nil {
-		s.fail(w, http.StatusNotFound, "version not found", err)
+	v, ok := s.versionFor(w, r)
+	if !ok {
 		return
 	}
 	body, err := s.history.Restore(v)

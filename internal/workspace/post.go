@@ -24,6 +24,9 @@ type Meta struct {
 	Updated time.Time `yaml:"updated"`
 	Tags    []string  `yaml:"tags,omitempty"`
 	Cover   string    `yaml:"cover,omitempty"`
+	// Extra holds fields cowrite does not use, so front matter written for
+	// another tool is carried through a save instead of being dropped.
+	Extra map[string]any `yaml:",inline"`
 }
 
 // Post is a parsed post file: its front matter plus the markdown body.

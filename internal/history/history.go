@@ -6,11 +6,10 @@
 package history
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/corollad/cowrite/internal/store"
@@ -122,29 +121,27 @@ func (h *History) Prune() (int, error) {
 	return len(stale), nil
 }
 
+// The codecs are built once: each allocates sizeable buffers, and both are
+// safe for concurrent use through EncodeAll and DecodeAll.
+var (
+	encoder = sync.OnceValues(func() (*zstd.Encoder, error) { return zstd.NewWriter(nil) })
+	decoder = sync.OnceValues(func() (*zstd.Decoder, error) { return zstd.NewReader(nil) })
+)
+
 func compress(data []byte) ([]byte, error) {
-	var buf bytes.Buffer
-	w, err := zstd.NewWriter(&buf)
+	enc, err := encoder()
 	if err != nil {
 		return nil, fmt.Errorf("compress: %w", err)
 	}
-	if _, err := w.Write(data); err != nil {
-		w.Close()
-		return nil, fmt.Errorf("compress: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return nil, fmt.Errorf("compress: %w", err)
-	}
-	return buf.Bytes(), nil
+	return enc.EncodeAll(data, nil), nil
 }
 
 func decompress(data []byte) ([]byte, error) {
-	r, err := zstd.NewReader(bytes.NewReader(data))
+	dec, err := decoder()
 	if err != nil {
 		return nil, fmt.Errorf("decompress: %w", err)
 	}
-	defer r.Close()
-	out, err := io.ReadAll(r)
+	out, err := dec.DecodeAll(data, nil)
 	if err != nil {
 		return nil, fmt.Errorf("decompress: %w", err)
 	}

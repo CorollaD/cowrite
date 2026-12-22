@@ -115,3 +115,18 @@ func TestSearchSnippetMarksMatch(t *testing.T) {
 		t.Errorf("match is not highlighted: %q", hits[0].Snippet)
 	}
 }
+
+// Lowercasing can change a string's byte length, so offsets found in the
+// lowered text must not be used to slice the original.
+func TestSearchSnippetSurvivesLengthChangingCase(t *testing.T) {
+	db := setupSearch(t)
+	addSearchable(t, db, "p1", "标题", strings.Repeat("Ⱥ", 40)+"Target")
+
+	hits, err := db.Search("target", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 || !strings.HasSuffix(hits[0].Snippet, "[Target]") {
+		t.Errorf("snippet = %+v", hits)
+	}
+}

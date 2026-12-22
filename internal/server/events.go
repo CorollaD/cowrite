@@ -11,11 +11,18 @@ import (
 type eventBus struct {
 	mu   sync.Mutex
 	subs map[chan []byte]struct{}
+
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func newEventBus() *eventBus {
-	return &eventBus{subs: make(map[chan []byte]struct{})}
+	return &eventBus{subs: make(map[chan []byte]struct{}), done: make(chan struct{})}
 }
+
+// close ends every open event stream, which would otherwise hold up
+// shutdown for as long as a browser tab stays open.
+func (b *eventBus) close() { b.closeOnce.Do(func() { close(b.done) }) }
 
 func (b *eventBus) subscribe() chan []byte {
 	ch := make(chan []byte, 16)
@@ -74,6 +81,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.events.done:
 			return
 		case data := <-ch:
 			writeSSE(w, rc, "change", string(data))

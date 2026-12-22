@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/corollad/cowrite/internal/config"
 	"github.com/corollad/cowrite/internal/index"
+	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
@@ -407,5 +409,94 @@ func TestPairingTokenSurvivesRestart(t *testing.T) {
 	rec := newTestEnvAt(t, dir).do("GET", "/api/publish/bridge", nil, nil)
 	if got := decode[map[string]any](t, rec)["token"]; got != first {
 		t.Errorf("status reports token %v, want %q", got, first)
+	}
+}
+
+// ---- versions, images, shutdown -------------------------------------------
+
+// A version id belongs to one post; using it under another must not hand
+// out, or restore, someone else's text.
+func TestVersionMustBelongToPost(t *testing.T) {
+	e := newTestEnv(t)
+	a, b := e.createPost("甲", "甲的正文"), e.createPost("乙", "乙的正文")
+	v := decode[store.Version](t, e.do("POST", "/api/posts/"+a.ID+"/versions", nil, nil))
+
+	path := fmt.Sprintf("/api/posts/%s/versions/%d", b.ID, v.ID)
+	if rec := e.do("GET", path, nil, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("get: %d", rec.Code)
+	}
+	if rec := e.do("POST", path+"/restore", nil, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("restore: %d", rec.Code)
+	}
+	if got := decode[postDetail](t, e.do("GET", "/api/posts/"+b.ID, nil, nil)); got.Body != "乙的正文" {
+		t.Errorf("post b now reads %q", got.Body)
+	}
+}
+
+// Markdown rendering percent-encodes image paths, so a Chinese filename
+// has to be decoded before it is looked up on disk.
+func TestCollectLocalImagesDecodesNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"配图.png", "100%.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := render.New().Render("![](配图.png) ![](100%25.png) ![](..%2Fsecret.png)", render.ProfileWeChat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := collectLocalImages(res.HTML, dir); len(got) != 2 {
+		t.Errorf("found %d images, want 2 in %s", len(got), res.HTML)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dir), "secret.png"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := readLocalImage("..%2Fsecret.png", dir); ok {
+		t.Error("an encoded path escaped the post's directory")
+	}
+}
+
+// An open browser tab holds an event stream that never ends by itself;
+// closing the bus is what lets the server stop at once.
+func TestClosingEventBusEndsStreams(t *testing.T) {
+	e := newTestEnv(t)
+	done := make(chan struct{})
+	go func() { e.do("GET", "/api/events", nil, nil); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	e.srv.events.close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("event stream outlived the bus")
+	}
+}
+
+// Copied HTML leaves this machine, so images beside the post go with it.
+func TestRenderEmbedsLocalImages(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("t", "x")
+	dir := filepath.Dir(filepath.Join(e.dir, p.Path))
+	for _, name := range []string{"配图.png", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("img"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := e.do("POST", "/api/render", renderRequest{
+		Body:    "![](配图.png) ![](没有.png) ![](notes.txt) ![](https://a.com/b.png)",
+		Profile: "wechat", EmbedFor: p.ID,
+	}, nil)
+	got := decode[struct {
+		HTML          string
+		MissingImages []string
+	}](t, rec)
+	if !strings.Contains(got.HTML, `src="data:image/png;base64,aW1n"`) {
+		t.Errorf("local image not embedded: %s", got.HTML)
+	}
+	if !strings.Contains(got.HTML, `src="https://a.com/b.png"`) {
+		t.Errorf("remote image altered: %s", got.HTML)
+	}
+	if fmt.Sprint(got.MissingImages) != "[没有.png notes.txt]" {
+		t.Errorf("missing = %v", got.MissingImages)
 	}
 }

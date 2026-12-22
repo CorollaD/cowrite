@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,18 +264,41 @@ func collectLocalImages(htmlStr, postDir string) []publish.Image {
 	return out
 }
 
+// isRemoteImage reports whether an image needs no file from this machine.
+func isRemoteImage(src string) bool {
+	for _, p := range []string{"http://", "https://", "//", "data:"} {
+		if strings.HasPrefix(src, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // readLocalImage loads an image referenced relative to the post, refusing
 // to escape the post's directory.
 func readLocalImage(src, postDir string) ([]byte, string, bool) {
-	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") ||
-		strings.HasPrefix(src, "data:") {
+	if isRemoteImage(src) {
 		return nil, "", false
 	}
-	clean := filepath.Clean(filepath.Join(postDir, src))
-	if !strings.HasPrefix(clean, filepath.Clean(postDir)+string(os.PathSeparator)) {
-		return nil, "", false
+	// Rendering percent-encodes the path, so 配图.png arrives as
+	// %E9%85%8D%E5%9B%BE.png. The literal name is tried first, since a cover
+	// is written unencoded and a filename may contain a percent sign.
+	names := []string{src}
+	if dec, err := url.PathUnescape(src); err == nil && dec != src {
+		names = append(names, dec)
 	}
-	data, err := os.ReadFile(clean)
+	var clean string
+	var data []byte
+	err := os.ErrNotExist
+	for _, name := range names {
+		clean = filepath.Clean(filepath.Join(postDir, name))
+		if !strings.HasPrefix(clean, filepath.Clean(postDir)+string(os.PathSeparator)) {
+			continue
+		}
+		if data, err = os.ReadFile(clean); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, "", false
 	}

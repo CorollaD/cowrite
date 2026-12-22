@@ -145,7 +145,7 @@ func (b *Bridge) Handler() http.HandlerFunc {
 		_ = wsjson.Write(ctx, c, envelope{Type: "hello"})
 
 		b.attach(c)
-		defer b.detach()
+		defer b.detach(c)
 
 		for {
 			var msg envelope
@@ -172,19 +172,30 @@ func allowedOrigin(origin string) bool {
 
 func (b *Bridge) attach(c *websocket.Conn) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A reconnect replaces the old socket; replies to jobs sent on it will
+	// never come.
+	b.dropPendingLocked()
 	b.conn, b.connected = c, true
-	b.mu.Unlock()
 }
 
-func (b *Bridge) detach() {
+// detach forgets c, unless a newer connection has already replaced it.
+func (b *Bridge) detach(c *websocket.Conn) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn != c {
+		return
+	}
 	b.conn, b.connected = nil, false
-	// Unblock anything waiting on a reply from a connection that is gone.
+	b.dropPendingLocked()
+}
+
+// dropPendingLocked unblocks everything waiting on a connection that is gone.
+func (b *Bridge) dropPendingLocked() {
 	for id, ch := range b.pending {
 		close(ch)
 		delete(b.pending, id)
 	}
-	b.mu.Unlock()
 }
 
 func (b *Bridge) deliver(res Response) {

@@ -26,17 +26,19 @@ async function connect() {
   const { port, token } = await settings();
   if (!token) return; // not paired yet
 
+  let ws;
   try {
-    socket = new WebSocket(`ws://127.0.0.1:${port}/api/bridge`);
+    ws = new WebSocket(`ws://127.0.0.1:${port}/api/bridge`);
   } catch {
     return scheduleReconnect();
   }
+  socket = ws;
 
-  socket.onopen = () => {
-    socket.send(JSON.stringify({ type: 'hello', token }));
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'hello', token }));
   };
 
-  socket.onmessage = async event => {
+  ws.onmessage = async event => {
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     if (msg.type === 'hello') {
@@ -54,14 +56,17 @@ async function connect() {
     } catch (err) {
       result = { id: req.id, ok: false, error: String(err.message || err) };
     }
-    socket.send(JSON.stringify({ type: 'result', payload: result }));
+    ws.send(JSON.stringify({ type: 'result', payload: result }));
   };
 
-  socket.onclose = () => {
+  ws.onclose = () => {
+    // A socket replaced after a settings change must not start a second
+    // reconnect loop beside the new one.
+    if (socket !== ws) return;
     chrome.action.setBadgeText({ text: '' });
     scheduleReconnect();
   };
-  socket.onerror = () => socket?.close();
+  ws.onerror = () => ws.close();
 }
 
 function scheduleReconnect() {
@@ -127,7 +132,9 @@ chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.storage.onChanged.addListener(changes => {
   if (changes.token || changes.port) {
-    socket?.close();
+    const old = socket;
+    socket = null;
+    old?.close();
     reconnectDelay = 1000;
     connect();
   }

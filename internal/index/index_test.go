@@ -164,3 +164,83 @@ func TestSyncReindexesWhenFormatChanges(t *testing.T) {
 		t.Errorf("index version = %q, want %q", v, indexVersion)
 	}
 }
+
+// A file whose front matter does not parse, say halfway through an edit in
+// vim, is still there. It must not drop out of the list.
+func TestSyncKeepsUnparsablePosts(t *testing.T) {
+	ix, ws, db := setup(t)
+	path := writePost(t, ws, "# 还在\n")
+	if err := ix.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("---\ntitle: [unclosed\n---\n\nbody\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := ix.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if posts, _ := db.ListPosts(); len(posts) != 1 {
+		t.Errorf("got %d posts, want the unparsable one kept", len(posts))
+	}
+}
+
+// "Remove from the list but keep the file" has to outlast a restart, and
+// editing the file afterwards brings it back.
+func TestSyncKeepsHiddenPostsHidden(t *testing.T) {
+	ix, ws, db := setup(t)
+	path := writePost(t, ws, "# 藏起来\n")
+	if err := ix.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	posts, _ := db.ListPosts()
+	if err := db.HidePost(posts[0].ID); err != nil {
+		t.Fatalf("HidePost: %v", err)
+	}
+
+	// Neither a plain restart nor an index format change may revive it.
+	for _, version := range []string{indexVersion, "0"} {
+		if err := db.SetSetting(settingIndexVersion, version); err != nil {
+			t.Fatalf("SetSetting: %v", err)
+		}
+		if err := ix.Sync(); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+		if posts, _ := db.ListPosts(); len(posts) != 0 {
+			t.Fatalf("hidden post came back after a sync (index version %s)", version)
+		}
+	}
+
+	e, err := ws.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	e.Post.Body = "# 藏起来\n\n又改了\n"
+	if _, err := ws.Save(path, e.Post, e.Hash); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := ix.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if posts, _ := db.ListPosts(); len(posts) != 1 {
+		t.Error("an edited file should be listed again")
+	}
+}
+
+// A file that vanished and came back unchanged was never hidden by the
+// user, so it is listed again.
+func TestSyncRevivesReturnedFile(t *testing.T) {
+	ix, ws, db := setup(t)
+	path := writePost(t, ws, "# 回来\n")
+	aside := filepath.Join(t.TempDir(), "aside.md")
+	for _, move := range [][2]string{{path, path}, {path, aside}, {aside, path}} {
+		if err := os.Rename(move[0], move[1]); err != nil {
+			t.Fatalf("Rename: %v", err)
+		}
+		if err := ix.Sync(); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+	}
+	if posts, _ := db.ListPosts(); len(posts) != 1 {
+		t.Errorf("got %d posts, want 1", len(posts))
+	}
+}

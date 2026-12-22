@@ -136,3 +136,22 @@ func TestDeriveTitleStripsInlineMarkup(t *testing.T) {
 		}
 	}
 }
+
+// Posts are the user's own files: front matter written for another tool
+// (Hugo, Obsidian) must survive a save here.
+func TestUnknownFrontMatterSurvivesRoundTrip(t *testing.T) {
+	src := "---\nid: abc\ntitle: T\ndraft: true\naliases:\n    - one\n    - two\n---\n\nbody\n"
+	p, err := ParsePost([]byte(src))
+	if err != nil {
+		t.Fatalf("ParsePost: %v", err)
+	}
+	out, err := p.Bytes()
+	if err != nil {
+		t.Fatalf("Bytes: %v", err)
+	}
+	for _, want := range []string{"draft: true", "aliases:", "- one", "- two"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("lost %q:\n%s", want, out)
+		}
+	}
+}

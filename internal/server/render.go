@@ -1,8 +1,14 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"html"
 	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/corollad/cowrite/internal/render"
 )
@@ -11,6 +17,15 @@ type renderRequest struct {
 	Body    string `json:"body"`
 	Profile string `json:"profile"`
 	Theme   string `json:"theme"`
+	// EmbedFor names the post whose local images are written into the HTML,
+	// for output that leaves this machine through the clipboard.
+	EmbedFor string `json:"embedFor"`
+}
+
+type renderResponse struct {
+	*render.Result
+	// MissingImages lists local images that could not be embedded.
+	MissingImages []string `json:"missingImages,omitempty"`
 }
 
 // handleRender converts markdown to HTML for a target.
@@ -30,6 +45,8 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		profile = render.ProfileWeChat
 	case string(render.ProfileGeneric):
 		profile = render.ProfileGeneric
+	case string(render.ProfileRich):
+		profile = render.ProfileRich
 	}
 
 	res, err := s.renderer.Render(req.Body, profile, req.Theme)
@@ -37,7 +54,42 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "render markdown", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	out := renderResponse{Result: res}
+	if req.EmbedFor != "" {
+		p, err := s.db.GetPost(req.EmbedFor)
+		if err != nil {
+			s.fail(w, http.StatusNotFound, "post not found", err)
+			return
+		}
+		res.HTML, out.MissingImages = embedLocalImages(res.HTML,
+			filepath.Dir(filepath.Join(s.ws.Root, p.Path)))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var imgSrcRe = regexp.MustCompile(`(<img\b[^>]*?\ssrc=")([^"]*)(")`)
+
+// embedLocalImages replaces images stored beside the post with data URIs,
+// and reports the ones it could not read.
+func embedLocalImages(htmlStr, postDir string) (out string, missing []string) {
+	out = imgSrcRe.ReplaceAllStringFunc(htmlStr, func(m string) string {
+		sub := imgSrcRe.FindStringSubmatch(m)
+		src := html.UnescapeString(sub[2])
+		if isRemoteImage(src) {
+			return m
+		}
+		data, ct, ok := readLocalImage(src, postDir)
+		if !ok || !strings.HasPrefix(ct, "image/") {
+			if dec, err := url.PathUnescape(src); err == nil {
+				src = dec
+			}
+			missing = append(missing, src)
+			return m
+		}
+		return sub[1] + "data:" + ct + ";base64," +
+			base64.StdEncoding.EncodeToString(data) + sub[3]
+	})
+	return out, missing
 }
 
 type toMarkdownRequest struct {

@@ -223,3 +223,20 @@ func TestNewWithToken(t *testing.T) {
 		t.Error("fresh tokens repeat")
 	}
 }
+
+// The extension reconnects before the server notices the old socket died;
+// the old one closing must not mark the new one as disconnected.
+func TestReconnectSurvivesOldConnectionClosing(t *testing.T) {
+	b := New()
+	url := serve(t, b)
+	old := connectAuthed(t, b, url)
+	fresh := connectAuthed(t, b, url)
+	defer fresh.CloseNow()
+	time.Sleep(50 * time.Millisecond)
+
+	old.CloseNow()
+	time.Sleep(100 * time.Millisecond)
+	if !b.Connected() {
+		t.Error("closing the replaced connection disconnected the live one")
+	}
+}

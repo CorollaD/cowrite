@@ -54,7 +54,7 @@ func tagsSourceLine(k ast.NodeKind) bool {
 	switch k {
 	case ast.KindParagraph, ast.KindHeading, ast.KindBlockquote,
 		ast.KindList, ast.KindListItem, ast.KindThematicBreak,
-		east.KindTable, east.KindTableRow:
+		east.KindTable, east.KindTableRow, kindMathBlock:
 		return true
 	}
 	return false

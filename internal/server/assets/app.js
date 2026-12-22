@@ -68,42 +68,62 @@ const $ = s => document.querySelector(s);
 // against `value`, `selectionStart` and `selectionEnd`. Exposing those on
 // the view keeps thirty call sites unchanged and keeps the editor
 // swappable later.
-function createEditor(mount, { onInput, onBlur, onSelection }) {
-  const view = new EditorView({
-    parent: mount,
-    doc: '',
-    extensions: [
-      basicSetup,
-      markdown(),
-      syntaxHighlighting(markdownClasses),
-      collapseDataUris,
-      EditorView.lineWrapping,
-      EditorView.updateListener.of(u => {
-        if (u.docChanged) onInput?.();
-        if (u.docChanged || u.selectionSet) onSelection?.();
-      }),
-      // High precedence: the default keymap binds Mod-i to selecting the
-      // parent syntax node, which would swallow italic.
-      Prec.high(keymap.of([
-        { key: 'Mod-b', run: () => formatCommand('bold') },
-        { key: 'Mod-i', run: () => formatCommand('italic') },
-        { key: 'Mod-u', run: () => formatCommand('underline') },
-        { key: 'Mod-Shift-x', run: () => formatCommand('strike') },
-        { key: 'Mod-e', run: () => formatCommand('code') },
-        { key: 'Mod-k', run: () => formatCommand('link') },
-      ])),
-      EditorView.domEventHandlers({ blur: () => { onBlur?.(); } }),
-    ],
-  });
+//
+// onChange sees every change, with its CodeMirror ChangeSet; onInput only
+// those the person made, not text the app loaded.
+function createEditor(mount, { onInput, onChange, onBlur, onSelection }) {
+  let loading = false;
+  const extensions = [
+    basicSetup,
+    markdown(),
+    syntaxHighlighting(markdownClasses),
+    collapseDataUris,
+    EditorView.lineWrapping,
+    EditorView.updateListener.of(u => {
+      if (u.docChanged) onChange?.(u.changes);
+      if (u.docChanged && !loading) onInput?.();
+      if (u.docChanged || u.selectionSet) onSelection?.();
+    }),
+    // High precedence: the default keymap binds Mod-i to selecting the
+    // parent syntax node, which would swallow italic.
+    Prec.high(keymap.of([
+      { key: 'Mod-b', run: () => formatCommand('bold') },
+      { key: 'Mod-i', run: () => formatCommand('italic') },
+      { key: 'Mod-u', run: () => formatCommand('underline') },
+      { key: 'Mod-Shift-x', run: () => formatCommand('strike') },
+      { key: 'Mod-e', run: () => formatCommand('code') },
+      { key: 'Mod-k', run: () => formatCommand('link') },
+    ])),
+    EditorView.domEventHandlers({ blur: () => { onBlur?.(); } }),
+  ];
+  const view = new EditorView({ parent: mount, doc: '', extensions });
 
   return {
     view,
     get value() { return view.state.doc.toString(); },
+    // Replaces only the part that differs, so the cursor, the scroll
+    // position and undo survive a small change to a long article.
     set value(text) {
-      if (text === this.value) return;
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-      });
+      const old = this.value;
+      if (text === old) return;
+      let from = 0, tail = 0;
+      const max = Math.min(old.length, text.length);
+      while (from < max && old[from] === text[from]) from++;
+      while (tail < max - from && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
+      loading = true;
+      try {
+        view.dispatch({ changes: {
+          from, to: old.length - tail, insert: text.slice(from, text.length - tail),
+        } });
+      } finally { loading = false; }
+    },
+    // Starts over with another document. A fresh state rather than a
+    // change: otherwise undo would bring the previous article's text back
+    // into this one.
+    reset(text) {
+      view.setState(view.state.constructor.create({ doc: text, extensions }));
+      view.scrollDOM.scrollTop = 0;
+      onSelection?.();
     },
     get selectionStart() { return view.state.selection.main.from; },
     get selectionEnd() { return view.state.selection.main.to; },
@@ -129,6 +149,13 @@ let renderTimer = null;
 
 const editor = createEditor($('#editor'), {
   onInput: () => handleEditorInput(),
+  // Keeps a pending AI result aimed at the same words while text around
+  // them is edited.
+  onChange: changes => {
+    if (lastScope?.start === undefined) return;
+    lastScope.start = changes.mapPos(lastScope.start, 1);
+    lastScope.end = Math.max(lastScope.start, changes.mapPos(lastScope.end, -1));
+  },
   onBlur: () => save(),
   onSelection: () => syncFormatState(),
 });
@@ -263,7 +290,8 @@ const scrollSync = (() => {
 
 let current = null;   // { id, hash }
 let saveTimer = null;
-let dirty = false;
+let dirty = false;    // there are edits the server does not have
+let edits = 0;        // counts edits, to tell whether more came in meanwhile
 
 const api = async (method, path, body) => {
   const res = await fetch('/api' + path, {
@@ -286,7 +314,11 @@ const estimateWords = t => (t
   .match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[A-Za-z0-9]+/g) || []).length;
 
 async function refreshList() {
+  // Saving refreshes the list, which must not replace search results.
+  const q = searchEl.value;
+  if (q.trim()) return runSearch(q);
   const posts = await api('GET', '/posts');
+  if (searchEl.value !== q) return;
   listEl.innerHTML = '';
   for (const p of posts) {
     const el = document.createElement('div');
@@ -314,20 +346,28 @@ async function refreshList() {
 
 async function deletePost(p) {
   const name = p.title || '无标题';
-  // Two separate outcomes, so the wording says exactly which one happens.
-  const purge = confirm(
-    `删除「${name}」\n\n` +
-    `确定 = 连同 .md 文件一起删除\n` +
-    `取消 = 只从列表移除，文件保留在 ${p.path}`
-  );
+  const choice = await ask(`删除「${name}」`,
+    `只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
+    '删除文件：连同 .md 文件一起删除，不能撤销。', [
+      ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除文件', 'primary'],
+    ]);
+  if (choice !== 'hide' && choice !== 'purge') return;
+  const purge = choice === 'purge';
+  const isOpen = current?.id === p.id;
+  // The file is being kept, so what was just typed belongs in it.
+  if (isOpen && !purge && !await flush()) return;
+  await saveQueue;
   try {
     await api('DELETE', `/posts/${p.id}${purge ? '?purge=1' : ''}`);
   } catch (err) {
     toast('删除失败：' + err.message);
     return;
   }
-  if (current?.id === p.id) {
+  if (isOpen && current?.id === p.id) {
+    closeResult();
     current = null;
+    dirty = richDirty = false;
+    clearTimeout(saveTimer);
     panesEl.style.display = 'none';
     document.body.classList.remove('editing');
     emptyEl.style.display = '';
@@ -338,61 +378,171 @@ async function deletePost(p) {
   toast(purge ? '已删除文件' : '已从列表移除，文件仍在');
 }
 
+let openSeq = 0;
 async function open(id) {
-  if (dirty) await save();
-  const p = await api('GET', `/posts/${id}`);
+  const seq = ++openSeq;
+  if (!await flushOrDiscard()) return;
+  let p;
+  try {
+    p = await api('GET', `/posts/${id}`);
+  } catch (err) {
+    toast('打开失败：' + err.message);
+    return;
+  }
+  if (seq !== openSeq) return;   // another post was clicked meanwhile
+  if (dirty) {
+    // Typed while this was loading. For the same post, that text is newer.
+    if (current?.id === id || !await flushOrDiscard() || seq !== openSeq) return;
+  }
+
+  // A result still on screen was made for the previous article.
+  closeResult();
   current = { id: p.id, hash: p.hash };
-  editor.value = p.body;
   panesEl.style.display = '';
   document.body.classList.add('editing');
   emptyEl.style.display = 'none';
-  dirty = false;
-  externalPending = false;
   setStatus('已保存');
-  updateWords();
-  renderPreview();
   updateAIButtons();
-  if (mode === 'rich') showRich();
   refreshList();
+  editor.reset(p.body);
+  await afterLoad();
 }
 
-async function save() {
-  if (!current || !dirty) return;
+// Brings everything in line with text the editor was just given from disk.
+async function afterLoad() {
+  dirty = richDirty = false;
   clearTimeout(saveTimer);
+  updateWords();
+  renderPreview();
+  if (mode === 'rich') await showRich();
+}
+
+function markEdited(delay) {
+  dirty = true;
+  edits++;
+  setStatus('未保存');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, delay);
+}
+
+// Saves run one at a time: two at once would both be based on the same
+// version, and the second would be refused as a conflict with the first.
+// Resolves to whether everything typed so far is on disk.
+let saveQueue = Promise.resolve(true);
+function save() {
+  clearTimeout(saveTimer);
+  saveQueue = saveQueue.then(saveNow);
+  return saveQueue;
+}
+
+async function saveNow() {
+  const post = current;
+  if (!post || !dirty) return true;
+  // The person chose to decide later; ask again once they edit or leave.
+  if (post.heldAt === edits) return false;
+  const at = edits;
   setStatus('保存中…');
   try {
-    const p = await api('PUT', `/posts/${current.id}`, {
+    await syncRichToEditor();
+    const p = await api('PUT', `/posts/${post.id}`, {
       body: editor.value,
-      baseHash: current.hash,
+      baseHash: post.hash,
     });
-    current.hash = p.hash;
-    dirty = false;
-    externalPending = false;
-    setStatus('已保存');
-    refreshList();
+    post.hash = p.hash;
   } catch (err) {
-    if (err.status === 409) {
-      // The file changed underneath us. Never silently overwrite.
-      setStatus('文件已在外部修改', true);
-      const keepMine = confirm(
-        '这个文件在别处被改过了。\n\n' +
-        '确定 = 用编辑器里的版本覆盖磁盘\n' +
-        '取消 = 丢弃编辑器内容，载入磁盘版本'
-      );
-      if (keepMine) {
-        current.hash = err.data.diskHash;
-        dirty = true;
-        return save();
-      }
-      editor.value = err.data.diskBody;
-      current.hash = err.data.diskHash;
-      dirty = false;
-      setStatus('已载入磁盘版本');
-      updateWords();
-    } else {
-      setStatus('保存失败：' + err.message, true);
+    if (err.status === 409) return resolveConflict(post, err.data);
+    setStatus('保存失败：' + err.message, true);
+    // The server may only be restarting; do not wait for the next key.
+    if (!err.status) saveTimer = setTimeout(save, 5000);
+    return false;
+  }
+  if (edits === at) {
+    dirty = false;
+    setStatus('已保存');
+  } else {
+    setStatus('未保存');   // more was typed meanwhile; its own timer is set
+  }
+  refreshList();
+  return !dirty;
+}
+
+// The file changed underneath us. Never silently overwrite either side.
+async function resolveConflict(post, disk) {
+  setStatus('文件已在外部修改', true);
+  const choice = await ask('这个文件在别处被改过了',
+    '保留我的：用编辑器里的版本覆盖磁盘上的。\n' +
+    '载入磁盘版本：丢弃编辑器里没保存的内容。', [
+      ['later', '稍后决定'], ['disk', '载入磁盘版本'], ['mine', '保留我的', 'primary'],
+    ]);
+  if (choice === 'mine') {
+    post.hash = disk.diskHash;
+    return saveNow();
+  }
+  if (choice === 'disk') {
+    post.hash = disk.diskHash;
+    editor.value = disk.diskBody;
+    await afterLoad();
+    setStatus('已载入磁盘版本');
+    return true;
+  }
+  post.heldAt = edits;
+  return false;
+}
+
+// Gets everything onto disk before something that depends on it, such as
+// publishing. Resolves to false, having said so, if that did not work.
+async function flush() {
+  if (current) current.heldAt = null;
+  while (dirty) {
+    const at = edits;
+    if (!await save() && edits === at) {
+      toast('还有内容没保存，先处理一下');
+      return false;
     }
   }
+  return true;
+}
+
+// For leaving the article: a save that cannot succeed, say because the
+// file is gone, must not trap the person here.
+async function flushOrDiscard() {
+  if (await flush()) return true;
+  const choice = await ask('这篇还没保存成功', statusEl.textContent, [
+    ['drop', '放弃改动并离开'], ['stay', '留在这里', 'primary'],
+  ]);
+  if (choice !== 'drop') return false;
+  dirty = richDirty = false;
+  clearTimeout(saveTimer);
+  return true;
+}
+
+// Asks a question with named answers. window.confirm only offers OK and
+// Cancel, which left no way to say "neither". Resolves to the chosen id,
+// or null if dismissed.
+const askDlg = $('#askDialog');
+let asking = Promise.resolve();
+function ask(...question) {
+  // One question at a time.
+  const answer = asking.then(() => askNow(...question));
+  asking = answer;
+  return answer;
+}
+function askNow(title, text, options) {
+  $('#askTitle').textContent = title;
+  $('#askText').textContent = text;
+  return new Promise(resolve => {
+    let picked = null;
+    $('#askActions').replaceChildren(...options.map(([id, label, cls]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (cls) b.className = cls;
+      b.onclick = () => { picked = id; askDlg.close(); };
+      return b;
+    }));
+    askDlg.addEventListener('close', () => resolve(picked), { once: true });
+    askDlg.showModal();
+  });
 }
 
 function setStatus(text, warn = false) {
@@ -439,11 +589,15 @@ previewEl.addEventListener('load', () => {
 });
 new ResizeObserver(() => scrollSync.refresh()).observe(previewEl);
 
+let renderSeq = 0;
 async function renderPreview() {
+  clearTimeout(renderTimer);
   if (panesEl.style.display === 'none' || mode !== 'markdown') return;
+  const seq = ++renderSeq;
   try {
     const r = await api('POST', '/render',
       { body: editor.value, profile: 'preview', theme });
+    if (seq !== renderSeq) return;   // a newer render is on its way
     // srcdoc + sandbox: post styles cannot leak into the app, and post
     // content cannot run script. allow-same-origin only lets the app reach
     // in to update and scroll it; without allow-scripts nothing in the
@@ -488,18 +642,17 @@ async function renderPreview() {
   }
 }
 
+let toastTimer = null;
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
-  setTimeout(() => toastEl.classList.remove('show'), 1800);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1800);
 }
 
 function handleEditorInput() {
-  dirty = true;
-  setStatus('未保存');
+  markEdited(800);
   updateWords();
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(save, 800);   // debounce
   clearTimeout(renderTimer);
   renderTimer = setTimeout(renderPreview, 250);
 }
@@ -508,15 +661,8 @@ addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault();
 
 async function newPost() {
   const p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n' });
-  await refreshList();
   await open(p.id);
-  // Rich text keeps its own DOM, so it has to be refilled before focusing.
-  if (mode === 'rich') {
-    await showRich();
-    richEl.focus();
-  } else {
-    editor.focus();
-  }
+  (mode === 'rich' ? richEl : editor).focus();
 }
 
 $('#new').onclick = newPost;
@@ -534,21 +680,70 @@ themeSel.onchange = () => {
   renderPreview();
 };
 
+// Copies the article so it can be pasted straight into the WeChat editor.
+//
+// The clipboard is written at once, with promises for the content: some
+// browsers refuse a write that comes after waiting on the network, since it
+// no longer looks like the click caused it.
 $('#copy').onclick = async () => {
-  if (!current) return;
-  try {
+  if (!current) { toast('先打开一篇文章'); return; }
+  const btn = $('#copy');
+  btn.disabled = true;
+  let missing = [];
+  const article = (async () => {
+    await syncRichToEditor();
     const r = await api('POST', '/render',
-      { body: editor.value, profile: 'wechat', theme });
-    // Copy as text/html so the styling survives the paste into WeChat.
+      { body: editor.value, profile: 'wechat', theme, embedFor: current.id });
+    missing = r.missingImages || [];
+    const root = sanitizeHTML(r.html);
+    await Promise.all([...root.querySelectorAll('img')].map(imageForWeChat));
+    const box = document.createElement('div');
+    box.append(root);
+    return box;
+  })();
+  const blob = (type, read) => article.then(box => new Blob([read(box)], { type }));
+  try {
     await navigator.clipboard.write([new ClipboardItem({
-      'text/html': new Blob([r.html], { type: 'text/html' }),
-      'text/plain': new Blob([r.html], { type: 'text/plain' }),
+      'text/html': blob('text/html', box => box.innerHTML),
+      'text/plain': blob('text/plain', () => editor.value),
     })]);
-    toast('已复制，去公众号编辑器粘贴');
+    toast(missing.length
+      ? `已复制，但找不到这些图片：${missing.join('、')}`
+      : '已复制，到公众号后台编辑器里直接粘贴');
   } catch (err) {
-    toast('复制失败：' + err.message);
+    // The article's own failure says more than the clipboard's.
+    const cause = await article.then(() => err, e => e);
+    toast('复制失败：' + cause.message);
+  } finally {
+    btn.disabled = false;
   }
 };
+
+// WeChat takes PNG, JPEG and GIF. Formulas and diagrams are SVG, so they
+// are drawn at several times their size, to stay sharp on a phone, and
+// shown at the original one.
+async function imageForWeChat(img) {
+  const src = img.getAttribute('src') || '';
+  if (!/^data:image\//i.test(src) || /^data:image\/(png|jpe?g|gif);/i.test(src)) return;
+  const pic = new Image();
+  pic.src = src;
+  try {
+    await pic.decode();
+  } catch {
+    return;   // leave it as it is rather than losing the whole copy
+  }
+  const w = pic.naturalWidth, h = pic.naturalHeight;
+  if (!w || !h) return;
+  const svg = /^data:image\/svg/i.test(src);
+  // Past a few thousand pixels browsers return a blank canvas.
+  const scale = Math.min(svg ? 3 : 1, 4096 / w, 4096 / h);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext('2d').drawImage(pic, 0, 0, canvas.width, canvas.height);
+  img.setAttribute('src', canvas.toDataURL('image/png'));
+  if (svg) img.style.width = w + 'px';
+}
 
 async function loadThemes() {
   const list = await api('GET', '/themes');
@@ -770,8 +965,11 @@ function textFor(scope) {
 // it is rendered first; a one-line result goes in without its paragraph,
 // or replacing a few words would split the paragraph around them.
 async function insertIntoRich(range, md) {
-  const { html } = await api('POST', '/render', { body: md, profile: 'generic', theme });
-  const out = md.trim().includes('\n') ? html : html.trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
+  const { html } = await api('POST', '/render', { body: md, profile: 'rich', theme });
+  const box = document.createElement('div');
+  box.append(sanitizeHTML(html));
+  const clean = box.innerHTML;
+  const out = md.trim().includes('\n') ? clean : clean.trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
   richEl.focus();
   const sel = getSelection();
   sel.removeAllRanges();
@@ -785,7 +983,7 @@ async function runCommand(id) {
 
   // The whole-article scopes read the markdown, which must include the
   // latest rich-text edits.
-  if (mode === 'rich') await syncRichToEditor();
+  await syncRichToEditor();
   const scope = textFor(cmd.scope);
   if (!scope.text.trim()) { toast('没有可处理的文字'); return; }
   lastScope = scope;
@@ -827,7 +1025,13 @@ function stopStream() {
 }
 
 $('#resultStop').onclick = () => { stopStream(); resultTitle.textContent = '已停止'; };
-$('#resultDismiss').onclick = () => { stopStream(); resultEl.classList.remove('show'); };
+$('#resultDismiss').onclick = closeResult;
+
+function closeResult() {
+  stopStream();
+  lastScope = null;
+  resultEl.classList.remove('show');
+}
 
 // Insert replaces the range the command read, so the result lands exactly
 // where it came from rather than at the cursor.
@@ -837,32 +1041,34 @@ $('#resultInsert').onclick = async () => {
   if (!out || !lastScope) return;
 
   // Titles and summaries describe the article; replacing the body with
-  // them would destroy the post.
-  if (lastScope.readonly) {
+  // them would destroy the post. A rich-text range is only good while the
+  // text it points into is still on the page.
+  const lost = lastScope.range && (mode !== 'rich' || lastScope.stale);
+  if (lastScope.readonly || lost) {
     try {
       await navigator.clipboard.writeText(out);
-      toast('已复制到剪贴板');
+      toast(lost ? '原来的位置已经变了，结果已复制到剪贴板' : '已复制到剪贴板');
     } catch {
       toast('请手动复制上面的内容');
+      return;
     }
-    resultEl.classList.remove('show');
+    closeResult();
     return;
   }
 
-  resultEl.classList.remove('show');
-  if (lastScope.range && mode === 'rich') {
-    await insertIntoRich(lastScope.range, out);
-    await syncRichToEditor();
+  const { range, start, end } = lastScope;
+  closeResult();
+  if (range) {
+    await insertIntoRich(range, out);   // fires input, which marks the edit
   } else {
+    // For an insertion the two are the same place.
     const v = editor.value;
-    editor.value = lastScope.append
-      ? v.slice(0, lastScope.start) + out + v.slice(lastScope.start)
-      : v.slice(0, lastScope.start) + out + v.slice(lastScope.end);
+    editor.value = v.slice(0, start) + out + v.slice(end);
+    markEdited(800);
+    updateWords();
+    renderPreview();
     if (mode === 'rich') await showRich();
   }
-  dirty = true;
-  updateWords();
-  renderPreview();
   save();
 };
 
@@ -923,10 +1129,20 @@ let partials = [];      // transcribed text per finished chunk
 let pendingChunks = 0;  // chunk requests still in flight
 let recorderStream = null;
 
+// Whether the person still wants to record. Opening the microphone takes a
+// moment, and the key may be up again before it is ready.
+let micWanted = false;
+
 async function startRecording() {
-  if (recording) return;
+  if (recording || micWanted) return;
+  micWanted = true;
   try {
-    recorderStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!micWanted) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    recorderStream = stream;
     chunks = [];
     partials = [];
     pendingChunks = 0;
@@ -954,12 +1170,14 @@ async function startRecording() {
     setStatus('录音中…');
 
     resultTitle.textContent = '听写中…';
+    $('#resultInsert').textContent = '采用';
     resultText.textContent = '';
     resultText.style.opacity = '.55';
     rawToggle.style.display = 'none';
     rawText.classList.remove('show');
     resultEl.classList.add('show');
   } catch (err) {
+    micWanted = false;
     toast('无法录音：' + err.message);
   }
 }
@@ -993,7 +1211,9 @@ function showPartials() {
   const text = partials.filter(Boolean).join('');
   if (text) resultText.textContent = text;
 }
+
 function stopRecording() {
+  micWanted = false;
   if (!recording) return;
   recording = false;
   micBtn.classList.remove('rec');
@@ -1018,7 +1238,7 @@ async function finishRecording() {
     return;
   }
 
-  setStatus('已保存');
+  setStatus(dirty ? '未保存' : '已保存');
   rawText.textContent = transcript;
   rawToggle.style.display = '';
   rawToggle.textContent = '查看原始转写';
@@ -1056,6 +1276,8 @@ async function finishRecording() {
 // streamCleanup renders the cleaned text as it arrives.
 function streamCleanup(r, transcript) {
   resultTitle.textContent = r.instruction ? '按语音指令修改中…' : '整理中…';
+  // The spoken words were the command, so showing them as "raw transcript"
+  // would be confusing.
   if (r.instruction) rawToggle.textContent = '查看你说的指令';
 
   let first = true;
@@ -1118,7 +1340,7 @@ async function sendAudio(blob) {
     return;
   }
 
-  setStatus('已保存');
+  setStatus(dirty ? '未保存' : '已保存');
   if (!r.raw) {
     resultTitle.textContent = '没有识别到内容';
     resultEl.classList.remove('show');
@@ -1137,44 +1359,14 @@ async function sendAudio(blob) {
     return;
   }
 
-  resultTitle.textContent = r.instruction ? '按语音指令修改中…' : '整理中…';
-  if (r.instruction) {
-    // The spoken words were the command, so showing them as "raw
-    // transcript" would be confusing.
-    rawToggle.textContent = '查看你说的指令';
-  } else {
+  if (!r.instruction) {
     // The transcript already exists, so show it straight away and let the
     // cleaned version replace it as it streams. Staring at an empty panel
     // is what makes dictation feel slow, not the seconds themselves.
     resultText.textContent = r.raw;
     resultText.style.opacity = '.55';
   }
-
-  let firstDelta = true;
-  const es = new EventSource(`/api/ai/stream/${r.jobId}`);
-  activeStream = es;
-  activeJob = r.jobId;
-  es.addEventListener('delta', e => {
-    if (firstDelta) {
-      // Clear the placeholder transcript once the real answer starts.
-      resultText.textContent = '';
-      resultText.style.opacity = '';
-      firstDelta = false;
-    }
-    resultText.textContent += JSON.parse(e.data);
-  });
-  es.addEventListener('done', () => {
-    resultText.style.opacity = '';
-    resultTitle.textContent = r.instruction ? '语音指令结果' : '语音整理';
-    es.close(); activeStream = null; activeJob = null;
-  });
-  es.addEventListener('error', () => {
-    // Cleanup failed, but the transcript is still good: show it rather
-    // than losing what the user just said.
-    resultTitle.textContent = '整理失败，已保留原始转写';
-    if (!resultText.textContent) resultText.textContent = r.raw;
-    es.close(); activeStream = null; activeJob = null;
-  });
+  streamCleanup(r, r.raw);
 }
 
 rawToggle.onclick = () => {
@@ -1186,7 +1378,7 @@ rawToggle.onclick = () => {
     : (isCmd ? '查看你说的指令' : '查看原始转写');
 };
 
-micBtn.onclick = () => recording ? stopRecording() : startRecording();
+micBtn.onclick = () => micWanted ? stopRecording() : startRecording();
 
 // Push-to-talk: hold the key, speak, release. Matches how dictation
 // actually feels better than a toggle does.
@@ -1212,8 +1404,6 @@ const histDlg = $('#histDialog'), vlist = $('#vlist'),
       histRestore = $('#histRestore');
 
 let selectedVersion = null;
-// Set when the file changed on disk while the editor had unsaved text.
-let externalPending = false;
 
 const KIND_LABEL = {
   auto: '自动', manual: '手动',
@@ -1262,7 +1452,7 @@ $('#hist').onclick = async () => {
 $('#histClose').onclick = () => histDlg.close();
 
 $('#histSnapshot').onclick = async () => {
-  if (dirty) await save();
+  if (!await flush()) return;
   try {
     await api('POST', `/posts/${current.id}/versions`);
     await loadVersions();
@@ -1273,18 +1463,17 @@ $('#histSnapshot').onclick = async () => {
 };
 
 $('#histRestore').onclick = async () => {
-  if (!selectedVersion) return;
+  if (!selectedVersion || !await flush()) return;
   try {
     // The server snapshots the current text first, so this is undoable.
     const r = await api('POST',
       `/posts/${current.id}/versions/${selectedVersion}/restore`,
       { baseHash: current.hash });
-    editor.value = r.body;
     current.hash = r.hash;
-    dirty = false;
     histDlg.close();
-    updateWords();
-    renderPreview();
+    editor.value = r.body;
+    await afterLoad();
+    setStatus('已保存');
     refreshList();
     toast('已恢复（当前内容也存了快照）');
   } catch (err) {
@@ -1319,7 +1508,7 @@ async function loadPublish() {
 
 $('#pub').onclick = async () => {
   if (!current) { toast('先打开一篇文章'); return; }
-  if (dirty) await save();
+  if (!await flush()) return;
   await loadPublish();
   pubDlg.showModal();
 };
@@ -1426,21 +1615,21 @@ events.addEventListener('change', async e => {
     setStatus('这篇文章的文件已被删除', true);
     return;
   }
-  if (dirty) {
-    // Reloading would discard what they are typing, so the buffer is left
-    // alone and the choice is deferred to the save, which detects the
-    // conflict and shows both versions.
-    externalPending = true;
+  const post = current;
+  // Reloading would discard what they are typing, so the buffer is left
+  // alone and the choice is deferred to the save, which detects the
+  // conflict and asks.
+  const warn = () => {
     setStatus('文件已在外部修改（你有未保存的改动）', true);
     toast('文件在别处被改了，保存时会让你选择');
-    return;
-  }
-  externalPending = false;
-  const p = await api('GET', `/posts/${current.id}`);
+  };
+  if (dirty) return warn();
+  const p = await api('GET', `/posts/${post.id}`);
+  if (current !== post || p.hash === post.hash) return;
+  if (dirty) return warn();   // typed while it was loading
+  post.hash = p.hash;
   editor.value = p.body;
-  current.hash = p.hash;
-  updateWords();
-  renderPreview();
+  await afterLoad();
   setStatus('已载入外部修改');
 });
 
@@ -1512,6 +1701,7 @@ let searchTimer = null;
 async function runSearch(q) {
   if (!q.trim()) { refreshList(); return; }
   const hits = await api('GET', `/search?q=${encodeURIComponent(q)}`);
+  if (searchEl.value !== q) return;   // typed on; newer results are coming
   listEl.innerHTML = '';
   if (!hits.length) {
     listEl.innerHTML = '<div class="item"><div class="m">没有匹配的文章</div></div>';
@@ -1631,7 +1821,7 @@ function renderExportCards() {
 
 $('#export').onclick = async () => {
   if (!current) { toast('先打开一篇文章'); return; }
-  if (dirty) await save();
+  if (!await flush()) return;
   renderExportCards();
   exportDlg.showModal();
 };
@@ -1692,12 +1882,28 @@ function richHTMLForSave() {
   return copy.innerHTML;
 }
 
+// Converting is not free of side effects (it normalises the markdown), so
+// it only happens after an actual edit, never for a mere look around.
+let richDirty = false, richSync = null;
 async function syncRichToEditor() {
-  if (mode !== 'rich') return;
-  const r = await api('POST', '/to-markdown', { html: richHTMLForSave() });
-  if (r.markdown !== editor.value) {
+  while (richDirty || richSync) {
+    richSync ??= convertRich().finally(() => { richSync = null; });
+    await richSync;
+  }
+}
+
+async function convertRich() {
+  const post = current;
+  richDirty = false;
+  try {
+    const r = await api('POST', '/to-markdown', { html: richHTMLForSave() });
+    // The answer may arrive after another article was opened.
+    if (current !== post) return;
     editor.value = r.markdown;
-    dirty = true;
+    updateWords();
+  } catch (err) {
+    if (current === post) richDirty = true;
+    throw err;
   }
 }
 
@@ -1741,15 +1947,29 @@ function sanitizeHTML(html) {
 }
 
 async function showRich() {
+  const post = current;
   const r = await api('POST', '/render',
-    { body: editor.value, profile: 'generic', theme });
+    { body: editor.value, profile: 'rich', theme });
+  if (current !== post) return;
   richEl.replaceChildren(sanitizeHTML(r.html));
+  richDirty = false;
+  // Ranges into the old content no longer point anywhere.
+  richRange = null;
+  if (lastScope?.range) lastScope.stale = true;
 }
 
 async function applyMode(next) {
   disarmPainter();
   // Carry pending edits across the switch in whichever direction.
-  if (mode === 'rich' && next !== 'rich') await syncRichToEditor();
+  if (mode === 'rich' && next !== 'rich') {
+    try {
+      await syncRichToEditor();
+    } catch (err) {
+      modeSel.value = mode;
+      toast('切换失败，内容还在：' + err.message);
+      return;
+    }
+  }
 
   mode = next;
   localStorage.setItem('cw.mode', mode);
@@ -1770,18 +1990,10 @@ modeSel.onchange = () => applyMode(modeSel.value);
 
 richEl.addEventListener('input', () => {
   dropStylesAddedByEdit();
-  dirty = true;
-  setStatus('未保存');
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    await syncRichToEditor();
-    save();
-  }, 900);
+  richDirty = true;
+  markEdited(900);
 });
-richEl.addEventListener('blur', async () => {
-  await syncRichToEditor();
-  save();
-});
+richEl.addEventListener('blur', () => save());
 
 // ---- 环境音界面 ----------------------------------------------------------
 

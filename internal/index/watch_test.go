@@ -154,3 +154,49 @@ func TestWatcherIgnoresNonMarkdown(t *testing.T) {
 	case <-time.After(1200 * time.Millisecond):
 	}
 }
+
+// A folder dropped in whole (git checkout, unzip, a Finder copy) arrives as
+// one event for the folder; the posts inside it must still be found.
+func TestWatcherIndexesNewDirectoryTree(t *testing.T) {
+	_, ws, changes := setupWatcher(t)
+
+	src := filepath.Join(t.TempDir(), "imported")
+	if err := os.MkdirAll(filepath.Join(src, "deep"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "deep", "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.Rename(src, filepath.Join(ws.PostsDir(), "imported")); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	select {
+	case c := <-changes:
+		if filepath.Base(c.RelPath) != "a.md" || c.Kind != "updated" {
+			t.Errorf("change = %+v", c)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("post in a new directory was not indexed")
+	}
+}
+
+func TestWatcherKeepsUnparsablePosts(t *testing.T) {
+	_, ws, changes := setupWatcher(t)
+	path := filepath.Join(ws.PostsDir(), "half.md")
+	if err := os.WriteFile(path, []byte("# Half\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	select {
+	case <-changes:
+	case <-time.After(3 * time.Second):
+		t.Fatal("creation was not reported")
+	}
+	if err := os.WriteFile(path, []byte("---\ntitle: [unclosed\n---\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	select {
+	case c := <-changes:
+		t.Errorf("an unparsable file was reported as %q", c.Kind)
+	case <-time.After(1200 * time.Millisecond):
+	}
+}

@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 type SearchHit struct {
@@ -81,15 +82,14 @@ func escapeLike(s string) string {
 func excerpt(body, query string) string {
 	const window = 30
 
-	idx := strings.Index(strings.ToLower(body), strings.ToLower(query))
-	if idx < 0 {
+	// Matching rune by rune keeps offsets valid for the original text:
+	// lowercasing the whole string can change its length.
+	r, q := []rune(body), []rune(query)
+	start := indexFold(r, q)
+	if start < 0 {
 		return trimRunes(body, 2*window)
 	}
-
-	r := []rune(body)
-	// Convert the byte offset to a rune offset so CJK is not cut mid-character.
-	start := len([]rune(body[:idx]))
-	qLen := len([]rune(query))
+	qLen := len(q)
 
 	from := max(0, start-window)
 	to := min(len(r), start+qLen+window)
@@ -107,6 +107,21 @@ func excerpt(body, query string) string {
 		sb.WriteString("…")
 	}
 	return sb.String()
+}
+
+// indexFold returns the position of the first case-insensitive match of q
+// in r, or -1.
+func indexFold(r, q []rune) int {
+	for i := 0; i+len(q) <= len(r); i++ {
+		j := 0
+		for j < len(q) && unicode.ToLower(r[i+j]) == unicode.ToLower(q[j]) {
+			j++
+		}
+		if j == len(q) {
+			return i
+		}
+	}
+	return -1
 }
 
 func trimRunes(s string, n int) string {

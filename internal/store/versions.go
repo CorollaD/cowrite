@@ -68,7 +68,7 @@ func (db *DB) LatestVersion(postID string) (*Version, error) {
 
 // PrunableVersions returns automatic snapshots outside the retention
 // policy: everything from the last day is kept, then one per hour for a
-// week, then one per day. Manual and pre-publish snapshots never expire.
+// week, then one per day, for each post separately. Manual and pre-publish snapshots never expire.
 func (db *DB) PrunableVersions(now time.Time) ([]Version, error) {
 	var all []Version
 	err := db.Select(&all,
@@ -93,6 +93,7 @@ func (db *DB) PrunableVersions(now time.Time) ([]Version, error) {
 		} else {
 			bucket = t.Format("2006-01-02") // daily
 		}
+		bucket = v.PostID + "\x00" + bucket
 		if seen[bucket] {
 			prune = append(prune, v) // a newer one already represents this bucket
 			continue

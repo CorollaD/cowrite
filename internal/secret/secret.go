@@ -105,17 +105,21 @@ func (s *Store) loadFileLocked() error {
 	if s.fallback != nil {
 		return nil
 	}
-	s.fallback = make(map[string]string)
 	data, err := os.ReadFile(s.fallbackPath)
 	if os.IsNotExist(err) {
+		s.fallback = make(map[string]string)
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read secrets: %w", err)
 	}
-	if err := json.Unmarshal(data, &s.fallback); err != nil {
+	// Kept only once it parses: remembering an empty map here would let the
+	// next Set write it over keys that are still recoverable by hand.
+	stored := make(map[string]string)
+	if err := json.Unmarshal(data, &stored); err != nil {
 		return fmt.Errorf("parse secrets: %w", err)
 	}
+	s.fallback = stored
 	return nil
 }
 

@@ -143,3 +143,31 @@ func TestStyledSpanSurvivesWeChatExport(t *testing.T) {
 		}
 	}
 }
+
+// Whatever the rich-text editor shows must come back as the markdown it was
+// made from, or merely editing a sentence would destroy the rest.
+func TestRichTextRoundTrip(t *testing.T) {
+	r := New()
+	for name, md := range map[string]string{
+		"inline math":   "行内 $x_1^2 + y_1$ 公式\n",
+		"display math":  "$$\n\\begin{matrix} a & b \\\\ c & d \\end{matrix}\n$$\n",
+		"leading minus": "$$\na\n- b\n$$\n",
+		"mermaid":       "```mermaid\ngraph TD;\n A[开始] --> B[结束];\n```\n",
+		"code language": "```go\nfunc main() { x := \"<a>\" }\n```\n",
+		"task list":     "- [ ] 待办\n- [x] 完成\n",
+		"footnote":      "脚注[^1]和[^2]\n\n[^1]: 内容 **粗**\n\n[^2]: 另一个\n",
+		"currency":      "价格 $5 到 $10\n",
+	} {
+		res, err := r.Render(md, ProfileRich, "")
+		if err != nil {
+			t.Fatalf("%s: Render: %v", name, err)
+		}
+		back, err := ToMarkdown(res.HTML)
+		if err != nil {
+			t.Fatalf("%s: ToMarkdown: %v", name, err)
+		}
+		if back != md {
+			t.Errorf("%s:\n got %q\nwant %q", name, back, md)
+		}
+	}
+}

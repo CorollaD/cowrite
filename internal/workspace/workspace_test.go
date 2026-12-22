@@ -32,7 +32,7 @@ func TestSaveAndScan(t *testing.T) {
 		t.Fatal("no hash returned")
 	}
 
-	entries, err := w.Scan()
+	entries, err := w.Scan(nil)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}

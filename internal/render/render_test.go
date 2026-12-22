@@ -1,8 +1,10 @@
 package render
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -202,6 +204,53 @@ func TestPreviewTagsSourceLines(t *testing.T) {
 		}
 		if strings.Contains(out.HTML, "data-line") {
 			t.Errorf("%s output must not carry source lines", p)
+		}
+	}
+}
+
+// WeChat collapses whitespace and strips form controls, so code layout and
+// task state have to be written out as content.
+func TestWeChatKeepsCodeLayoutAndTasks(t *testing.T) {
+	r := New()
+	for _, lang := range []string{"go", ""} {
+		res, err := r.Render("```"+lang+"\nif x {\n    a  b\n\n\tc\n}\n```\n", ProfileWeChat, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := stripTags(strings.ReplaceAll(res.HTML, "<br/>", "|"))
+		if want := "if\u00a0x\u00a0{|\u00a0\u00a0\u00a0\u00a0a\u00a0\u00a0b||\u00a0\u00a0\u00a0\u00a0c|}"; strings.TrimSpace(text) != want {
+			t.Errorf("lang %q: code reads %q, want %q", lang, text, want)
+		}
+		if strings.Contains(res.HTML, "flex") {
+			t.Errorf("lang %q: flex layout survived", lang)
+		}
+	}
+	res, err := r.Render("- [x] 完成\n- [ ] 待办\n", ProfileWeChat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.HTML, "☑ 完成") || !strings.Contains(res.HTML, "☐ 待办") {
+		t.Errorf("task state lost: %s", res.HTML)
+	}
+}
+
+// Arrowheads are markers referred to by id, which must survive cleaning.
+func TestWeChatDiagramKeepsArrowheads(t *testing.T) {
+	res, err := New().Render("```mermaid\ngraph LR;\n A --> B;\n```\n", ProfileWeChat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`svg\+xml;base64,([^"]+)`).FindStringSubmatch(res.HTML)
+	if m == nil {
+		t.Fatalf("no diagram: %s", res.HTML)
+	}
+	svg, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range regexp.MustCompile(`url\(#([^)]+)\)`).FindAllStringSubmatch(string(svg), -1) {
+		if !strings.Contains(string(svg), `id="`+ref[1]+`"`) {
+			t.Errorf("reference to missing #%s", ref[1])
 		}
 	}
 }

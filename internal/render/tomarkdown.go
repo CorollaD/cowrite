@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"sync"
@@ -46,6 +47,12 @@ func markdownConverter() *converter.Converter {
 		))
 		conv.Register.RendererFor("span", converter.TagTypeInline, renderStyledSpan, converter.PriorityEarly)
 		conv.Register.RendererFor("font", converter.TagTypeInline, renderFontTag, converter.PriorityEarly)
+		conv.Register.RendererFor("span", converter.TagTypeInline, renderSource, converter.PriorityEarly-1)
+		conv.Register.RendererFor("div", converter.TagTypeBlock, renderSource, converter.PriorityEarly-1)
+		conv.Register.RendererFor("div", converter.TagTypeBlock, renderFootnotes, converter.PriorityEarly)
+		conv.Register.RendererFor("sup", converter.TagTypeInline, renderFootnoteRef, converter.PriorityEarly)
+		conv.Register.RendererFor("a", converter.TagTypeInline, renderFootnoteBackref, converter.PriorityEarly)
+		conv.Register.RendererFor("input", converter.TagTypeInline, renderCheckbox, converter.PriorityEarly)
 		conv.Register.RendererFor("u", converter.TagTypeInline, renderUnderline, converter.PriorityEarly)
 	})
 	return conv
@@ -56,10 +63,27 @@ func markdownConverter() *converter.Converter {
 // The file on disk stays markdown regardless of which mode was used to
 // write it, so switching modes never changes what is stored.
 func ToMarkdown(htmlStr string) (string, error) {
-	md, err := markdownConverter().ConvertString(htmlStr)
+	doc, err := html.Parse(strings.NewReader(htmlStr))
+	if err != nil {
+		return "", fmt.Errorf("parse html: %w", err)
+	}
+	// Whitespace is collapsed by looking at the text around it, and a drawing
+	// has none, so the space after a formula would vanish. The drawing is not
+	// needed: renderSource writes the recorded source.
+	for _, n := range dom.FindAllNodes(doc, func(c *html.Node) bool {
+		_, ok := dom.GetAttribute(c, sourceAttr)
+		return ok
+	}) {
+		for n.FirstChild != nil {
+			n.RemoveChild(n.FirstChild)
+		}
+		n.AppendChild(&html.Node{Type: html.TextNode, Data: "x"})
+	}
+	out, err := markdownConverter().ConvertNode(doc)
 	if err != nil {
 		return "", fmt.Errorf("convert html to markdown: %w", err)
 	}
+	md := string(out)
 	// contenteditable leaves trailing blank lines as people edit.
 	return strings.TrimRight(md, " \n\t") + "\n", nil
 }
@@ -123,5 +147,83 @@ func wrapInline(ctx converter.Context, w converter.Writer, n *html.Node, open, c
 	// markdown bold rather than becoming more HTML.
 	ctx.RenderChildNodes(ctx, w, n)
 	w.WriteString(closeTag)
+	return converter.RenderSuccess
+}
+
+// renderSource puts back the markdown a formula or diagram was drawn from.
+func renderSource(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	md, ok := dom.GetAttribute(n, sourceAttr)
+	if !ok {
+		return converter.RenderTryNext
+	}
+	if n.Data == "div" {
+		md = "\n\n" + md + "\n\n"
+	}
+	w.WriteString(md)
+	return converter.RenderSuccess
+}
+
+// renderCheckbox keeps task lists: the box is the only trace of [ ] in HTML.
+func renderCheckbox(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	if dom.GetAttributeOr(n, "type", "") != "checkbox" {
+		return converter.RenderTryNext
+	}
+	box := "[ ]"
+	if _, checked := dom.GetAttribute(n, "checked"); checked {
+		box = "[x]"
+	}
+	if next := n.NextSibling; next == nil || !strings.HasPrefix(next.Data, " ") {
+		box += " "
+	}
+	w.WriteString(box)
+	return converter.RenderSuccess
+}
+
+// footnoteID extracts the number from goldmark's "#fn:1" and "fn:1".
+func footnoteID(s string) (string, bool) {
+	return strings.CutPrefix(strings.TrimPrefix(s, "#"), "fn:")
+}
+
+func renderFootnoteRef(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	a := n.FirstChild
+	if a == nil || !dom.HasClass(a, "footnote-ref") {
+		return converter.RenderTryNext
+	}
+	id, ok := footnoteID(dom.GetAttributeOr(a, "href", ""))
+	if !ok {
+		return converter.RenderTryNext
+	}
+	w.WriteString("[^" + id + "]")
+	return converter.RenderSuccess
+}
+
+// renderFootnoteBackref drops the arrow leading back to the text, which
+// rendering adds again.
+func renderFootnoteBackref(_ converter.Context, _ converter.Writer, n *html.Node) converter.RenderStatus {
+	if !dom.HasClass(n, "footnote-backref") {
+		return converter.RenderTryNext
+	}
+	return converter.RenderSuccess
+}
+
+// renderFootnotes turns the list at the end of the article back into
+// [^1]: definitions.
+func renderFootnotes(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	if !dom.HasClass(n, "footnotes") {
+		return converter.RenderTryNext
+	}
+	for _, li := range dom.FindAllNodes(n, func(c *html.Node) bool { return c.Data == "li" }) {
+		id, ok := footnoteID(dom.GetAttributeOr(li, "id", ""))
+		if !ok {
+			continue
+		}
+		var body bytes.Buffer
+		ctx.RenderChildNodes(ctx, &body, li)
+		// Continuation lines are indented to stay part of the footnote.
+		text := strings.Trim(body.String(), " \n\u00a0")
+		text = strings.ReplaceAll(text, "\n", "\n    ")
+		w.WriteString("\n\n[^" + id + "]: " + text)
+	}
+	w.WriteString("\n\n")
 	return converter.RenderSuccess
 }

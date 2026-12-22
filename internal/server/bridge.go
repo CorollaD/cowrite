@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/corollad/cowrite/internal/publish/bridge"
@@ -15,13 +16,18 @@ import (
 )
 
 // extensionPlatforms are the targets reached through the companion
-// extension, for platforms with no usable write API.
-var extensionPlatforms = map[string]string{
-	"zhihu":        "知乎",
-	"juejin":       "掘金",
-	"wechat":       "公众号",
-	"csdn":         "CSDN",
-	"segmentfault": "思否",
+// extension, for platforms with no usable write API, in display order.
+var extensionPlatforms = []extensionPlatform{
+	{"zhihu", "知乎"},
+	{"juejin", "掘金"},
+	{"wechat", "公众号"},
+	{"csdn", "CSDN"},
+	{"segmentfault", "思否"},
+}
+
+type extensionPlatform struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // markdownPlatforms take the markdown source; the rest take rendered HTML.
@@ -30,16 +36,12 @@ var markdownPlatforms = map[string]bool{
 }
 
 func (s *Server) handleBridgeStatus(w http.ResponseWriter, r *http.Request) {
-	platforms := make([]map[string]string, 0, len(extensionPlatforms))
-	for id, name := range extensionPlatforms {
-		platforms = append(platforms, map[string]string{"id": id, "name": name})
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connected": s.bridge.Connected(),
 		// The pairing token is shown so the user can copy it into the
 		// extension. It never leaves this machine.
 		"token":     s.bridge.Token(),
-		"platforms": platforms,
+		"platforms": extensionPlatforms,
 	})
 }
 
@@ -63,7 +65,9 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
-	if _, ok := extensionPlatforms[req.Platform]; !ok {
+	if !slices.ContainsFunc(extensionPlatforms, func(p extensionPlatform) bool {
+		return p.ID == req.Platform
+	}) {
 		s.fail(w, http.StatusBadRequest, "不支持的平台", nil)
 		return
 	}

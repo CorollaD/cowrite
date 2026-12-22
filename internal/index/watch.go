@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -91,24 +92,37 @@ func (w *Watcher) handle(fsw *fsnotify.Watcher, ev fsnotify.Event) {
 	// Directories created later must be watched too.
 	if ev.Op&fsnotify.Create != 0 {
 		if fi, err := os.Stat(ev.Name); err == nil && fi.IsDir() {
-			_ = fsw.Add(ev.Name)
+			// Files already inside produce no events of their own, as when
+			// a whole folder is moved or checked out into place.
+			_ = addTree(fsw, ev.Name)
+			_ = filepath.WalkDir(ev.Name, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					w.schedule(path)
+				}
+				return nil
+			})
 			return
 		}
 	}
-	base := filepath.Base(ev.Name)
+	w.schedule(ev.Name)
+}
+
+// schedule settles a post file once its events have stopped arriving.
+func (w *Watcher) schedule(path string) {
+	base := filepath.Base(path)
 	if !strings.HasSuffix(base, ".md") || strings.HasPrefix(base, ".") {
 		return
 	}
 
 	w.mu.Lock()
-	if t, ok := w.pending[ev.Name]; ok {
+	if t, ok := w.pending[path]; ok {
 		t.Stop()
 	}
-	w.pending[ev.Name] = time.AfterFunc(debounce, func() {
+	w.pending[path] = time.AfterFunc(debounce, func() {
 		w.mu.Lock()
-		delete(w.pending, ev.Name)
+		delete(w.pending, path)
 		w.mu.Unlock()
-		w.settle(ev.Name)
+		w.settle(path)
 	})
 	w.mu.Unlock()
 }
@@ -121,6 +135,12 @@ func (w *Watcher) settle(path string) {
 	}
 
 	entry, err := w.ws.Load(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Still there but unreadable, such as front matter saved halfway
+		// through an edit. The next save gets another try.
+		w.ix.log.Warn("changed file could not be read", "path", rel, "err", err)
+		return
+	}
 	if err != nil {
 		// Gone: drop it from the index and say so.
 		if p, err := w.ix.DB().GetPostByPath(rel); err == nil {
@@ -137,6 +157,7 @@ func (w *Watcher) settle(path string) {
 	}
 
 	if err := w.ix.IndexFile(path); err != nil {
+		w.ix.log.Warn("reindex failed", "path", rel, "err", err)
 		return
 	}
 	id := entry.Post.Meta.ID

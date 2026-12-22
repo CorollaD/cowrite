@@ -5,6 +5,7 @@ package index
 
 import (
 	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/corollad/cowrite/internal/store"
@@ -36,12 +37,11 @@ const indexVersion = "3"
 
 const settingIndexVersion = "index.version"
 
+// Sync scans the workspace and brings the index in line with it.
+//
+// Files whose size and mtime are unchanged are skipped without being read,
+// which keeps startup cheap on a large workspace.
 func (ix *Index) Sync() error {
-	entries, err := ix.ws.Scan()
-	if err != nil {
-		return err
-	}
-
 	known, err := ix.db.AllPaths()
 	if err != nil {
 		return err
@@ -54,21 +54,29 @@ func (ix *Index) Sync() error {
 			"from", stored, "to", indexVersion)
 	}
 
-	seen := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		seen[e.RelPath] = true
-
-		if prior, ok := known[e.RelPath]; ok && !rebuild &&
-			prior.Size == e.Size &&
-			prior.MTime == e.MTime.Unix() &&
-			prior.DeletedAt == nil {
-			continue // unchanged
+	// Presence is recorded before a file is read, so one that fails to
+	// parse still counts as existing and keeps its place in the list.
+	seen := make(map[string]bool, len(known))
+	entries, err := ix.ws.Scan(func(relPath string, info fs.FileInfo) bool {
+		seen[relPath] = true
+		prior, ok := known[relPath]
+		if !ok || prior.Size != info.Size() || prior.MTime != info.ModTime().Unix() {
+			return true
 		}
+		if prior.Hidden {
+			return false // taken off the list on purpose and not edited since
+		}
+		return rebuild || prior.DeletedAt != nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
 		if err := ix.upsert(e); err != nil {
 			ix.log.Warn("index entry failed", "path", e.RelPath, "err", err)
 		}
 	}
-
 	if rebuild {
 		if err := ix.db.SetSetting(settingIndexVersion, indexVersion); err != nil {
 			ix.log.Warn("record index version failed", "err", err)
