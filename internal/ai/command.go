@@ -100,7 +100,29 @@ var Commands = []Command{
 文章：
 {{.Text}}`,
 	},
+	{
+		ID:          EditCommand,
+		Label:       "改写",
+		Scope:       ScopeSelection,
+		Temperature: 0.4,
+		System:      "你是一位中文写作编辑，严格按照要求修改文字。",
+		Template: `按下面的要求修改这段文字。
+
+修改要求：
+{{.Instruction}}
+
+其他要求：
+- 只做要求的修改，不要增加原文没有的事实
+- 保留 Markdown 标记
+- 只输出修改后的文字，不要解释、不要加引号
+
+原文：
+{{.Text}}`,
+	},
 }
+
+// EditCommand changes text as the person asks, in their own words.
+const EditCommand = "edit"
 
 func FindCommand(id string) (Command, bool) {
 	for _, c := range Commands {
@@ -112,12 +134,16 @@ func FindCommand(id string) (Command, bool) {
 }
 
 // Render fills a command's template with the text it operates on.
-func (c Command) Render(text string) (string, error) {
+func (c Command) Render(text string) (string, error) { return c.RenderWith(text, "") }
+
+// RenderWith also fills in what the person asked for.
+func (c Command) RenderWith(text, instruction string) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", fmt.Errorf("没有选中或可用的文字")
 	}
-	return strings.ReplaceAll(c.Template, "{{.Text}}", Truncate(text)), nil
+	return strings.NewReplacer("{{.Text}}", Truncate(text),
+		"{{.Instruction}}", strings.TrimSpace(instruction)).Replace(c.Template), nil
 }
 
 // Truncate keeps a long document within the context budget, cutting from

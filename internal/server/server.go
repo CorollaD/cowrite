@@ -48,6 +48,7 @@ type Server struct {
 	skills    *skill.Store
 	github    skill.GitHub
 	skillMu   sync.Mutex // guards the list of enabled skills
+	fileMu    sync.Mutex // held while an article's file is written or moved
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
@@ -131,6 +132,21 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/posts/{id}/versions/{versionId}/restore", s.handleRestoreVersion)
 		r.Put("/posts/{id}", s.handleUpdatePost)
 		r.Delete("/posts/{id}", s.handleDeletePost)
+		r.Put("/posts/{id}/mark", s.handleMarkPost)
+		r.Get("/posts/{id}/meta", s.handleGetMeta)
+		r.Put("/posts/{id}/meta", s.handleSaveMeta)
+		r.Post("/posts/{id}/move", s.handleMovePost)
+		r.Get("/folders", s.handleListFolders)
+		r.Post("/folders", s.handleMakeFolder)
+		r.Delete("/folders", s.handleRemoveFolder)
+		r.Post("/folders/move", s.handleMoveFolder)
+		r.Get("/trash", s.handleListTrash)
+		r.Get("/trash/{id}", s.handleReadTrashed)
+		r.Post("/trash/{id}/restore", s.handleRestoreTrashed)
+		r.Delete("/trash/{id}", s.handlePurgeTrashed)
+		r.Get("/templates", s.handleListTemplates)
+		r.Post("/templates", s.handleSaveTemplate)
+		r.Delete("/templates", s.handleDeleteTemplate)
 		r.Post("/import", s.handleImport)
 		r.Get("/opened", s.handleListOpened)
 		r.Post("/opened", s.handleOpen)

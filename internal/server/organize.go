@@ -1,0 +1,420 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"html"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/corollad/cowrite/internal/render"
+	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/workspace"
+	"github.com/go-chi/chi/v5"
+)
+
+// settingMarks holds what the user has noted about articles: favourites and
+// their stage on the publishing board. It is about how they work rather
+// than the text, so it stays out of the files.
+const settingMarks = "posts.marks"
+
+type postMark struct {
+	Favorite bool   `json:"favorite,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	StagedAt int64  `json:"stagedAt,omitempty"`
+}
+
+const (
+	stageDraft     = "draft"
+	stageReady     = "ready"
+	stagePublished = "published"
+)
+
+func (s *Server) marks() (map[string]postMark, error) {
+	raw, err := s.db.GetSetting(settingMarks)
+	if err != nil {
+		return nil, err
+	}
+	marks := map[string]postMark{}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &marks); err != nil {
+			s.log.Warn("marks on posts are damaged", "err", err)
+			return map[string]postMark{}, nil
+		}
+	}
+	return marks, nil
+}
+
+type publishedOn struct {
+	Platform string `json:"platform"`
+	At       int64  `json:"at"`
+	URL      string `json:"url,omitempty"`
+	// Changed says the article was edited after it went there.
+	Changed bool `json:"changed,omitempty"`
+}
+
+// postItem is a post in the app's list.
+type postItem struct {
+	postSummary
+	Favorite  bool          `json:"favorite,omitempty"`
+	Stage     string        `json:"stage"`
+	Published []publishedOn `json:"published,omitempty"`
+}
+
+func (s *Server) listItems() ([]postItem, error) {
+	posts, err := s.db.ListPosts()
+	if err != nil {
+		return nil, err
+	}
+	marks, err := s.marks()
+	if err != nil {
+		return nil, err
+	}
+	records, err := s.db.LatestPublishes()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]postItem, 0, len(posts))
+	for _, p := range posts {
+		m := marks[p.ID]
+		item := postItem{postSummary: summarize(p), Favorite: m.Favorite, Stage: m.Stage}
+		for _, r := range records[p.ID] {
+			item.Published = append(item.Published, publishedOn{
+				Platform: r.Platform, At: r.CreatedAt, URL: r.RemoteURL, Changed: r.ContentHash != p.ContentHash,
+			})
+			// What was decided by hand holds until the next publish.
+			if item.Stage == "" || r.CreatedAt > m.StagedAt {
+				item.Stage = stagePublished
+			}
+		}
+		if item.Stage == "" {
+			item.Stage = stageDraft
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// handleMarkPost changes only the fields the request has.
+func (s *Server) handleMarkPost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Favorite *bool   `json:"favorite"`
+		Stage    *string `json:"stage"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	if req.Stage != nil && !slices.Contains([]string{stageDraft, stageReady, stagePublished}, *req.Stage) {
+		s.fail(w, http.StatusBadRequest, "unknown stage", nil)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if _, err := s.db.GetPost(id); err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	marks, err := s.marks()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read marks", err)
+		return
+	}
+	m := marks[id]
+	if req.Favorite != nil {
+		m.Favorite = *req.Favorite
+	}
+	if req.Stage != nil {
+		m.Stage, m.StagedAt = *req.Stage, time.Now().Unix()
+	}
+	marks[id] = m
+	raw, _ := json.Marshal(marks)
+	if err := s.db.SetSetting(settingMarks, string(raw)); err != nil {
+		s.fail(w, http.StatusInternalServerError, "save marks", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type postMeta struct {
+	Tags    []string `json:"tags"`
+	Cover   string   `json:"cover"`
+	Summary string   `json:"summary"`
+}
+
+func (s *Server) handleGetMeta(w http.ResponseWriter, r *http.Request) {
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	e, err := s.ws.Load(s.ws.Abs(p.Path))
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read post file", err)
+		return
+	}
+	m := postMeta{Tags: e.Post.Meta.Tags, Cover: e.Post.Meta.Cover, Summary: e.Post.Summary()}
+	if m.Tags == nil {
+		m.Tags = []string{}
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+// handleSaveMeta writes an article's tags, cover and summary into its front
+// matter, leaving the body alone.
+func (s *Server) handleSaveMeta(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		postMeta
+		BaseHash string `json:"baseHash"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	if workspace.IsOutside(p.Path) {
+		s.fail(w, http.StatusForbidden, "从别处打开的文件，front matter 保持原样，不在这里修改", nil)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	path := s.ws.Abs(p.Path)
+	cur, err := s.ws.Load(path)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read post file", err)
+		return
+	}
+	post := cur.Post
+	post.Meta.Tags = nil
+	for _, t := range req.Tags {
+		if t = strings.TrimSpace(t); t != "" && !slices.Contains(post.Meta.Tags, t) {
+			post.Meta.Tags = append(post.Meta.Tags, t)
+		}
+	}
+	post.Meta.Cover = strings.TrimSpace(req.Cover)
+	post.SetSummary(strings.TrimSpace(req.Summary))
+	post.Meta.Updated = time.Now()
+	e, err := s.ws.Save(path, post, req.BaseHash)
+	if errors.Is(err, workspace.ErrConflict) || req.BaseHash == "" {
+		s.fail(w, http.StatusConflict, "文件在别处被改过了，请重新打开再试", err)
+		return
+	}
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "save post", err)
+		return
+	}
+	if err := s.ix.IndexFile(e.Path); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex post", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"hash": e.Hash})
+}
+
+// failUser reports an error, in its own words if it is meant for the user.
+func (s *Server) failUser(w http.ResponseWriter, what string, err error) {
+	if errors.Is(err, workspace.ErrInvalid) {
+		s.fail(w, http.StatusBadRequest, err.Error(), err)
+		return
+	}
+	s.fail(w, http.StatusInternalServerError, what, err)
+}
+
+// handleMovePost files an article in another folder, or renames its file.
+func (s *Server) handleMovePost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir  string `json:"dir"`  // empty to stay in the same folder
+		Name string `json:"name"` // empty to keep the file name
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	from := s.ws.Abs(p.Path)
+	dir, name := filepath.Dir(from), req.Name
+	if req.Dir != "" {
+		if dir, err = s.ws.Folder(req.Dir); err != nil {
+			s.failUser(w, "移动失败", err)
+			return
+		}
+	}
+	if name == "" {
+		name = filepath.Base(from)
+	}
+	e, err := s.ws.Load(from)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read post file", err)
+		return
+	}
+	to, err := s.ws.MovePost(from, dir, name, s.imagesOf(e.Post))
+	if err != nil {
+		s.failUser(w, "移动失败", err)
+		return
+	}
+	if err := s.ix.IndexFile(to); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex post", err)
+		return
+	}
+	if p, err = s.db.GetPost(p.ID); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reload post", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summarize(*p))
+}
+
+// imagesOf lists the files an article shows. The rendered page is looked at
+// as well, since markdown has more ways to place an image than a pattern
+// finds.
+func (s *Server) imagesOf(p *workspace.Post) []string {
+	out := p.LocalImages()
+	res, err := s.renderer.Render(p.Body, render.ProfilePreview, "")
+	if err != nil {
+		return out
+	}
+	for _, m := range imgSrcRe.FindAllStringSubmatch(res.HTML, -1) {
+		src := html.UnescapeString(m[2])
+		if src == "" || isRemoteImage(src) {
+			continue
+		}
+		out = append(out, filepath.FromSlash(src))
+		if dec, err := url.PathUnescape(src); err == nil && dec != src {
+			out = append(out, filepath.FromSlash(dec))
+		}
+	}
+	return out
+}
+
+func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.ws.EmptyFolders())
+}
+
+func (s *Server) handleMakeFolder(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Parent, Name string }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	path, err := s.ws.MakeFolder(req.Parent, req.Name)
+	if err != nil {
+		s.failUser(w, "新建文件夹失败", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"path": path})
+}
+
+func (s *Server) handleRemoveFolder(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Path string }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if err := s.ws.RemoveFolder(req.Path); err != nil {
+		s.failUser(w, "删除文件夹失败", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMoveFolder(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Path, Parent, Name string }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	known, err := s.db.AllPaths()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "list posts", err)
+		return
+	}
+	path, err := s.ws.MoveFolder(req.Path, req.Parent, req.Name)
+	if err != nil {
+		s.failUser(w, "移动文件夹失败", err)
+		return
+	}
+	if err := s.ix.Sync(); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex posts", err)
+		return
+	}
+	// In a new place, what was taken off the list would count as new.
+	prefix := s.ws.Key(s.ws.Abs(filepath.FromSlash(req.Path))) + string(filepath.Separator)
+	for key, p := range known {
+		if p.Hidden && strings.HasPrefix(key, prefix) {
+			if err := s.db.HidePost(p.ID); err != nil {
+				s.log.Warn("hide moved post failed", "post", p.ID, "err", err)
+			}
+			_ = s.db.RemoveFromSearch(p.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": path})
+}
+
+func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
+	list, err := s.ws.ListTrash()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "读取回收站失败", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleReadTrashed(w http.ResponseWriter, r *http.Request) {
+	body, err := s.ws.ReadTrashed(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failUser(w, "读取失败", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"body": body})
+}
+
+func (s *Server) handleRestoreTrashed(w http.ResponseWriter, r *http.Request) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	path, err := s.ws.Restore(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failUser(w, "恢复失败", err)
+		return
+	}
+	out := map[string]string{}
+	if s.ws.Includes(path) {
+		if err := s.ix.IndexFile(path); err != nil {
+			s.fail(w, http.StatusInternalServerError, "文件已放回原处，但读取失败", err)
+			return
+		}
+		p, err := s.db.GetPostByPath(s.ws.Key(path))
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, http.StatusInternalServerError, "reload post", err)
+			return
+		}
+		if err == nil {
+			out["postId"] = p.ID
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handlePurgeTrashed(w http.ResponseWriter, r *http.Request) {
+	if err := s.ws.Purge(chi.URLParam(r, "id")); err != nil {
+		s.failUser(w, "删除失败", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

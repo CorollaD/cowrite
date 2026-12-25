@@ -36,3 +36,22 @@ func (db *DB) ListPublishRecords(postID string) ([]PublishRecord, error) {
 	}
 	return out, nil
 }
+
+// LatestPublishes returns, for every post, its latest successful record on
+// each platform.
+func (db *DB) LatestPublishes() (map[string][]PublishRecord, error) {
+	var rows []PublishRecord
+	err := db.Select(&rows,
+		`SELECT * FROM publish_records WHERE id IN (
+		   SELECT MAX(id) FROM publish_records WHERE status != 'failed'
+		   GROUP BY post_id, platform)
+		 ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list latest publishes: %w", err)
+	}
+	out := map[string][]PublishRecord{}
+	for _, r := range rows {
+		out[r.PostID] = append(out[r.PostID], r)
+	}
+	return out, nil
+}

@@ -242,6 +242,10 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 type aiRunRequest struct {
 	Command string `json:"command"`
 	Text    string `json:"text"`
+	// Instruction is what the edit command should do with the text.
+	Instruction string `json:"instruction"`
+	// Skill is applied to this run even if it is not enabled.
+	Skill string `json:"skill"`
 	// Plain leaves out skills and tools, for testing the connection.
 	Plain bool `json:"plain"`
 }
@@ -270,7 +274,11 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prompt, err := cmd.Render(req.Text)
+	if cmd.ID == ai.EditCommand && strings.TrimSpace(req.Instruction) == "" {
+		s.fail(w, http.StatusBadRequest, "没有说要怎么改", nil)
+		return
+	}
+	prompt, err := cmd.RenderWith(req.Text, req.Instruction)
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err.Error(), err)
 		return
@@ -288,6 +296,9 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "read skill settings", err)
 			return
+		}
+		if req.Skill != "" {
+			enabled = append(enabled, req.Skill)
 		}
 		extra, err := s.skills.Prompt(enabled)
 		if err != nil {

@@ -1,0 +1,541 @@
+// Tools at the place of writing: the slash menu, the bubble over selected
+// text, the outline, and the handle for moving blocks in rich text.
+
+import * as app from './app.js';
+import { el, icon, isMod, place, showMenu, toggleSetting } from './ui.js';
+
+const { $, api, hooks, editor, richEl, toast, formatCommand } = app;
+const view = editor.view;
+const isRich = () => app.mode === 'rich';
+
+const aiReady = () => Boolean(app.aiCfg?.baseURL && app.aiCfg?.model);
+
+// ---- 斜杠菜单 -----------------------------------------------------------
+
+const slash = $('#slash');
+let skills = [];
+async function loadSkills() {
+  try { skills = (await api('GET', '/skills')).skills.filter(s => !s.error); } catch { /* none to offer */ }
+}
+loadSkills();
+$('#aiDialog').addEventListener('close', loadSkills);
+
+const mdInsert = (text, from, len) => {
+  const { state } = view, line = state.doc.lineAt(state.selection.main.head);
+  const start = line.from + from;
+  view.dispatch({
+    changes: { from: line.from, to: line.to, insert: text },
+    selection: { anchor: start, head: start + len },
+    userEvent: 'input',
+  });
+  view.focus();
+};
+
+const pickImage = el('input', { type: 'file', accept: 'image/*', multiple: true });
+pickImage.onchange = () => {
+  const files = [...pickImage.files];
+  pickImage.value = '';
+  if (!files.length) return;
+  if (isRich()) app.restoreRich();
+  app.insertImages(files);
+};
+
+const fmt = (...args) => () => formatCommand(...args);
+const BLOCKS = [
+  ['标题 1', 'heading', 'h1 biaoti bt 1', fmt('block', 'h1')],
+  ['标题 2', 'heading', 'h2 biaoti bt 2', fmt('block', 'h2')],
+  ['标题 3', 'heading', 'h3 biaoti bt 3', fmt('block', 'h3')],
+  ['无序列表', 'ul', 'ul list liebiao lb wuxu', fmt('ul')],
+  ['有序列表', 'ol', 'ol list liebiao lb youxu', fmt('ol')],
+  ['待办列表', 'check', 'todo task daiban db', () => mdInsert('- [ ] ', 6, 0), 'md'],
+  ['引用', 'quote', 'quote yinyong yy', fmt('quote')],
+  ['代码块', 'codeblock', 'code daima dm', fmt('codeblock')],
+  ['表格', 'table', 'table biaoge bg', fmt('table')],
+  ['分割线', 'hr', 'hr line fengexian fgx', fmt('hr')],
+  ['公式', 'math', 'math gongshi gs latex', () => mdInsert('$$\nE = mc^2\n$$', 3, 8), 'md'],
+  ['图片', 'image', 'image img tupian tp', () => pickImage.click()],
+  ['链接', 'link', 'link lianjie lj', fmt('link')],
+];
+
+function slashItems(q) {
+  const items = BLOCKS.filter(b => b[4] !== 'md' || !isRich())
+    .map(([label, ic, keys, run]) => ({ group: '插入', label, icon: ic, keys, run }));
+  if (aiReady()) {
+    items.push(
+      { group: 'AI', label: '续写', icon: 'spark', keys: 'ai continue xuxie xx', run: () => app.runCommand('continue') },
+      { group: 'AI', label: '润色全文', icon: 'spark', keys: 'ai polish runse rs', run: () => app.runCommand('polish') },
+      { group: 'AI', label: '起标题', icon: 'spark', keys: 'ai title biaoti qbt', run: () => app.runCommand('title') },
+      { group: 'AI', label: '写摘要', icon: 'spark', keys: 'ai summary zhaiyao zy', run: () => app.runCommand('summary') },
+      ...skills.map(s => ({
+        group: 'Skill（润色全文）', label: s.name, icon: 'brush', keys: 'skill ' + (s.description || ''),
+        run: () => app.runCommand('polish', { skill: s.name }),
+      })));
+  }
+  q = q.toLowerCase();
+  return items.filter(i => !q || i.label.toLowerCase().includes(q) ||
+    i.keys.toLowerCase().split(/\s+/).some(k => k.startsWith(q)));
+}
+
+// What was typed after a slash that starts a line. The Chinese keyboard
+// gives 、 for the same key.
+const SLASH = /^\s*[/、]([^\s/、]{0,12})$/;
+
+function slashQuery() {
+  if (!app.current) return null;
+  if (!isRich()) {
+    const { state } = view, { main } = state.selection;
+    if (!main.empty) return null;
+    const line = state.doc.lineAt(main.head);
+    const m = state.sliceDoc(line.from, main.head).match(SLASH);
+    if (!m || main.head !== line.to) return null;
+    // Inside a code block a slash is only a slash.
+    let fences = 0;
+    for (let n = 1; n < line.number; n++) if (/^\s*(```|~~~)/.test(state.doc.line(n).text)) fences++;
+    if (fences % 2) return null;
+    return { q: m[1], length: m[1].length + 1, rect: view.coordsAtPos(main.head) };
+  }
+  const sel = getSelection();
+  if (!sel.isCollapsed || !richEl.contains(sel.anchorNode)) return null;
+  const at = sel.anchorNode.nodeType === Node.TEXT_NODE ? sel.anchorNode.parentElement : sel.anchorNode;
+  if (at.closest('pre, code')) return null;
+  const block = at.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th') || richEl;
+  const before = document.createRange();
+  before.setStart(block, 0);
+  before.setEnd(sel.anchorNode, sel.anchorOffset);
+  const m = before.toString().match(SLASH);
+  if (!m || !before.toString().trim()) return null;
+  const caret = sel.getRangeAt(0).cloneRange();
+  const rect = caret.getClientRects()[0] || block.getBoundingClientRect();
+  return { q: m[1], length: m[1].length + 1, rect };
+}
+
+let slashRows = [], slashAt = 0, slashDismissed = false;
+
+function closeSlash() { slash.hidden = true; slashRows = []; }
+
+function updateSlash() {
+  const found = slashQuery();
+  if (!found) { slashDismissed = false; closeSlash(); return; }
+  if (slashDismissed) return;
+  slashRows = slashItems(found.q);
+  if (!slashRows.length || !found.rect) { closeSlash(); return; }
+  slashAt = 0;
+  let group = '';
+  const rows = [];
+  slashRows.forEach((item, i) => {
+    if (item.group !== group) {
+      group = item.group;
+      rows.push(el('div', { className: 'menu-head', textContent: group }));
+    }
+    const b = el('button', { type: 'button' });
+    b.innerHTML = icon(item.icon);
+    b.append(item.label);
+    b.onclick = () => runSlash(i);
+    b.onmousemove = () => { if (slashAt !== i) { slashAt = i; markSlash(false); } };
+    rows.push(b);
+  });
+  slash.replaceChildren(...rows);
+  slash.hidden = false;
+  slash.scrollTop = 0;
+  place(slash, found.rect);
+  markSlash();
+}
+
+function markSlash(scroll = true) {
+  slash.querySelectorAll('button').forEach((b, i) => {
+    b.classList.toggle('on', i === slashAt);
+    if (i === slashAt && scroll) b.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function runSlash(i) {
+  const item = slashRows[i], found = slashQuery();
+  closeSlash();
+  if (!item || !found) return;
+  if (isRich()) {
+    const sel = getSelection();
+    for (let n = 0; n < found.length; n++) sel.modify('extend', 'backward', 'character');
+    app.exec('delete');
+    app.setRichRange(sel.getRangeAt(0).cloneRange());
+    richEl.dispatchEvent(new Event('input'));
+  } else {
+    const { head } = view.state.selection.main;
+    view.dispatch({ changes: { from: head - found.length, to: head }, userEvent: 'delete' });
+  }
+  item.run();
+}
+
+slash.addEventListener('mousedown', e => e.preventDefault());   // keep the caret
+// Before the editors see the key.
+document.addEventListener('keydown', e => {
+  if (slash.hidden || e.isComposing || e.metaKey || e.ctrlKey) return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step) {
+    slashAt = (slashAt + step + slashRows.length) % slashRows.length;
+    markSlash();
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    runSlash(slashAt);
+  } else if (e.key === 'Escape') {
+    slashDismissed = true;
+    closeSlash();
+  } else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+// Opens only on typing; moving the caret can only close it.
+let typed = false;
+hooks.addEventListener('content', () => { typed = true; });
+let frame = 0;
+hooks.addEventListener('selection', () => {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => {
+    if (typed) updateSlash();
+    else if (!slash.hidden && !slashQuery()) closeSlash();
+    typed = false;
+    updateBubble();
+  });
+});
+richEl.addEventListener('input', () => { typed = true; hooks.dispatchEvent(new Event('selection')); });
+
+// ---- 选中浮条 -----------------------------------------------------------
+
+const bubble = $('#bubble');
+const EDITS = [
+  ['润色', () => app.runCommand('polish')],
+  ...[
+    ['精简', '精简这段文字，去掉重复和空话，保留全部信息点'],
+    ['扩写', '在不编造事实的前提下，把意思展开说得更充分'],
+    ['更口语', '改得更口语、更像在跟朋友说话'],
+    ['更正式', '改得更正式、更书面'],
+    ['改错别字', '只改正错别字、语病和标点，其他一律不动'],
+  ].map(([label, instruction]) => [label, () => app.runCommand('edit', { instruction })]),
+];
+
+bubble.innerHTML = `
+  <div class="row">
+    <button data-ai title="用 AI 修改">${icon('spark')}AI</button><span class="sep"></span>
+    <button data-f="block:h2" title="标题 2">H2</button>
+    <button data-f="block:h3" title="标题 3">H3</button>
+    <button data-f="block:p" title="正文">正文</button><span class="sep"></span>
+    <button data-f="bold" title="加粗"><b>B</b></button>
+    <button data-f="italic" title="斜体"><i>I</i></button>
+    <button data-f="underline" title="下划线"><u>U</u></button>
+    <button data-f="strike" title="删除线"><s>S</s></button>
+    <button data-f="code" title="行内代码">${icon('code')}</button>
+    <button data-f="link" title="链接（⌘K）">${icon('link')}</button>
+    <button data-pal="palColor" title="文字颜色"><span class="glyph-a">A</span></button>
+    <button data-pal="palHilite" title="背景高亮">${icon('hilite')}</button>
+    <button data-f="quote" title="引用">${icon('quote')}</button>
+  </div>
+  <div class="ai" hidden>
+    <div class="row chips"></div>
+    <input placeholder="或者说说要怎么改，按回车" aria-label="修改要求">
+  </div>`;
+const aiPart = bubble.querySelector('.ai'), aiInput = aiPart.querySelector('input');
+aiPart.querySelector('.chips').append(...EDITS.map(([label, run]) => {
+  const b = el('button', { type: 'button', textContent: label });
+  b.onclick = () => { hideBubble(); run(); };
+  return b;
+}));
+
+let mouseDown = false, bubbleDismissed = false;
+function hideBubble() { bubble.hidden = true; aiPart.hidden = true; }
+
+function selectionRect() {
+  if (isRich()) {
+    const sel = getSelection();
+    if (!sel.rangeCount || !richEl.contains(sel.anchorNode) || !sel.toString().trim()) return null;
+    return sel.getRangeAt(0).getBoundingClientRect();
+  }
+  const { main } = view.state.selection;
+  if (!view.hasFocus || main.empty || !view.state.sliceDoc(main.from, main.to).trim()) return null;
+  const a = view.coordsAtPos(main.from), z = view.coordsAtPos(main.to);
+  if (!a && !z) return null;   // both ends are scrolled away
+  const top = (a || z).top, bottom = (z || a).bottom;
+  return { left: a?.left ?? z.left, top, bottom };
+}
+
+function updateBubble() {
+  if (bubble.contains(document.activeElement)) return;
+  const rect = app.current && !mouseDown && !app.painter ? selectionRect() : null;
+  if (!rect) { bubbleDismissed = false; hideBubble(); return; }
+  const pane = (isRich() ? richEl : view.scrollDOM).getBoundingClientRect();
+  if (bubbleDismissed || rect.bottom < pane.top || rect.top > pane.bottom) { hideBubble(); return; }
+  bubble.querySelector('[data-ai]').hidden = !aiReady();
+  bubble.hidden = false;
+  place(bubble, { left: rect.left, top: Math.max(rect.top, pane.top + 40), bottom: rect.bottom }, { above: true, gap: 8 });
+}
+
+document.addEventListener('mousedown', e => {
+  if (bubble.contains(e.target)) {
+    if (e.target !== aiInput) e.preventDefault();   // the selection must stay
+    return;
+  }
+  mouseDown = true;
+  if (e.target.closest('.palette')) return;
+  hideBubble();
+  if (!slash.contains(e.target)) closeSlash();
+}, true);
+document.addEventListener('mouseup', () => {
+  mouseDown = false;
+  setTimeout(updateBubble);
+}, true);
+for (const scroller of [view.scrollDOM, richEl]) {
+  scroller.addEventListener('scroll', () => { updateBubble(); closeSlash(); }, { passive: true });
+}
+addEventListener('resize', () => { hideBubble(); closeSlash(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || bubble.hidden) return;
+  bubbleDismissed = true;
+  hideBubble();
+  if (!isRich()) view.focus();
+});
+
+bubble.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.f) {
+    const [name, arg] = b.dataset.f.split(':');
+    formatCommand(name, arg);
+  } else if (b.dataset.pal) {
+    app.togglePalette(b, $('#' + b.dataset.pal));
+  } else if ('ai' in b.dataset) {
+    aiPart.hidden = !aiPart.hidden;
+    if (!aiPart.hidden) aiInput.focus();
+  }
+});
+aiInput.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing || !aiInput.value.trim()) return;
+  e.preventDefault();
+  const instruction = aiInput.value.trim();
+  aiInput.value = '';
+  hideBubble();
+  app.runCommand('edit', { instruction });
+});
+
+// ---- 大纲 ---------------------------------------------------------------
+
+const outline = $('#outline');
+let headings = [], outlineTimer = 0;
+
+function readHeadings() {
+  if (isRich()) {
+    return [...richEl.querySelectorAll('h1, h2, h3')].map(h => ({
+      level: +h.tagName[1], text: h.textContent.trim(), node: h,
+    })).filter(h => h.text);
+  }
+  const out = [];
+  let fence = null, n = 0;
+  for (const line of view.state.doc.iterLines()) {
+    n++;
+    const f = line.match(/^\s*(```|~~~)/)?.[1];
+    if (f) { if (!fence) fence = f; else if (fence === f) fence = null; continue; }
+    const m = !fence && line.match(/^(#{1,3})\s+(.+?)[\s#]*$/);
+    if (m) out.push({ level: m[1].length, text: app.stripInline(m[2]), line: n });
+  }
+  return out;
+}
+
+function goTo(h) {
+  if (h.node) {
+    richEl.scrollTo({ top: richEl.scrollTop + h.node.getBoundingClientRect().top - richEl.getBoundingClientRect().top - 24 });
+    return;
+  }
+  const pos = view.state.doc.line(Math.min(h.line, view.state.doc.lines)).from;
+  view.dispatch({ selection: { anchor: pos }, effects: view.constructor.scrollIntoView(pos, { y: 'start', yMargin: 24 }) });
+  view.focus();
+}
+
+function drawOutline() {
+  headings = app.current ? readHeadings() : [];
+  outline.hidden = headings.length < 2;
+  const top = Math.min(...headings.map(h => h.level));
+  outline.replaceChildren(...headings.map(h => {
+    const b = el('button', { type: 'button', title: h.text });
+    b.style.setProperty('--lv', h.level - top);
+    b.append(el('i'), el('span', { textContent: h.text }));
+    b.onclick = () => goTo(h);
+    return b;
+  }));
+  markOutline();
+}
+
+function markOutline() {
+  if (outline.hidden) return;
+  let now = 0;
+  if (isRich()) {
+    const y = richEl.getBoundingClientRect().top + 60;
+    headings.forEach((h, i) => { if (h.node.getBoundingClientRect().top <= y) now = i; });
+  } else {
+    const y = view.scrollDOM.getBoundingClientRect().top - view.documentTop + 40;
+    const line = view.state.doc.lineAt(view.lineBlockAtHeight(Math.max(0, y)).from).number;
+    headings.forEach((h, i) => { if (h.line <= line) now = i; });
+  }
+  [...outline.children].forEach((b, i) => b.classList.toggle('on', i === now));
+}
+const laterOutline = () => { clearTimeout(outlineTimer); outlineTimer = setTimeout(drawOutline, 250); };
+for (const name of ['opened', 'left', 'content', 'mode']) hooks.addEventListener(name, laterOutline);
+for (const scroller of [view.scrollDOM, richEl]) {
+  scroller.addEventListener('scroll', markOutline, { passive: true });
+}
+outline.addEventListener('mousedown', e => e.preventDefault());
+
+toggleSetting($('#outlineToggle'), 'cw.outline', 'outline', true);
+toggleSetting($('#fmtToggle'), 'cw.fmt', 'fmtbar', false);
+
+const previewBtn = $('#toggle');
+const syncPreview = () => previewBtn.setAttribute('aria-pressed', !document.body.classList.contains('solo'));
+previewBtn.addEventListener('click', syncPreview);
+syncPreview();
+
+// ---- 块手柄（富文本） ----------------------------------------------------
+
+const grip = $('#grip'), dropLine = $('#dropLine');
+let block = null, drag = null;
+// The order of blocks before the last move, to undo it: the browser's own
+// undo does not know of changes made this way.
+let before = null;
+
+function blockAt(y) {
+  let best = null, gap = 24;
+  for (const child of richEl.children) {
+    const r = child.getBoundingClientRect();
+    if (y >= r.top && y <= r.bottom) return child;
+    const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
+    if (d < gap) { gap = d; best = child; }
+  }
+  return best;
+}
+
+function hideGrip() { if (!drag) { grip.hidden = true; block = null; } }
+
+$('#panes').addEventListener('mousemove', e => {
+  if (!isRich() || drag || grip.contains(e.target)) return;
+  const found = !e.buttons && blockAt(e.clientY);
+  if (!found) { hideGrip(); return; }
+  if (found === block && !grip.hidden) return;
+  block = found;
+  grip.hidden = false;
+  const r = block.getBoundingClientRect();
+  const line = parseFloat(getComputedStyle(block).lineHeight) || 28;
+
+  grip.style.left = Math.max(richEl.getBoundingClientRect().left, r.left - grip.offsetWidth - 4) + 'px';
+  grip.style.top = r.top + Math.min(line, r.height) / 2 - grip.offsetHeight / 2 + 'px';
+});
+$('#panes').addEventListener('mouseleave', e => { if (!grip.contains(e.relatedTarget)) hideGrip(); });
+richEl.addEventListener('scroll', hideGrip, { passive: true });
+richEl.addEventListener('input', hideGrip);
+hooks.addEventListener('mode', hideGrip);
+hooks.addEventListener('opened', () => { hideGrip(); before = null; });
+
+// Runs a change to the list of blocks, so that it is saved and can be undone.
+function changeBlocks(fn) {
+  const nodes = [...richEl.childNodes];
+  fn();
+  hideGrip();
+  richEl.dispatchEvent(new Event('input'));
+  before = { nodes, edits: app.edits };
+}
+
+richEl.addEventListener('keydown', e => {
+  if (!isMod(e) || e.shiftKey || e.key.toLowerCase() !== 'z' || before?.edits !== app.edits) return;
+  e.preventDefault();
+  richEl.replaceChildren(...before.nodes);
+  before = null;
+  richEl.dispatchEvent(new Event('input'));
+});
+
+function caretIn(node) {
+  richEl.focus();
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  range.collapse(true);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  app.setRichRange(range.cloneRange());
+}
+
+grip.addEventListener('mousedown', e => e.preventDefault());
+grip.querySelector('[data-act="add"]').onclick = () => {
+  if (!block) return;
+  const p = el('p', {}, el('br'));
+  const after = block;
+  changeBlocks(() => after.after(p));
+  caretIn(p);
+  document.execCommand('insertText', false, '/');
+};
+
+const handle = grip.querySelector('[data-act="drag"]');
+handle.addEventListener('pointerdown', e => {
+  if (e.button || !block) return;
+  drag = { node: block, y: e.clientY, moved: false, target: null };
+  handle.setPointerCapture(e.pointerId);
+});
+handle.addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (!drag.moved && Math.abs(e.clientY - drag.y) < 5) return;
+  drag.moved = true;
+  drag.node.classList.add('moving');
+  const pane = richEl.getBoundingClientRect();
+  if (e.clientY < pane.top + 40) richEl.scrollTop -= 12;
+  if (e.clientY > pane.bottom - 40) richEl.scrollTop += 12;
+  // Before the first block whose middle is below the pointer.
+  const next = [...richEl.children].find(c => {
+    const r = c.getBoundingClientRect();
+    return e.clientY < (r.top + r.bottom) / 2;
+  });
+  drag.target = next || null;
+  const last = richEl.lastElementChild.getBoundingClientRect();
+  const r = next ? next.getBoundingClientRect() : last;
+  Object.assign(dropLine.style, {
+    left: r.left + 'px', width: r.width + 'px', top: (next ? r.top - 4 : r.bottom + 4) + 'px',
+  });
+  dropLine.hidden = false;
+});
+const endDrag = drop => {
+  const d = drag;
+  drag = null;
+  dropLine.hidden = true;
+  if (!d) return;
+  d.node.classList.remove('moving');
+  if (!d.node.classList.length) d.node.removeAttribute('class');
+  if (!drop) return;
+  if (!d.moved) { blockMenu(d.node); return; }
+  if (d.target === d.node || d.target === d.node.nextElementSibling) return;
+  changeBlocks(() => richEl.insertBefore(d.node, d.target));
+};
+handle.addEventListener('pointerup', () => endDrag(true));
+handle.addEventListener('pointercancel', () => endDrag(false));
+
+function blockMenu(node) {
+  const turn = (label, ic, name, arg) => ({
+    label, icon: ic, run: () => { caretIn(node); formatCommand(name, arg); },
+  });
+  const plain = /^(P|H[1-6]|DIV|BLOCKQUOTE)$/.test(node.tagName);
+  showMenu(grip.getBoundingClientRect(), [
+    ...(plain ? [
+      turn('转为正文', 'pen', 'block', 'p'), turn('转为标题 1', 'heading', 'block', 'h1'),
+      turn('转为标题 2', 'heading', 'block', 'h2'), turn('转为标题 3', 'heading', 'block', 'h3'),
+      turn('转为无序列表', 'ul', 'ul'), null] : []),
+    { label: '上移', icon: 'columns', run: () => {
+      const prev = node.previousElementSibling;
+      if (prev) changeBlocks(() => prev.before(node));
+    } },
+    { label: '下移', icon: 'columns', run: () => {
+      const next = node.nextElementSibling;
+      if (next) changeBlocks(() => next.after(node));
+    } },
+    { label: '复制一份', icon: 'copy', run: () => changeBlocks(() => node.after(node.cloneNode(true))) },
+    null,
+    { label: '删除', icon: 'trash', danger: true, run: () => {
+      changeBlocks(() => node.remove());
+      if (!richEl.childNodes.length) richEl.append(el('p', {}, el('br')));
+      richEl.focus();
+      toast('已删除，⌘Z 可以撤销');
+    } },
+  ]);
+}
+
+drawOutline();

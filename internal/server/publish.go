@@ -189,6 +189,9 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 		return nil, http.StatusInternalServerError, fmt.Errorf("render for wechat: %w", err)
 	}
 
+	if req.Digest == "" {
+		req.Digest = entry.Post.Summary()
+	}
 	images := collectLocalImages(rendered.HTML, postDir)
 	cover, coverCT := loadCover(entry.Post.Meta.Cover, postDir)
 

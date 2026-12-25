@@ -34,14 +34,10 @@ type postDetail struct {
 }
 
 func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
-	posts, err := s.db.ListPosts()
+	out, err := s.listItems()
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "list posts", err)
 		return
-	}
-	out := make([]postSummary, 0, len(posts))
-	for _, p := range posts {
-		out = append(out, summarize(p))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -74,6 +70,10 @@ func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
 type createPostRequest struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
+	// Dir is the folder to create it in; empty files it by date.
+	Dir string `json:"dir,omitempty"`
+	// Template is one to start from, instead of Body.
+	Template string `json:"template,omitempty"`
 }
 
 func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
@@ -83,23 +83,42 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d, err := s.createPost(req.Title, req.Body, nil)
+	post := &workspace.Post{Meta: workspace.Meta{Title: req.Title}, Body: req.Body}
+	if req.Template != "" {
+		t, err := s.fromTemplate(req.Template, time.Now())
+		if err != nil {
+			s.failUser(w, "读取模板失败", err)
+			return
+		}
+		post = t
+	}
+	d, err := s.createIn(req.Dir, post)
 	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "create post", err)
+		s.failUser(w, "create post", err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
 }
 
 func (s *Server) createPost(title, body string, tags []string) (*postDetail, error) {
-	now := time.Now()
-	post := &workspace.Post{
-		Meta: workspace.Meta{Title: title, Tags: tags},
-		Body: body,
-	}
-	post.EnsureIDs(now)
+	return s.createIn("", &workspace.Post{Meta: workspace.Meta{Title: title, Tags: tags}, Body: body})
+}
 
-	e, err := s.ws.Save(s.ws.NewPostPath(post.Meta.Title, now), post, "")
+// createIn writes a new post into a folder, or files it by date if none is
+// given.
+func (s *Server) createIn(folder string, post *workspace.Post) (*postDetail, error) {
+	now := time.Now()
+	post.EnsureIDs(now)
+	var e *workspace.Entry
+	var err error
+	if folder == "" {
+		e, err = s.ws.Save(s.ws.NewPostPath(post.Meta.Title, now), post, "")
+	} else {
+		var dir string
+		if dir, err = s.ws.CreateDir(folder); err == nil {
+			e, err = s.ws.CreateIn(dir, post)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +152,8 @@ type conflictResponse struct {
 }
 
 func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
@@ -205,6 +226,8 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
@@ -229,11 +252,11 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ?purge=1 removes the file as well. Without it the row is hidden and
+	// ?purge=1 moves the file to the trash as well. Without it the row is hidden and
 	// the markdown is left alone, which is what someone tidying a list
 	// usually wants.
 	if purge {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := s.ws.Trash(path, p.Title); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.fail(w, http.StatusInternalServerError, "删除文件失败", err)
 			return
 		}

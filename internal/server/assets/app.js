@@ -64,6 +64,11 @@ const markdownClasses = tagHighlighter([
 
 const $ = s => document.querySelector(s);
 
+// What other modules follow: 'opened' and 'left' for the current article,
+// 'content' and 'selection' while writing, 'mode', 'list', 'palette'.
+const hooks = new EventTarget();
+const emit = name => hooks.dispatchEvent(new Event(name));
+
 // CodeMirror replaces the textarea, but the rest of the app was written
 // against `value`, `selectionStart` and `selectionEnd`. Exposing those on
 // the view keeps thirty call sites unchanged and keeps the editor
@@ -92,7 +97,7 @@ function createEditor(mount, { onInput, onChange, onBlur, onSelection, onPaste }
       { key: 'Mod-u', run: () => formatCommand('underline') },
       { key: 'Mod-Shift-x', run: () => formatCommand('strike') },
       { key: 'Mod-e', run: () => formatCommand('code') },
-      { key: 'Mod-k', run: () => formatCommand('link') },
+      { key: 'Mod-k', run: () => linkOrPalette() },
     ])),
     EditorView.domEventHandlers({
       blur: () => { onBlur?.(); },
@@ -164,7 +169,7 @@ const editor = createEditor($('#editor'), {
     lastScope.end = Math.max(lastScope.start, changes.mapPos(lastScope.end, -1));
   },
   onBlur: () => save(),
-  onSelection: () => syncFormatState(),
+  onSelection: () => { syncFormatState(); emit('selection'); },
   onPaste: e => pasteImages(e),
 });
 
@@ -300,7 +305,9 @@ const scrollSync = (() => {
 // with edits made in the meantime.
 const pendingPastes = new Set();
 
-let current = null;   // { id, hash }
+let allPosts = [];     // every article in the list, latest edit first
+let emptyFolders = []; // folders in posts/ with no articles, by path
+let current = null;   // { id, hash, path, outside, title }
 let folder = null;    // path of the opened folder the list is narrowed to
 let saveTimer = null;
 let dirty = false;    // there are edits the server does not have
@@ -330,7 +337,12 @@ async function refreshList() {
   // Saving refreshes the list, which must not replace search results.
   const q = searchEl.value;
   if (q.trim()) return runSearch(q);
-  const posts = await api('GET', '/posts');
+  const [posts, folders] = await Promise.all([
+    api('GET', '/posts'), api('GET', '/folders').catch(() => []),
+  ]);
+  allPosts = posts;
+  emptyFolders = folders;
+  emit('list');
   if (searchEl.value !== q) return;
   if (listView === 'tree') {
     renderTree(posts);
@@ -344,6 +356,7 @@ async function refreshList() {
 
 function postItem(p) {
   const el = document.createElement('div');
+  el.dataset.id = p.id;
   el.className = 'item' + (current?.id === p.id ? ' active' : '');
   el.innerHTML = `<div class="t"></div><div class="m"></div>`;
   el.querySelector('.t').textContent = p.title || '无标题';
@@ -408,6 +421,10 @@ function buildTree(posts) {
     return siblings.get(path);
   };
   nodeIn(roots, { path: POSTS_ROOT, name: '我的文章' });
+  for (const path of emptyFolders) {
+    let siblings = roots;
+    for (const dir of treePath({ path: path + '/x' })) siblings = nodeIn(siblings, dir).dirs;
+  }
   for (const f of openedFolders) nodeIn(roots, f).opened = f;
   for (const p of posts) {
     let siblings = roots, node;
@@ -451,6 +468,8 @@ function renderTree(posts) {
     for (const p of node.posts.sort((a, b) => byName(a.path, b.path))) {
       const el = postItem(p);
       el.style.setProperty('--depth', depth);
+      el.dataset.dir = node.path;
+      el.draggable = !p.outside;
       el.title = `${p.path}\n${el.querySelector('.m').textContent}`;
       rows.push(el);
     }
@@ -460,6 +479,17 @@ function renderTree(posts) {
     rows.push(dirRow(node, depth, expanded));
     if (expanded) addContents(node, depth + 1);
   };
+  const favorites = posts.filter(p => p.favorite);
+  if (favorites.length) {
+    rows.push(sectionRow('收藏'));
+    for (const p of favorites) {
+      const el = postItem(p);
+      el.style.setProperty('--depth', -1);
+      el.classList.add('fav');
+      rows.push(el);
+    }
+    rows.push(sectionRow('目录'));
+  }
   const roots = buildTree(posts);
   // On its own, the top level needs no heading.
   if (roots.length === 1) addContents(roots[0], 0);
@@ -469,11 +499,18 @@ function renderTree(posts) {
   if (focused !== undefined) {
     rows.find(el => el.dataset.path === focused)?.querySelector('.dir-name').focus({ preventScroll: true });
   }
-  const active = listEl.querySelector('.item.active');
+  const active = listEl.querySelector('.item.active:not(.fav)');
   if (scrollToActive && active) {
     active.scrollIntoView({ block: 'nearest' });
     scrollToActive = false;
   }
+}
+
+function sectionRow(text) {
+  const el = document.createElement('div');
+  el.className = 'tree-head';
+  el.textContent = text;
+  return el;
 }
 
 function dirRow(node, depth, expanded) {
@@ -493,14 +530,20 @@ function dirRow(node, depth, expanded) {
     setExpanded(node.path, !expanded);
     renderTree(treePosts);
   };
+  // Handled in library.js.
+  if (node.path !== LOOSE_ROOT) {
+    el.draggable = !node.opened && node.path.startsWith(POSTS_ROOT + '/');
+    el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
+      <button type="button" data-act="menu" title="更多操作">⋯</button>
+      <button type="button" data-act="new" title="在这里新建文章">+</button></span>`);
+  }
   if (node.opened) {
     const close = document.createElement('button');
     close.type = 'button';
-    close.className = 'item-del';
     close.textContent = '×';
     close.title = '关闭文件夹（文件不会删除）';
     close.onclick = () => closeFolder(node.opened);
-    el.append(close);
+    el.querySelector('.dir-acts').append(close);
   }
   return el;
 }
@@ -534,6 +577,7 @@ function leaveArticle() {
   emptyEl.style.display = '';
   setStatus('选择或新建一篇文章');
   updateAIButtons();
+  emit('left');
 }
 
 async function deletePost(p) {
@@ -543,8 +587,8 @@ async function deletePost(p) {
       ['cancel', '取消'], ['hide', '从列表移除', 'primary'],
     ]) : await ask(`删除「${name}」`,
     `只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
-    '删除文件：连同 .md 文件一起删除，不能撤销。', [
-      ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除文件', 'primary'],
+    '删除：移到回收站，可以从那里恢复。', [
+      ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除', 'primary'],
     ]);
   if (choice !== 'hide' && choice !== 'purge') return;
   const purge = choice === 'purge';
@@ -560,7 +604,7 @@ async function deletePost(p) {
   }
   if (isOpen && current?.id === p.id) leaveArticle();
   await refreshList();
-  toast(purge ? '已删除文件' : '已从列表移除，文件仍在');
+  toast(purge ? '已移到回收站' : '已从列表移除，文件仍在');
 }
 
 let openSeq = 0;
@@ -582,7 +626,7 @@ async function open(id) {
 
   // A result still on screen was made for the previous article.
   closeResult();
-  current = { id: p.id, hash: p.hash };
+  current = { id: p.id, hash: p.hash, path: p.path, outside: Boolean(p.outside), title: p.title };
   panesEl.style.display = '';
   document.body.classList.add('editing');
   emptyEl.style.display = 'none';
@@ -601,11 +645,13 @@ async function afterLoad() {
   updateWords();
   renderPreview();
   if (mode === 'rich') await showRich();
+  emit('opened');
 }
 
 function markEdited(delay) {
   dirty = true;
   edits++;
+  emit('content');
   setStatus('未保存');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, delay);
@@ -635,6 +681,7 @@ async function saveNow() {
       baseHash: post.hash,
     });
     post.hash = p.hash;
+    post.title = p.title;
   } catch (err) {
     if (err.status === 409) return resolveConflict(post, err.data);
     setStatus('保存失败：' + err.message, true);
@@ -687,6 +734,22 @@ async function flush() {
     }
   }
   return true;
+}
+
+// Changes the current article's file by some other way than its text, once
+// what was typed is saved and with no save running meanwhile. Resolves to
+// what fn returned, or null, having said why, if it did not work.
+async function changeFile(fn) {
+  const post = current;
+  if (!post || !await flush() || current !== post) return null;
+  const work = saveQueue.then(() => fn(post));
+  saveQueue = work.then(() => true, () => true);
+  try {
+    return await work;
+  } catch (err) {
+    toast(err.message);
+    return null;
+  }
 }
 
 // For leaving the article: a save that cannot succeed, say because the
@@ -868,8 +931,15 @@ function handleEditorInput() {
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
 addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault(); } });
 
-async function newPost() {
-  const p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n' });
+// dir is the folder to create it in, by default one for this month.
+async function newPost(dir = '', template = '') {
+  let p;
+  try {
+    p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n', dir, template });
+  } catch (err) {
+    toast('新建失败：' + err.message);
+    return;
+  }
   if (folder) {   // the new article is not in it
     folder = null;
     await loadFolders();
@@ -878,9 +948,7 @@ async function newPost() {
   (mode === 'rich' ? richEl : editor).focus();
 }
 
-$('#new').onclick = newPost;
-$('#newInBar').onclick = newPost;
-$('#emptyNew').onclick = newPost;
+$('#new').onclick = $('#newInBar').onclick = $('#emptyNew').onclick = () => newPost();
 
 $('#toggle').onclick = () => {
   document.body.classList.toggle('solo');
@@ -981,6 +1049,7 @@ const resultEl = $('#result'), resultText = $('#resultText'),
 let providers = [], commands = [], aiCfg = null, voiceCfg = null;
 let pickedProvider = '', pickedVoiceProvider = '';
 let activeStream = null, activeJob = null, lastScope = null;
+let summaryAccept = null;   // set by library.js
 
 for (const b of document.querySelectorAll('.dlg-tabs button')) {
   b.onclick = () => {
@@ -1427,7 +1496,9 @@ async function insertIntoRich(range, md) {
   exec('insertHTML', out);
 }
 
-async function runCommand(id) {
+// opts: instruction for the edit command, a skill to apply, and accept,
+// { label, run }, for what taking the result does instead of the usual.
+async function runCommand(id, opts = {}) {
   const cmd = commands.find(c => c.id === id);
   if (!cmd) return;
 
@@ -1436,15 +1507,19 @@ async function runCommand(id) {
   await syncRichToEditor();
   const scope = textFor(cmd.scope);
   if (!scope.text.trim()) { toast('没有可处理的文字'); return; }
+  closeResult();
   lastScope = scope;
+  scope.accept = opts.accept || (id === 'summary' && current && !current.outside ? summaryAccept : null);
 
   resultTitle.textContent = cmd.label + ' 生成中…';
-  $('#resultInsert').textContent = scope.readonly ? '复制' : '采用';
+  $('#resultInsert').textContent = scope.accept?.label || (scope.readonly ? '复制' : '采用');
   resultText.textContent = '';
   resultEl.classList.add('show');
 
   try {
-    const { jobId } = await api('POST', '/ai/run', { command: id, text: scope.text });
+    const { jobId } = await api('POST', '/ai/run', {
+      command: id, text: scope.text, instruction: opts.instruction, skill: opts.skill,
+    });
     activeJob = jobId;
     const es = new EventSource(`/api/ai/stream/${jobId}`);
     activeStream = es;
@@ -1496,6 +1571,12 @@ $('#resultInsert').onclick = async () => {
   stopStream();
   const out = resultText.textContent;
   if (!out || !lastScope) return;
+  if (lastScope.accept) {
+    const { accept } = lastScope;
+    closeResult();
+    accept.run(out.trim());
+    return;
+  }
 
   // Titles and summaries describe the article; replacing the body with
   // them would destroy the post. A rich-text range is only good while the
@@ -1967,6 +2048,7 @@ $('#pub').onclick = async () => {
   if (!current) { toast('先打开一篇文章'); return; }
   if (!await flush()) return;
   await loadPublish();
+  pubDigest.value = (await api('GET', `/posts/${current.id}/meta`)).summary;
   pubDlg.showModal();
 };
 
@@ -2698,6 +2780,7 @@ async function applyMode(next) {
   editor.style.display = rich ? 'none' : '';
   if (rich) await showRich();
   if (mode === 'markdown') renderPreview();
+  emit('mode');
 }
 
 modeSel.onchange = () => applyMode(modeSel.value);
@@ -2946,6 +3029,7 @@ document.addEventListener('selectionchange', () => {
     richRange = sel.getRangeAt(0).cloneRange();
     if (mode === 'rich') syncFormatState();
   }
+  if (mode === 'rich') emit('selection');
 });
 
 function restoreRich() {
@@ -3152,6 +3236,16 @@ function mdWrap(before, after = before, placeholder = '文字') {
   v.focus();
 }
 
+// Changes what lines begin with. On an empty line the cursor goes after the
+// new prefix, where the text belongs, rather than staying before it.
+function dispatchPrefix(v, changes) {
+  const set = v.state.changes(changes), { main } = v.state.selection;
+  v.dispatch({
+    changes: set,
+    selection: { anchor: set.mapPos(main.anchor, 1), head: set.mapPos(main.head, 1) },
+  });
+}
+
 // Applies a prefix to every line the selection touches. If every line
 // already has it, it is removed instead.
 function mdLines(prefixFor, strip) {
@@ -3166,7 +3260,7 @@ function mdLines(prefixFor, strip) {
     const insert = allHave ? '' : prefixFor(i);
     return { from: l.from, to: l.from + existing.length, insert };
   });
-  v.dispatch({ changes });
+  dispatchPrefix(v, changes);
   v.focus();
 }
 
@@ -3224,7 +3318,7 @@ const md = {
     const v = mdView(), st = v.state;
     const line = st.doc.lineAt(st.selection.main.head);
     const existing = (line.text.match(/^#{1,6}\s+/) || [''])[0];
-    v.dispatch({ changes: { from: line.from, to: line.from + existing.length, insert: marks } });
+    dispatchPrefix(v, { from: line.from, to: line.from + existing.length, insert: marks });
     v.focus();
   },
   quote: () => mdLines(() => '> ', /^>\s?/),
@@ -3261,6 +3355,13 @@ function formatCommand(name, arg) {
   if (!current) return false;
   if (mode === 'rich') runRich(name, arg);
   else md[name](arg);
+  return true;
+}
+
+// ⌘K is a link when text is selected, and the quick switcher otherwise.
+function linkOrPalette() {
+  if (current && selectionScope()) return formatCommand('link');
+  emit('palette');
   return true;
 }
 
@@ -3555,10 +3656,24 @@ richEl.addEventListener('keydown', e => {
   if (!(e.metaKey || e.ctrlKey)) return;
   const k = e.key.toLowerCase();
   const name = k === 'k' ? 'link' : k === 'e' ? 'code' : (k === 'x' && e.shiftKey) ? 'strike' : null;
-  if (name) { e.preventDefault(); formatCommand(name); }
+  if (!name) return;
+  e.preventDefault();
+  if (name === 'link') linkOrPalette();
+  else formatCommand(name);
 });
 
 loadThemes();
 loadAI();
 applyMode(mode);
 loadFolders().finally(refreshList);   // the tree needs to know the folders
+
+const setSummaryAccept = accept => { summaryAccept = accept; };
+const setRichRange = range => { richRange = range; };
+
+export {
+  $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
+  open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
+  formatCommand, stripInline, exec, restoreRich, setRichRange, selectionScope, togglePalette,
+  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, treePath, inFolder,
+  current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
+};

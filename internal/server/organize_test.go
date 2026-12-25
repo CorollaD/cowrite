@@ -1,0 +1,315 @@
+package server
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/workspace"
+)
+
+func (e *testEnv) write(rel, content string) {
+	e.t.Helper()
+	path := filepath.Join(e.dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *testEnv) has(rel string) bool {
+	_, err := os.Stat(filepath.Join(e.dir, filepath.FromSlash(rel)))
+	return err == nil
+}
+
+// must sends a request that has to succeed with the given status.
+func (e *testEnv) must(code int, method, path string, body any) string {
+	e.t.Helper()
+	rec := e.do(method, path, body, nil)
+	if rec.Code != code {
+		e.t.Fatalf("%s %s: %d %s, want %d", method, path, rec.Code, rec.Body, code)
+	}
+	return rec.Body.String()
+}
+
+func (e *testEnv) items() map[string]postItem {
+	e.t.Helper()
+	out := map[string]postItem{}
+	for _, p := range decode[[]postItem](e.t, e.do("GET", "/api/posts", nil, nil)) {
+		out[p.Title] = p
+	}
+	return out
+}
+
+func (e *testEnv) sync() {
+	e.t.Helper()
+	if err := e.srv.ix.Sync(); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestMovePostTakesImages(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a/one.md", "# 一\n\n![](images/own.png)\n\n![图][ref]\n\n![](images/shared.png)\n\n[ref]: images/%E5%9B%BE.png\n")
+	e.write("posts/a/two.md", "# 二\n\n![](images/shared.png)\n")
+	for _, n := range []string{"own", "图", "shared"} {
+		e.write("posts/a/images/"+n+".png", n)
+	}
+	e.sync()
+	id := e.items()["一"].ID
+
+	e.must(200, "POST", "/api/posts/"+id+"/move", map[string]string{"dir": "posts/b/c"})
+	for _, p := range []string{"posts/b/c/one.md", "posts/b/c/images/own.png", "posts/b/c/images/图.png",
+		"posts/b/c/images/shared.png", "posts/a/images/shared.png"} {
+		if !e.has(p) {
+			t.Errorf("missing %s", p)
+		}
+	}
+	for _, p := range []string{"posts/a/one.md", "posts/a/images/own.png", "posts/a/images/图.png"} {
+		if e.has(p) {
+			t.Errorf("left behind %s", p)
+		}
+	}
+	if got := e.items()["一"]; got.ID != id || filepath.ToSlash(got.Path) != "posts/b/c/one.md" {
+		t.Errorf("after move: %+v", got)
+	}
+
+	// A different image of the same name is not overwritten.
+	e.write("posts/d/images/own.png", "something else")
+	if rec := e.do("POST", "/api/posts/"+id+"/move", map[string]string{"dir": "posts/d"}, nil); rec.Code != 400 {
+		t.Errorf("clashing image: %d %s", rec.Code, rec.Body)
+	}
+	if !e.has("posts/b/c/one.md") || !e.has("posts/b/c/images/own.png") {
+		t.Error("refused move changed something")
+	}
+}
+
+func TestMovePostNames(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a/x.md", "# 甲\n")
+	e.write("posts/b/x.md", "# 乙\n")
+	e.write("posts/b/y.md", "# 丙\n")
+	e.sync()
+	id := e.items()["甲"].ID
+	e.must(200, "POST", "/api/posts/"+id+"/move", map[string]string{"dir": "posts/b"})
+	if got := filepath.ToSlash(e.items()["甲"].Path); got != "posts/b/x-2.md" {
+		t.Errorf("moved to %s", got)
+	}
+	e.must(200, "POST", "/api/posts/"+id+"/move", map[string]string{"name": "新名字"})
+	if !e.has("posts/b/新名字.md") {
+		t.Error("not renamed")
+	}
+	for _, body := range []map[string]string{
+		{"name": "y"}, {"name": "../z"}, {"name": ".hidden"}, {"name": "a/b"},
+		{"dir": "posts/../.cowrite"}, {"dir": "/tmp"}, {"dir": "templates"}, {"dir": "posts/.x"}, {"dir": "posts/b/x.md"},
+	} {
+		if rec := e.do("POST", "/api/posts/"+id+"/move", body, nil); rec.Code != 400 {
+			t.Errorf("%v: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if !e.has("posts/b/新名字.md") || !e.has("posts/b/y.md") {
+		t.Error("a refused rename moved something")
+	}
+}
+
+func TestFolders(t *testing.T) {
+	e := newTestEnv(t)
+	e.must(201, "POST", "/api/folders", map[string]string{"parent": "posts", "name": "专栏"})
+	e.must(201, "POST", "/api/folders", map[string]string{"parent": "posts/专栏", "name": "空"})
+	e.write("posts/有文章/a.md", "# 甲\n")
+	e.write("posts/有文章/hidden.md", "# 隐藏\n")
+	e.sync()
+	got := decode[[]string](t, e.do("GET", "/api/folders", nil, nil))
+	if !slices.Equal(got, []string{"posts/专栏", "posts/专栏/空"}) {
+		t.Errorf("empty folders: %v", got)
+	}
+
+	items := e.items()
+	id := items["甲"].ID
+	e.must(200, "DELETE", "/api/posts/"+items["隐藏"].ID, nil)
+	e.must(200, "POST", "/api/folders/move", map[string]string{"path": "posts/有文章", "parent": "posts/专栏", "name": "改名"})
+	items = e.items()
+	if p := items["甲"]; p.ID != id || filepath.ToSlash(p.Path) != "posts/专栏/改名/a.md" {
+		t.Errorf("after folder move: %+v", p)
+	}
+	if _, ok := items["隐藏"]; ok {
+		t.Error("a hidden post came back")
+	}
+
+	for _, c := range []struct {
+		method, path string
+		body         map[string]string
+	}{
+		{"POST", "/api/folders/move", map[string]string{"path": "posts/专栏", "parent": "posts/专栏/空", "name": "x"}},
+		{"POST", "/api/folders/move", map[string]string{"path": "posts", "parent": "posts", "name": "x"}},
+		{"POST", "/api/folders/move", map[string]string{"path": "posts/专栏/空", "parent": "posts/专栏", "name": "改名"}},
+		{"POST", "/api/folders", map[string]string{"parent": "posts", "name": "专栏"}},
+		{"POST", "/api/folders", map[string]string{"parent": ".cowrite", "name": "x"}},
+		{"DELETE", "/api/folders", map[string]string{"path": "posts/专栏"}},
+		{"DELETE", "/api/folders", map[string]string{"path": "posts"}},
+	} {
+		if rec := e.do(c.method, c.path, c.body, nil); rec.Code != 400 {
+			t.Errorf("%s %s %v: %d", c.method, c.path, c.body, rec.Code)
+		}
+	}
+	e.must(204, "DELETE", "/api/folders", map[string]string{"path": "posts/专栏/空"})
+	if e.has("posts/专栏/空") || !e.has("posts/专栏/改名/a.md") {
+		t.Error("removed the wrong folder")
+	}
+}
+
+func TestMoveFolderKeepsImagesOfArticlesAbove(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a.md", "# 甲\n\n![](pics/x.png)\n")
+	e.write("posts/pics/x.png", "x")
+	e.sync()
+	rec := e.do("POST", "/api/folders/move", map[string]string{"path": "posts/pics", "parent": "posts", "name": "y"}, nil)
+	if rec.Code != 400 || !e.has("posts/pics/x.png") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrash(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("要删的", "正文在这里")
+	e.must(200, "DELETE", "/api/posts/"+p.ID+"?purge=1", nil)
+	if e.has(p.Path) {
+		t.Fatal("file still in posts")
+	}
+	list := decode[[]workspace.Trashed](t, e.do("GET", "/api/trash", nil, nil))
+	if len(list) != 1 || list[0].Title != "要删的" {
+		t.Fatalf("trash: %+v", list)
+	}
+	if body := e.must(200, "GET", "/api/trash/"+list[0].ID, nil); !strings.Contains(body, "正文在这里") {
+		t.Errorf("trashed text: %s", body)
+	}
+
+	// Its place has been taken meanwhile.
+	e.write(p.Path, "# 占位\n")
+	e.must(200, "POST", "/api/trash/"+list[0].ID+"/restore", nil)
+	back := decode[postDetail](t, e.do("GET", "/api/posts/"+p.ID, nil, nil))
+	if back.Path == p.Path || !strings.Contains(back.Body, "正文在这里") {
+		t.Errorf("restored: %+v", back)
+	}
+
+	e.must(200, "DELETE", "/api/posts/"+p.ID+"?purge=1", nil)
+	list = decode[[]workspace.Trashed](t, e.do("GET", "/api/trash", nil, nil))
+	e.must(204, "DELETE", "/api/trash/"+list[0].ID, nil)
+	if list := decode[[]workspace.Trashed](t, e.do("GET", "/api/trash", nil, nil)); len(list) != 0 {
+		t.Errorf("still in trash: %+v", list)
+	}
+	for _, id := range []string{"..", "x", list[0].ID} {
+		if rec := e.do("DELETE", "/api/trash/"+id, nil, nil); rec.Code < 400 {
+			t.Errorf("purge %q: %d", id, rec.Code)
+		}
+	}
+}
+
+func TestMeta(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a.md", "---\ntitle: 甲\ncustom: keep\nsummary: 旧\n---\n\n# 甲\n\n正文\n")
+	e.sync()
+	id := e.items()["甲"].ID
+	post := decode[postDetail](t, e.do("GET", "/api/posts/"+id, nil, nil))
+	body := map[string]any{"tags": []string{"写作", " 写作 ", ""}, "cover": "images/c.png", "summary": "新摘要", "baseHash": post.Hash}
+	e.must(200, "PUT", "/api/posts/"+id+"/meta", body)
+
+	m := decode[postMeta](t, e.do("GET", "/api/posts/"+id+"/meta", nil, nil))
+	if !slices.Equal(m.Tags, []string{"写作"}) || m.Cover != "images/c.png" || m.Summary != "新摘要" {
+		t.Errorf("meta: %+v", m)
+	}
+	if data, _ := os.ReadFile(filepath.Join(e.dir, "posts/a.md")); !strings.Contains(string(data), "custom: keep") {
+		t.Errorf("lost a field:\n%s", data)
+	}
+	if after := decode[postDetail](t, e.do("GET", "/api/posts/"+id, nil, nil)); after.Body != post.Body {
+		t.Errorf("body changed: %q", after.Body)
+	}
+	if rec := e.do("PUT", "/api/posts/"+id+"/meta", body, nil); rec.Code != http.StatusConflict {
+		t.Errorf("stale hash: %d", rec.Code)
+	}
+}
+
+func TestMarksAndBoard(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("看板", "正文")
+	if got := e.items()["看板"]; got.Stage != stageDraft || got.Favorite {
+		t.Errorf("new post: %+v", got)
+	}
+	e.must(204, "PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"favorite": true})
+	e.must(204, "PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"stage": stageReady})
+	if got := e.items()["看板"]; got.Stage != stageReady || !got.Favorite {
+		t.Errorf("marked: %+v", got)
+	}
+	if rec := e.do("PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"stage": "x"}, nil); rec.Code != 400 {
+		t.Errorf("bad stage: %d", rec.Code)
+	}
+
+	for _, r := range []store.PublishRecord{
+		{Platform: "wechat", Status: "draft", ContentHash: "old", CreatedAt: 1 << 33},
+		{Platform: "zhihu", Status: "failed", CreatedAt: 1 << 33},
+	} {
+		r.PostID = p.ID
+		if err := e.srv.db.AddPublishRecord(&r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.items()["看板"]
+	if got.Stage != stagePublished || len(got.Published) != 1 || !got.Published[0].Changed {
+		t.Errorf("published: %+v", got)
+	}
+}
+
+func TestTemplates(t *testing.T) {
+	e := newTestEnv(t)
+	e.must(201, "POST", "/api/templates", map[string]any{"name": "我的", "body": "# 标题 {{date}}\n", "tags": []string{"a: b"}})
+	if rec := e.do("POST", "/api/templates", map[string]any{"name": "../x", "body": "x"}, nil); rec.Code != 400 {
+		t.Errorf("bad name: %d", rec.Code)
+	}
+	list := decode[[]templateInfo](t, e.do("GET", "/api/templates", nil, nil))
+	for _, tpl := range list {
+		rec := e.do("POST", "/api/posts", createPostRequest{Template: tpl.Name, Dir: "posts/专栏"}, nil)
+		if rec.Code != 201 {
+			t.Fatalf("%s: %d %s", tpl.Name, rec.Code, rec.Body)
+		}
+		p := decode[postDetail](t, rec)
+		if strings.Contains(p.Title+p.Body, "{{date}}") || len(p.Tags) != 1 ||
+			!strings.HasPrefix(filepath.ToSlash(p.Path), "posts/专栏/") {
+			t.Errorf("%s: %+v", tpl.Name, p)
+		}
+	}
+	if len(list) < 6 {
+		t.Errorf("templates: %+v", list)
+	}
+	if rec := e.do("DELETE", "/api/templates", map[string]any{"name": "周报"}, nil); rec.Code != 400 {
+		t.Errorf("deleted a built-in: %d", rec.Code)
+	}
+	e.must(204, "DELETE", "/api/templates", map[string]any{"name": "我的"})
+	if e.has("templates/我的.md") {
+		t.Error("template still there")
+	}
+}
+
+func TestCreateInOpenedFolder(t *testing.T) {
+	e := newTestEnv(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := createPostRequest{Title: "外面", Body: "# 外面\n", Dir: dir}
+	if rec := e.do("POST", "/api/posts", req, nil); rec.Code != 400 {
+		t.Fatalf("folder not opened: %d", rec.Code)
+	}
+	if _, _, err := e.srv.ix.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	p := decode[postDetail](t, e.do("POST", "/api/posts", req, nil))
+	if data, err := os.ReadFile(p.Path); err != nil || string(data) != "# 外面\n" {
+		t.Errorf("%v %q", err, data)
+	}
+}
