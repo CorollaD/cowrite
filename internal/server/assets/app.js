@@ -332,33 +332,196 @@ async function refreshList() {
   if (q.trim()) return runSearch(q);
   const posts = await api('GET', '/posts');
   if (searchEl.value !== q) return;
-  listEl.innerHTML = '';
-  const shown = folder ? posts.filter(p => inFolder(p, folder)) : posts;
-  for (const p of shown) {
-    const el = document.createElement('div');
-    el.className = 'item' + (current?.id === p.id ? ' active' : '');
-    el.innerHTML = `<div class="t"></div><div class="m"></div>`;
-    el.querySelector('.t').textContent = p.title || '无标题';
-    el.querySelector('.m').textContent =
-      `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}` +
-      (p.outside ? ` · ${p.path.split(/[\\/]/).pop()}` : '');
-    if (p.outside) el.title = p.path;
-    el.onclick = () => open(p.id);
-
-    const del = document.createElement('button');
-    del.className = 'item-del';
-    del.textContent = '×';
-    del.title = '删除';
-    del.onclick = e => {
-      e.stopPropagation();   // do not open the post we are removing
-      deletePost(p);
-    };
-    el.append(del);
-
-    listEl.append(el);
+  if (listView === 'tree') {
+    renderTree(posts);
+    $('#postCount').textContent = posts.length || '';
+    return;
   }
+  const shown = folder ? posts.filter(p => inFolder(p, folder)) : posts;
+  listEl.replaceChildren(...shown.map(postItem));
   $('#postCount').textContent = shown.length || '';
 }
+
+function postItem(p) {
+  const el = document.createElement('div');
+  el.className = 'item' + (current?.id === p.id ? ' active' : '');
+  el.innerHTML = `<div class="t"></div><div class="m"></div>`;
+  el.querySelector('.t').textContent = p.title || '无标题';
+  el.querySelector('.m').textContent =
+    `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}` +
+    (p.outside ? ` · ${p.path.split(/[\\/]/).pop()}` : '');
+  if (p.outside) el.title = p.path;
+  el.onclick = () => open(p.id);
+
+  const del = document.createElement('button');
+  del.className = 'item-del';
+  del.textContent = '×';
+  del.title = '删除';
+  del.onclick = e => {
+    e.stopPropagation();   // do not open the post we are removing
+    deletePost(p);
+  };
+  el.append(del);
+  return el;
+}
+
+// ---- 目录树 -------------------------------------------------------------
+
+let listView = localStorage.getItem('cw.list') === 'recent' ? 'recent' : 'tree';
+let openedFolders = [];   // [{ path, name }], opened from outside the workspace
+let treePosts = [];       // what the tree was last drawn from
+let scrollToActive = false;
+
+// Which directories are expanded, by path. One not listed is collapsed,
+// except the top ones.
+let treeOpen = null;
+try { treeOpen = JSON.parse(localStorage.getItem('cw.tree')); } catch { /* start afresh */ }
+let treeUntouched = !treeOpen || typeof treeOpen !== 'object';
+if (treeUntouched) treeOpen = {};
+
+const POSTS_ROOT = 'posts';
+const LOOSE_ROOT = '';    // files opened one by one, which have no folder here
+const byName = new Intl.Collator('zh-CN', { numeric: true }).compare;
+
+// The directories a post is shown under, outermost first.
+function treePath(p) {
+  let root = { path: POSTS_ROOT, name: '我的文章' };
+  if (p.outside) {
+    // Of opened folders that contain each other, the innermost.
+    root = openedFolders.filter(f => inFolder(p, f.path))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    if (!root) return [{ path: LOOSE_ROOT, name: '单独打开的文件' }];
+  }
+  const dirs = [root];
+  let path = root.path;
+  for (const name of p.path.slice(root.path.length).split(/[\\/]/).filter(Boolean).slice(0, -1)) {
+    path += '/' + name;
+    dirs.push({ path, name });
+  }
+  return dirs;
+}
+
+function buildTree(posts) {
+  const roots = new Map();
+  const nodeIn = (siblings, { path, name }) => {
+    if (!siblings.has(path)) siblings.set(path, { path, name, dirs: new Map(), posts: [], count: 0 });
+    return siblings.get(path);
+  };
+  nodeIn(roots, { path: POSTS_ROOT, name: '我的文章' });
+  for (const f of openedFolders) nodeIn(roots, f).opened = f;
+  for (const p of posts) {
+    let siblings = roots, node;
+    for (const dir of treePath(p)) {
+      node = nodeIn(siblings, dir);
+      node.count++;
+      siblings = node.dirs;
+    }
+    node.posts.push(p);
+  }
+  return [...roots.values()];
+}
+
+const isExpanded = (path, depth) => treeOpen[path] ?? depth === 0;
+
+function setExpanded(path, on) {
+  treeUntouched = false;
+  treeOpen[path] = on;
+  localStorage.setItem('cw.tree', JSON.stringify(treeOpen));
+}
+
+// Expands what a post is in, so that it can be seen.
+function revealInTree(p) {
+  for (const dir of treePath(p)) setExpanded(dir.path, true);
+  scrollToActive = true;
+}
+
+function renderTree(posts) {
+  treePosts = posts;
+  // The first time, show where the latest article is.
+  if (treeUntouched && posts.length) revealInTree(posts[0]);
+
+  const focused = document.activeElement?.closest?.('.dir')?.dataset.path;
+  const rows = [];
+  const addContents = (node, depth) => {
+    // Years and months newest first, everything else by name.
+    const dirs = [...node.dirs.values()].sort((a, b) =>
+      /^\d+$/.test(a.name) && /^\d+$/.test(b.name) ? b.name - a.name : byName(a.name, b.name));
+    for (const d of dirs) addDir(d, depth);
+    // By file name: titles change while they are being typed.
+    for (const p of node.posts.sort((a, b) => byName(a.path, b.path))) {
+      const el = postItem(p);
+      el.style.setProperty('--depth', depth);
+      el.title = `${p.path}\n${el.querySelector('.m').textContent}`;
+      rows.push(el);
+    }
+  };
+  const addDir = (node, depth) => {
+    const expanded = isExpanded(node.path, depth);
+    rows.push(dirRow(node, depth, expanded));
+    if (expanded) addContents(node, depth + 1);
+  };
+  const roots = buildTree(posts);
+  // On its own, the top level needs no heading.
+  if (roots.length === 1) addContents(roots[0], 0);
+  else for (const root of roots) addDir(root, 0);
+  listEl.replaceChildren(...rows);
+
+  if (focused !== undefined) {
+    rows.find(el => el.dataset.path === focused)?.querySelector('.dir-name').focus({ preventScroll: true });
+  }
+  const active = listEl.querySelector('.item.active');
+  if (scrollToActive && active) {
+    active.scrollIntoView({ block: 'nearest' });
+    scrollToActive = false;
+  }
+}
+
+function dirRow(node, depth, expanded) {
+  const el = document.createElement('div');
+  el.className = 'dir';
+  el.dataset.path = node.path;
+  el.style.setProperty('--depth', depth);
+  el.innerHTML = `<button type="button" class="dir-name">
+    <svg class="ico chev"><use href="#i-chevron"/></svg><svg class="ico"><use href="#i-folder"/></svg>
+    <span class="n"></span><span class="c"></span></button>`;
+  el.querySelector('.n').textContent = node.name;
+  el.querySelector('.c').textContent = node.count;
+  const btn = el.querySelector('.dir-name');
+  btn.title = node.path || node.name;
+  btn.setAttribute('aria-expanded', expanded);
+  btn.onclick = () => {
+    setExpanded(node.path, !expanded);
+    renderTree(treePosts);
+  };
+  if (node.opened) {
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'item-del';
+    close.textContent = '×';
+    close.title = '关闭文件夹（文件不会删除）';
+    close.onclick = () => closeFolder(node.opened);
+    el.append(close);
+  }
+  return el;
+}
+
+function applyListView(view) {
+  listView = view;
+  localStorage.setItem('cw.list', view);
+  document.body.classList.toggle('tree', view === 'tree');
+  for (const b of document.querySelectorAll('#listView button')) {
+    b.setAttribute('aria-pressed', b.dataset.view === view);
+  }
+}
+for (const b of document.querySelectorAll('#listView button')) {
+  b.onclick = () => {
+    applyListView(b.dataset.view);
+    searchEl.value = '';
+    scrollToActive = true;
+    refreshList();
+  };
+}
+applyListView(listView);
 
 // Back to the empty page, dropping whatever is in the editor.
 function leaveArticle() {
@@ -425,6 +588,7 @@ async function open(id) {
   emptyEl.style.display = 'none';
   setStatus('已保存');
   updateAIButtons();
+  revealInTree(p);
   refreshList();
   editor.reset(p.body);
   await afterLoad();
@@ -1905,12 +2069,19 @@ $('#openFolder').onclick = () => { addDlg.close(); window.open('/desktop/open-fo
 // The app has opened something the user picked there.
 addEventListener('cowrite-opened', async e => {
   const { dir, path, postId } = e.detail;
-  if (dir) folder = path;
+  if (dir) {
+    folder = path;
+    setExpanded(path, true);
+  }
   else if (folder && !inFolder({ path }, folder)) folder = null;
   await loadFolders();
   await refreshList();
   if (postId) await open(postId);
-  else toast(listEl.children.length ? '已打开文件夹' : '这个文件夹里没有 Markdown 文件');
+  else {
+    const posts = await api('GET', '/posts');
+    toast(posts.some(p => inFolder(p, path)) ? '已打开文件夹' : '这个文件夹里没有 Markdown 文件');
+    [...listEl.querySelectorAll('.dir')].find(el => el.dataset.path === path)?.scrollIntoView({ block: 'nearest' });
+  }
 });
 
 function inFolder(p, dir) {
@@ -1918,7 +2089,7 @@ function inFolder(p, dir) {
 }
 
 async function loadFolders() {
-  const list = await api('GET', '/opened');
+  const list = openedFolders = await api('GET', '/opened');
   if (!list.some(f => f.path === folder)) folder = null;
   const box = $('#folders');
   box.hidden = !list.length;
@@ -3390,5 +3561,4 @@ richEl.addEventListener('keydown', e => {
 loadThemes();
 loadAI();
 applyMode(mode);
-loadFolders();
-refreshList();
+loadFolders().finally(refreshList);   // the tree needs to know the folders

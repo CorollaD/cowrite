@@ -148,11 +148,16 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 
 .list-head {
   flex: none; display: flex; justify-content: space-between; align-items: center;
-  padding: 10px 20px 6px; font-size: 11px; font-weight: 600;
+  padding: 6px 12px 4px 20px; font-size: 11px; font-weight: 600;
   letter-spacing: .06em; color: var(--muted);
 }
+#postCount { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
+#listView { display: flex; gap: 2px; }
+#listView button { width: 26px; height: 24px; border-radius: 6px; }
+#listView .ico { width: 14px; height: 14px; }
+#listView [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
 #folders { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 16px 8px; }
-#folders[hidden] { display: none; }
+#folders[hidden], body.tree #folders { display: none; }
 .folder {
   display: flex; align-items: center; max-width: 100%; border-radius: 7px;
   background: var(--sunken); font-size: 12px;
@@ -197,6 +202,24 @@ body.dropping::after {
 }
 .item:hover .item-del { opacity: 1; }
 .item-del:hover { color: #dc2626; background: color-mix(in srgb, #dc2626 12%, transparent); }
+
+/* Tree view: one line per directory or article, indented by depth. */
+.dir { position: relative; }
+.dir-name {
+  width: 100%; height: 30px; gap: 6px; justify-content: flex-start;
+  padding: 0 10px 0 calc(6px + var(--depth) * 14px);
+}
+.dir-name .ico { width: 15px; height: 15px; color: var(--muted); }
+.dir-name .chev { width: 12px; height: 12px; stroke-width: 2.2; transition: transform .12s; }
+.dir-name[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.dir-name .n { overflow: hidden; text-overflow: ellipsis; }
+.dir-name .c { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dir:hover .item-del, .item-del:focus-visible { opacity: 1; }
+.dir:has(.item-del):hover .c { visibility: hidden; }
+.item[style*="--depth"] { padding: 4px 32px 4px calc(45px + var(--depth) * 14px); margin: 0; }
+.item[style*="--depth"] .t { font-weight: 400; }
+.item[style*="--depth"] .m { display: none; }
+.item[style*="--depth"].active::before { top: 6px; bottom: 6px; }
 
 /* ---- Toolbar ----------------------------------------------------- */
 

@@ -38,6 +38,8 @@
     <symbol id="i-width" viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3"/></symbol>
     <symbol id="i-hilite" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-tree" viewBox="0 0 24 24"><path d="M4 4v14a2 2 0 0 0 2 2h4M4 10h6M14 10h7M14 20h7M4 4h10"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   </svg>
 
@@ -54,7 +56,12 @@
       <svg class="ico"><use href="#i-search"/></svg>
       <input id="search" type="search" placeholder="搜索全部文章…">
     </div>
-    <div class="list-head"><span>文章</span><span id="postCount"></span></div>
+    <div class="list-head"><span>文章 <span id="postCount"></span></span>
+      <div id="listView" role="group" aria-label="列表方式">
+        <button type="button" class="icon" data-view="tree" title="按目录"><svg class="ico"><use href="#i-tree"/></svg></button>
+        <button type="button" class="icon" data-view="recent" title="按最近修改"><svg class="ico"><use href="#i-history"/></svg></button>
+      </div>
+    </div>
     <div id="folders" hidden></div>
     <div id="list"></div>
   </aside>
