@@ -1,0 +1,85 @@
+# Pushing a version tag builds everything and publishes the release. The
+# annotated tag's message becomes the release notes:
+#   git tag -a v1.2.3 --cleanup=verbatim -F notes.md && git push origin v1.2.3
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: make release GO=go VERSION="$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli
+          path: dist/cowrite-*
+          if-no-files-found: error
+
+  desktop-mac:
+    # Builds both architectures. The arm64 runners are often out of
+    # capacity, and jobs waiting for one get cancelled.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version comes from git describe
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: check that the app's version matches the tag
+        run: test "v$(node -p "require('./desktop/package.json').version")" = "$GITHUB_REF_NAME"
+      - run: make desktop-test GO=go
+      - run: make desktop GO=go DESKTOP_ARGS="--mac --x64 --arm64"
+      - name: verify the packages
+        run: |
+          for dmg in dist/desktop/*.dmg; do hdiutil verify -quiet "$dmg"; done
+          for app in dist/desktop/mac*/cowrite.app; do codesign --verify --deep --strict "$app"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mac
+          path: dist/desktop/*.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [cli, desktop-mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      # checkout leaves the tag pointing at the commit, without its message.
+      - run: git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: cd files && sha256sum cowrite-* > SHA256SUMS && cat SHA256SUMS
+      - name: publish
+        run: |
+          # A draft left by a failed run is replaced; a published release is not.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "cowrite $GITHUB_REF_NAME" --notes-from-tag
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

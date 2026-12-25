@@ -201,3 +201,5 @@ Go ≥ 1.26.4（公式库要求）。前端是原生 JavaScript（`internal/serv
 `index.html`、`app.css` 和几个 `.js` 模块），没有构建步骤；`--dev` 直接读磁盘上的前端文件，改完刷新即可。
 
 `make` 默认用 PATH 里的 `go`，可用 `make GO=/path/to/go build` 指定。CI 在 Linux / macOS / Windows 上跑 vet、Go 测试和客户端测试。
+
+发布：改好 `desktop/package.json` 的版本号，推送带说明的标签 `vX.Y.Z`，GitHub Actions 会构建全部安装包并发布，标签的说明就是发布说明。
