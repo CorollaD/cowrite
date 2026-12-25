@@ -5,21 +5,32 @@
 文章以普通 `.md` 文件存在你自己的目录里，可以用 git 管理，也可以随时用别的编辑器打开——
 这个工具不持有你的内容。
 
+有两种用法，功能相同，文章、密钥共用：
+
+| | 桌面客户端 | 浏览器版 |
+|---|---|---|
+| 是什么 | 独立窗口的应用（Electron） | 单个可执行文件，用浏览器打开 |
+| 构建需要 | Go、Node 22+ | Go |
+| 适合 | 日常写作 | 不想装客户端，或跑在服务器上 |
+
+## 快速开始
+
+**桌面客户端**
+
+```bash
+make desktop       # 打当前系统的安装包，产物在 dist/desktop/
+make desktop-dev   # 不打包，直接运行
+```
+
+**浏览器版**
+
 ```bash
 make build
 ./bin/cowrite
 # 浏览器打开 http://127.0.0.1:8080
 ```
 
-想要独立窗口的桌面客户端（Electron，不用开浏览器和终端）：
-
-```bash
-make desktop-dev   # 直接运行，需要 Go 和 Node 22+
-make desktop       # 打安装包，产物在 dist/desktop/
-```
-
-不想自己编译？下载对应平台的可执行文件即可，安装步骤见
-**[INSTALL.md](INSTALL.md)**（覆盖 macOS / Windows / Linux，含开机自启和常见问题）。
+安装步骤、绕过系统的未签名提示、开机自启和常见问题见 **[INSTALL.md](INSTALL.md)**。
 
 ## 它能做什么
 
@@ -52,7 +63,7 @@ make desktop       # 打安装包，产物在 dist/desktop/
 - 微信公众号：官方 API，进草稿箱，封面和正文图片自动上传
 - 知乎 / 掘金 / CSDN / 思否 / 公众号：通过配套浏览器扩展填进平台编辑器
 - 点「复制到公众号」，到公众号后台编辑器里直接粘贴：样式内联，代码保留缩进，公式和图表转成 PNG，文章同目录的图片一并带上
-- 导出 Markdown、独立 HTML、Word (.docx)、PDF（走浏览器打印）
+- 导出 Markdown、独立 HTML、Word (.docx)、PDF（客户端直接存文件，浏览器版走打印对话框）
 
 **环境**
 - 8 套配色：纸白、米黄、薄荷、淡绿、天青、深褐、极夜、墨蓝
@@ -67,20 +78,22 @@ make desktop       # 打安装包，产物在 dist/desktop/
 
 ## 桌面客户端
 
-`desktop/` 是一层 Electron 外壳：启动时在后台运行同一个 Go 程序，退出时一起关掉。
-界面、文章目录（`~/cowrite`）和密钥都与浏览器版共用。
+`desktop/` 是一层 Electron 外壳：启动时在后台运行同一个 Go 程序，退出或崩溃时一起停掉。
 
-- 菜单「文件 → 更换文章目录…」切换工作区
-- 导出 PDF 直接保存成文件，不经过打印对话框
+- 关窗口时先等保存完成，一直没存上会提醒，不会悄悄丢字
+- 菜单「文件 → 更换文章目录…」切换工作区，默认是 `~/cowrite`
 - 默认端口 8080，被占用时自动往后换一个并记住；扩展要填的端口在发布对话框里能看到
-- 关窗口时会先等保存完成，没存上会提醒
+- 从图标启动读不到 `.zshrc` 里的环境变量，AI 密钥请在设置里填
 - 知乎等平台的发布仍然要用 Chrome 扩展，因为登录状态在你的浏览器里
+
+目前在 macOS（Intel）上实测过。Windows 和 Linux 的打包配置已写好，但安装包还没有实际验证。
+安装包没有开发者证书签名，首次打开的处理方法见 [INSTALL.md](INSTALL.md#桌面客户端)。
 
 ## 配置
 
-第一次打开点 ⚙ 配置 AI。本机装了 Ollama 或 LM Studio 的话会自动探测到，不用填 key。
+第一次打开点工具栏最右边的设置按钮配置 AI（客户端也可以按 ⌘, / Ctrl+,）。本机装了 Ollama 或 LM Studio 的话会自动探测到，不用填 key。
 
-常用参数：
+浏览器版常用参数：
 
 ```bash
 ./bin/cowrite --port 8080 --workspace ~/cowrite
@@ -91,7 +104,7 @@ make desktop       # 打安装包，产物在 dist/desktop/
 知乎、掘金这些平台没有开放的写接口，只能借你已经登录的浏览器。
 
 1. Chrome 打开 `chrome://extensions`，开启「开发者模式」
-2. 「加载已解压的扩展程序」，选本项目的 `extension/` 目录
+2. 「加载已解压的扩展程序」，选本项目的 `extension/` 目录（客户端：菜单「帮助 → 打开浏览器扩展目录」）
 3. 点扩展图标，填端口和配对码（在 cowrite 的发布对话框里）
 
 内容只填进平台编辑器，**不会自动点发布**——最后一步你自己确认。
@@ -111,18 +124,23 @@ make desktop       # 打安装包，产物在 dist/desktop/
 - **平台选择器会失效**。各家编辑器改版后适配器就要跟着改，注入失败会明确报「编辑器结构可能变了」
 - **公式和 Mermaid 用的是 pre-1.0 的 Go 重实现**，排版结果和 KaTeX / mermaid.js 不完全一致；渲染失败会保留源码而不是丢内容
 
-
-
 ## 开发
 
 ```bash
-make test      # 全部测试
+make test          # Go 测试
 make vet
-make desktop-test  # 桌面客户端的测试
-make release   # 交叉编译 macOS / Linux / Windows
+make desktop-test  # 客户端测试（后台程序的启停、设置读写）
+make release       # 交叉编译浏览器版：macOS / Linux / Windows
 ```
+
+| 目录 | 内容 |
+|---|---|
+| `cmd/`、`internal/` | Go 程序：本地 HTTP 服务、渲染、AI、发布 |
+| `internal/server/assets/` | 界面，客户端和浏览器版共用 |
+| `desktop/` | Electron 外壳和打包配置 |
+| `extension/` | Chrome 发布扩展 |
 
 Go ≥ 1.26.4（公式库要求）。前端是原生 JavaScript（`internal/server/assets/` 下的
 `index.html` + `app.js` + `app.css`），没有构建步骤；`--dev` 直接读磁盘上的前端文件，改完刷新即可。
 
-`make` 默认用 PATH 里的 `go`，可用 `make GO=/path/to/go build` 指定。CI 在 Linux / macOS / Windows 上跑 vet 和测试。
+`make` 默认用 PATH 里的 `go`，可用 `make GO=/path/to/go build` 指定。CI 在 Linux / macOS / Windows 上跑 vet、Go 测试和客户端测试。
