@@ -10,7 +10,7 @@ GO ?= $(if $(CACHED_GO),$(CACHED_GO),go)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test fmt run tidy vet release clean
+.PHONY: build test fmt run tidy vet release clean desktop desktop-dev desktop-test
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/cowrite ./cmd/cowrite
@@ -44,5 +44,22 @@ release:
 	done
 	@echo "built:" && ls -lh dist/
 
+# The desktop app (Electron, needs Node 22+). The Go server is built by
+# desktop/scripts/build-server.js, which reads GO from the environment.
+desktop/node_modules: desktop/package.json desktop/package-lock.json
+	cd desktop && npm ci
+	@touch $@
+
+desktop-dev: desktop/node_modules
+	cd desktop && GO="$(GO)" npm start
+
+desktop-test: desktop/node_modules
+	cd desktop && GO="$(GO)" node scripts/build-server.js && npm test
+
+# Installers for this platform, in dist/desktop. For another architecture:
+# make desktop DESKTOP_ARGS=--arm64
+desktop: desktop/node_modules
+	cd desktop && GO="$(GO)" npm run dist -- $(DESKTOP_ARGS)
+
 clean:
-	rm -rf bin dist
+	rm -rf bin dist desktop/build

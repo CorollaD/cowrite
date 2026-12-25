@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -41,6 +42,7 @@ func run() error {
 	flag.IntVar(&cfg.Port, "port", cfg.Port, "port to listen on")
 	flag.StringVar(&cfg.Workspace, "workspace", cfg.Workspace, "directory holding your markdown posts")
 	flag.BoolVar(&cfg.Dev, "dev", false, "serve the web UI from disk instead of the embedded copy")
+	withParent := flag.Bool("exit-with-stdin", false, "shut down when standard input closes (used by the desktop app)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -93,6 +95,15 @@ func run() error {
 	// killing the process mid-write.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *withParent {
+		// The desktop app holds the other end of this pipe. It closes when
+		// the app quits, and also when it crashes, so the server is never
+		// left running alone. Unlike a signal, this works on Windows too.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
 
 	// Watch the workspace so edits made in another editor show up here,
 	// and tell any open browser about them.

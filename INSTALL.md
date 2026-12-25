@@ -14,6 +14,7 @@ cowrite 是一个本地运行的写作程序。它只有一个可执行文件，
 - [macOS](#macos)
 - [Windows](#windows)
 - [Linux](#linux)
+- [桌面客户端](#桌面客户端)
 - [首次启动](#首次启动)
 - [配置 AI](#配置-ai)
 - [常用参数](#常用参数)
@@ -157,6 +158,37 @@ sudo pacman -S gnome-keyring
 **没装也能用**——cowrite 会自动降级成一个权限 `0600` 的文件
 （`~/cowrite/.cowrite/secrets.json`），只有你自己能读。
 服务器上没有图形界面，走的就是这条路，不用管。
+
+---
+
+## 桌面客户端
+
+有独立窗口，不用开终端和浏览器。安装包用 `make desktop` 生成，在 `dist/desktop/`：
+
+| 系统 | 文件 |
+|---|---|
+| Mac（M 系列 / Intel） | `cowrite-desktop-*-mac-arm64.dmg` / `*-mac-x64.dmg` |
+| Windows | `cowrite-desktop-*-win-x64.exe` |
+| Linux | `cowrite-desktop-*-linux-*.AppImage` |
+
+默认按当前电脑的系统和芯片打包；给另一种 Mac 芯片打包用
+`make desktop DESKTOP_ARGS=--arm64`（或 `--x64`）。
+
+安装包没有开发者证书签名。macOS 上从网上下载的，拖进「应用程序」后先执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/cowrite.app
+```
+
+从图标启动的程序读不到 `.zshrc` 里设置的环境变量，
+所以 AI 密钥请在设置里填（存进系统密钥环），不要靠 `export`。
+
+国内下载 Electron 慢的话，打包前设置镜像：
+
+```bash
+export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
+```
 
 ---
 

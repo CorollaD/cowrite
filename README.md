@@ -11,6 +11,13 @@ make build
 # 浏览器打开 http://127.0.0.1:8080
 ```
 
+想要独立窗口的桌面客户端（Electron，不用开浏览器和终端）：
+
+```bash
+make desktop-dev   # 直接运行，需要 Go 和 Node 22+
+make desktop       # 打安装包，产物在 dist/desktop/
+```
+
 不想自己编译？下载对应平台的可执行文件即可，安装步骤见
 **[INSTALL.md](INSTALL.md)**（覆盖 macOS / Windows / Linux，含开机自启和常见问题）。
 
@@ -58,6 +65,17 @@ make build
 - 代码高亮、表格、公式、Mermaid 图表，全部纯 Go 渲染，不需要 Node
 - 多套主题，可自己加 CSS
 
+## 桌面客户端
+
+`desktop/` 是一层 Electron 外壳：启动时在后台运行同一个 Go 程序，退出时一起关掉。
+界面、文章目录（`~/cowrite`）和密钥都与浏览器版共用。
+
+- 菜单「文件 → 更换文章目录…」切换工作区
+- 导出 PDF 直接保存成文件，不经过打印对话框
+- 默认端口 8080，被占用时自动往后换一个并记住；扩展要填的端口在发布对话框里能看到
+- 关窗口时会先等保存完成，没存上会提醒
+- 知乎等平台的发布仍然要用 Chrome 扩展，因为登录状态在你的浏览器里
+
 ## 配置
 
 第一次打开点 ⚙ 配置 AI。本机装了 Ollama 或 LM Studio 的话会自动探测到，不用填 key。
@@ -100,6 +118,7 @@ make build
 ```bash
 make test      # 全部测试
 make vet
+make desktop-test  # 桌面客户端的测试
 make release   # 交叉编译 macOS / Linux / Windows
 ```
 

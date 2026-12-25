@@ -1,0 +1,35 @@
+appId: com.corollad.cowrite
+productName: cowrite
+directories:
+  output: ../dist/desktop
+  buildResources: assets
+files:
+  - main.js
+  - server.js
+  - settings.js
+  - package.json
+beforePack: ./scripts/build-server.js
+extraResources:
+  - from: build/server/${platform}-${arch}
+    to: server
+  - from: ../extension
+    to: extension
+artifactName: cowrite-desktop-${version}-${os}-${arch}.${ext}
+electronLanguages: [zh_CN, zh-CN, en, en-US]
+mac:
+  category: public.app-category.productivity
+  target: [dmg]
+  # Ad-hoc signed. With a Developer ID certificate, remove these two lines
+  # and add the audio-input entitlement.
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    NSMicrophoneUsageDescription: 语音输入需要使用麦克风。
+win:
+  target: [nsis]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  category: Office
+  target: [AppImage]

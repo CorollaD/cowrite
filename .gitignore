@@ -17,3 +17,7 @@ secrets.json
 # A workspace copied in for testing would carry drafts and possibly the
 # secrets fallback with it.
 .cowrite/
+
+# Desktop app
+desktop/node_modules/
+desktop/build/

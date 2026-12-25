@@ -541,7 +541,7 @@ function ask(...question) {
 }
 function askNow(title, text, options) {
   $('#askTitle').textContent = title;
-  $('#askText').textContent = text;
+  $('#askText').replaceChildren(text);
   return new Promise(resolve => {
     let picked = null;
     $('#askActions').replaceChildren(...options.map(([id, label, cls]) => {
@@ -555,6 +555,21 @@ function askNow(title, text, options) {
     askDlg.addEventListener('close', () => resolve(picked), { once: true });
     askDlg.showModal();
   });
+}
+
+// Asks for one line of text; null when cancelled. Stands in for prompt(),
+// which the desktop app (Electron) does not have.
+async function askInput(title, value) {
+  const input = document.createElement('input');
+  input.value = value;
+  input.onfocus = () => input.select();
+  input.onkeydown = e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    $('#askActions .primary').click();
+  };
+  const picked = await ask(title, input, [['cancel', '取消'], ['ok', '确定', 'primary']]);
+  return picked === 'ok' ? input.value.trim() : null;
 }
 
 function setStatus(text, warn = false) {
@@ -596,6 +611,14 @@ previewEl.addEventListener('load', () => {
   previewLoading = false;
   const doc = previewDoc();
   if (!doc) return;
+  // Followed inside the frame, an outside link is blocked by the page's
+  // security policy and leaves the preview blank.
+  doc.addEventListener('click', e => {
+    const a = e.target.closest?.('a[href]');
+    if (!a || !/^https?:/.test(a.getAttribute('href'))) return;
+    e.preventDefault();
+    window.open(a.href, '_blank', 'noopener');
+  });
   scrollSync.attach(doc.defaultView);
   scrollSync.refresh();
 });
@@ -1528,6 +1551,7 @@ $('#pub').onclick = async () => {
 async function loadBridge() {
   const b = await api('GET', '/publish/bridge');
   $('#bridgeToken').value = b.token;
+  $('#bridgePort').textContent = location.port;
 
   const state = $('#bridgeState');
   state.textContent = b.connected
@@ -1800,11 +1824,15 @@ wordsEl.onclick = async () => {
 
 $('#statsClose').onclick = () => statsDlg.close();
 
+// The desktop app saves PDFs itself instead of opening a print dialog.
+const IN_DESKTOP_APP = navigator.userAgent.includes('Electron/');
+
 const EXPORT_FORMATS = [
   ['md',   'Markdown', '源文件，含 front matter，可无损再导入'],
   ['html', 'HTML',     '独立网页，样式和公式都内嵌，双击即可打开'],
   ['docx', 'Word',     '.docx 文档，标题、列表、引用都保留样式'],
-  ['pdf',  'PDF',      '在浏览器打印对话框里选「存储为 PDF」'],
+  ['pdf',  'PDF',      IN_DESKTOP_APP ? '版式固定，适合打印和发送'
+    : '在浏览器打印对话框里选「存储为 PDF」'],
 ];
 
 const exportDlg = $('#exportDialog');
@@ -2366,17 +2394,12 @@ const rich = {
   ul: () => exec('insertUnorderedList'),
   ol: () => exec('insertOrderedList'),
   hr: () => exec('insertHorizontalRule'),
-  link: () => {
-    const url = prompt('链接地址', 'https://');
-    if (!url) return;
+  link: url => {
     const sel = getSelection();
     if (sel.isCollapsed) exec('insertHTML', `<a href="${escapeHTML(url)}">${escapeHTML(url)}</a>`);
     else exec('createLink', url);
   },
-  image: () => {
-    const url = prompt('图片地址', 'https://');
-    if (url) exec('insertImage', url);
-  },
+  image: url => exec('insertImage', url),
   code: () => {
     const text = getSelection().toString() || '代码';
     exec('insertHTML', `<code>${escapeHTML(text)}</code>`);
@@ -2408,7 +2431,17 @@ const rich = {
     el => { el.style.fontFamily = family || ''; el.removeAttribute('face'); }),
 };
 
-function runRich(name, arg) {
+// Commands that need an address first.
+const RICH_ASKS = { link: '链接地址', image: '图片地址' };
+
+async function runRich(name, arg) {
+  if (RICH_ASKS[name]) {
+    // Closing the dialog can move the caret, so the selection is kept here.
+    const post = current, range = richRange;
+    arg = await askInput(RICH_ASKS[name], 'https://');
+    if (!arg || current !== post) return;
+    richRange = range;
+  }
   restoreRich();
   rich[name](arg);
   // Not every command fires input, and saving depends on it.

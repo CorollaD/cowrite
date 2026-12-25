@@ -1,0 +1,19 @@
+{
+  "name": "cowrite-desktop",
+  "productName": "cowrite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地运行的写作台",
+  "author": "CorollaD",
+  "main": "main.js",
+  "scripts": {
+    "start": "node scripts/build-server.js && electron .",
+    "test": "node --test",
+    "dist": "electron-builder --publish never",
+    "pack": "electron-builder --dir --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

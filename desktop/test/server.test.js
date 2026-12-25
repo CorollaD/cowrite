@@ -1,0 +1,77 @@
+// Runs against the real Go server: `node scripts/build-server.js` first.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { pickPort, startServer } = require('../server');
+const { openSettings } = require('../settings');
+
+const binary = path.join(__dirname, '..', 'build', 'server',
+  `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'cowrite.exe' : 'cowrite');
+
+// Keeps the tests off the developer's keyring.
+process.env.BRIDGE_PAIRING_API_KEY = 'ab'.repeat(16);
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cowrite-desktop-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+test('pickPort skips a port in use', async t => {
+  const busy = net.createServer();
+  await new Promise(r => busy.listen(0, '127.0.0.1', r));
+  t.after(() => busy.close());
+  const { port } = busy.address();
+  assert.ok(await pickPort(port) > port);
+});
+
+test('server starts, serves the page, and stops cleanly', async t => {
+  let died = false;
+  const port = await pickPort(18080);
+  const s = await startServer({ binary, workspace: tempDir(t), port, onExit: () => { died = true; } });
+  assert.match(await (await fetch(s.origin)).text(), /<title>cowrite<\/title>/);
+  const start = Date.now();
+  await s.stop();
+  assert.ok(Date.now() - start < 5000, 'stopped without being killed');
+  await assert.rejects(fetch(s.origin));
+  assert.equal(died, false);
+});
+
+test('a failed start reports why', async t => {
+  const file = path.join(tempDir(t), 'file');
+  fs.writeFileSync(file, '');
+  const port = await pickPort(18180);
+  await assert.rejects(startServer({ binary, workspace: file, port, onExit() {} }), /cowrite:/);
+  await assert.rejects(startServer({ binary: file + '-none', workspace: file, port, onExit() {} }), /无法运行/);
+});
+
+test('server does not outlive a parent that crashes', async t => {
+  const port = await pickPort(18280);
+  const parent = spawn(process.execPath, ['-e', `
+    require(${JSON.stringify(path.join(__dirname, '..', 'server.js'))}).startServer({
+      binary: ${JSON.stringify(binary)}, workspace: ${JSON.stringify(tempDir(t))}, port: ${port}, onExit() {},
+    }).then(() => console.log('up'));
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise(r => parent.stdout.once('data', r));
+  parent.kill('SIGKILL');
+  for (let i = 0; i < 50; i++) {
+    const up = await fetch(`http://127.0.0.1:${port}/api/health`).then(() => true, () => false);
+    if (!up) return;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.fail('server is still running');
+});
+
+test('settings survive a restart and ignore bad values', t => {
+  const dir = tempDir(t), defaults = { workspace: path.join(dir, 'w'), port: 8080 };
+  openSettings(dir, defaults).set({ port: 8081 });
+  assert.equal(openSettings(dir, defaults).get('port'), 8081);
+  fs.writeFileSync(path.join(dir, 'desktop.json'), '{"port":"x","workspace":"relative"}');
+  const s = openSettings(dir, defaults);
+  assert.equal(s.get('port'), 8080);
+  assert.equal(s.get('workspace'), defaults.workspace);
+});
