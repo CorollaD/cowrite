@@ -118,6 +118,9 @@ app.on('web-contents-created', (_e, contents) => {
       if (/^\/api\/posts\/[^/]+\/export$/.test(u.pathname) && u.searchParams.get('format') === 'pdf') {
         exportPDF(url);
       }
+      // The page can ask for the dialog, but never name a file.
+      if (u.pathname === '/desktop/open-file') pickAndOpen(false);
+      if (u.pathname === '/desktop/open-folder') pickAndOpen(true);
     } else {
       openExternal(url);
     }
@@ -195,6 +198,51 @@ function restart() {
   app.quit();
 }
 
+// ---- opening files -------------------------------------------------------
+
+const TEXT_FILE = /\.(md|markdown|txt)$/i;
+
+async function pickAndOpen(folder) {
+  const options = folder
+    ? { title: '打开文件夹', message: '直接编辑里面的 Markdown 文件，不会复制', properties: ['openDirectory'] }
+    : {
+      title: '打开文件', message: '直接编辑原文件，不会复制',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Markdown 和文本', extensions: ['md', 'markdown', 'txt'] }],
+    };
+  showWindow();
+  const { filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+  await openFiles(filePaths);
+}
+
+// Files asked for before the server is up, as when one is double-clicked to
+// start the app.
+let waiting = [];
+
+async function openFiles(files) {
+  if (!files.length) return;
+  if (!server) { waiting.push(...files); return; }
+  let last = null;
+  const failed = [];
+  for (const file of files) {
+    try { last = await server.open(file); } catch (err) { failed.push(`${file}\n${err.message}`); }
+  }
+  if (last) await showOpened(last);
+  if (failed.length) dialog.showErrorBox('有文件没能打开', failed.join('\n\n'));
+}
+
+async function showOpened(opened) {
+  showWindow();
+  const page = win.webContents;
+  if (page.isLoadingMainFrame()) await new Promise(r => page.once('did-finish-load', r));
+  await page.executeJavaScript(
+    `dispatchEvent(new CustomEvent('cowrite-opened', { detail: ${JSON.stringify(opened)} })); 0`).catch(() => {});
+}
+
+// On Windows and Linux, files to open arrive on the command line.
+const filesIn = (argv, cwd) => argv.slice(1)
+  .filter(a => !a.startsWith('-') && TEXT_FILE.test(a)).map(a => path.resolve(cwd, a));
+
 async function changeWorkspace() {
   const { filePaths: [dir] } = await dialog.showOpenDialog({
     title: '选择文章目录',
@@ -236,6 +284,12 @@ function buildMenu() {
       label: '文件',
       submenu: [
         { label: '新建文章', accelerator: 'CmdOrCtrl+N', click: () => click('#new') },
+        { label: '打开文件…', accelerator: 'CmdOrCtrl+O', click: () => pickAndOpen(false) },
+        { label: '打开文件夹…', accelerator: 'CmdOrCtrl+Shift+O', click: () => pickAndOpen(true) },
+        { type: 'separator' },
+        { label: '导入文件…', click: () => click('#importFiles') },
+        { label: '导入文件夹…', click: () => click('#importFolder') },
+        { type: 'separator' },
         { label: '导出…', accelerator: 'CmdOrCtrl+Shift+E', click: () => click('#export') },
         { label: '发布…', click: () => click('#pub') },
         { type: 'separator' },
@@ -334,13 +388,21 @@ async function start() {
     }
   }
   createWindow();
+  openFiles([...waiting.splice(0), ...filesIn(process.argv, process.cwd())]);
 }
 
 // A second copy would run a second server on the same files.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', showWindow);
+  app.on('second-instance', (_e, argv, cwd) => {
+    showWindow();
+    openFiles(filesIn(argv, cwd));
+  });
+  app.on('open-file', (e, file) => {
+    e.preventDefault();
+    openFiles([file]);
+  });
   app.on('activate', showWindow);
   app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => { if (!isMac || quitting) app.quit(); });

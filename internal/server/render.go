@@ -65,7 +65,7 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res.HTML, out.MissingImages = embedLocalImages(res.HTML,
-			filepath.Dir(filepath.Join(s.ws.Root, p.Path)))
+			filepath.Dir(s.ws.Abs(p.Path)))
 	}
 	if req.LinkFor != "" {
 		res.HTML = linkLocalImages(res.HTML, req.LinkFor)

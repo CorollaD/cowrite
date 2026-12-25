@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -51,14 +50,17 @@ func (w *Watcher) Run(ctx context.Context) error {
 
 	// fsnotify does not recurse, so every existing directory is added and
 	// new ones are added as they appear.
-	if err := addTree(fsw, w.ws.PostsDir()); err != nil {
+	if err := addTree(fsw, w.ws.PostsDir(), w.ws.Watches); err != nil {
 		return err
 	}
+	w.watchOpened(fsw)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-w.ws.OpenedChanged():
+			w.watchOpened(fsw)
 		case ev, ok := <-fsw.Events:
 			if !ok {
 				return nil
@@ -73,12 +75,43 @@ func (w *Watcher) Run(ctx context.Context) error {
 	}
 }
 
-func addTree(fsw *fsnotify.Watcher, root string) error {
+// maxWatchedSiblings bounds the directory watched for a single opened file.
+// On macOS, watching a directory holds every file in it open.
+const maxWatchedSiblings = 1000
+
+// watchOpened brings the watched directories outside the posts tree in line
+// with what is opened.
+func (w *Watcher) watchOpened(fsw *fsnotify.Watcher) {
+	parents := map[string]bool{}
+	for _, o := range w.ws.Opened() {
+		if o.Dir {
+			_ = addTree(fsw, o.Path, w.ws.Watches)
+			continue
+		}
+		// The directory, not the file: a save replaces the file, and a
+		// watch on it would end there.
+		dir := filepath.Dir(o.Path)
+		if entries, err := os.ReadDir(dir); err == nil && len(entries) <= maxWatchedSiblings {
+			parents[dir] = true
+			_ = fsw.Add(dir)
+		}
+	}
+	for _, dir := range fsw.WatchList() {
+		if !parents[dir] && !w.ws.Watches(dir) {
+			_ = fsw.Remove(dir)
+		}
+	}
+}
+
+func addTree(fsw *fsnotify.Watcher, root string, want func(dir string) bool) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
+			if !want(path) {
+				return filepath.SkipDir
+			}
 			_ = fsw.Add(path)
 		}
 		return nil
@@ -92,9 +125,12 @@ func (w *Watcher) handle(fsw *fsnotify.Watcher, ev fsnotify.Event) {
 	// Directories created later must be watched too.
 	if ev.Op&fsnotify.Create != 0 {
 		if fi, err := os.Stat(ev.Name); err == nil && fi.IsDir() {
+			if !w.ws.Watches(ev.Name) {
+				return
+			}
 			// Files already inside produce no events of their own, as when
 			// a whole folder is moved or checked out into place.
-			_ = addTree(fsw, ev.Name)
+			_ = addTree(fsw, ev.Name, w.ws.Watches)
 			_ = filepath.WalkDir(ev.Name, func(path string, d fs.DirEntry, err error) error {
 				if err == nil && !d.IsDir() {
 					w.schedule(path)
@@ -109,8 +145,7 @@ func (w *Watcher) handle(fsw *fsnotify.Watcher, ev fsnotify.Event) {
 
 // schedule settles a post file once its events have stopped arriving.
 func (w *Watcher) schedule(path string) {
-	base := filepath.Base(path)
-	if !strings.HasSuffix(base, ".md") || strings.HasPrefix(base, ".") {
+	if !w.ws.Includes(path) {
 		return
 	}
 
@@ -129,10 +164,10 @@ func (w *Watcher) schedule(path string) {
 
 // settle reindexes a path once its events have stopped arriving.
 func (w *Watcher) settle(path string) {
-	rel, err := filepath.Rel(w.ws.Root, path)
-	if err != nil {
-		rel = path
+	if !w.ws.Includes(path) {
+		return // closed meanwhile
 	}
+	rel := w.ws.Key(path)
 
 	entry, err := w.ws.Load(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

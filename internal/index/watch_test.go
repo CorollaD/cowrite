@@ -200,3 +200,53 @@ func TestWatcherKeepsUnparsablePosts(t *testing.T) {
 	case <-time.After(1200 * time.Millisecond):
 	}
 }
+
+func TestWatcherFollowsOpenedFiles(t *testing.T) {
+	w, _, changes := setupWatcher(t)
+	folder, _ := filepath.EvalSymlinks(t.TempDir())
+	single, _ := filepath.EvalSymlinks(t.TempDir())
+	put := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reported := func() string {
+		select {
+		case c := <-changes:
+			return c.RelPath
+		case <-time.After(time.Second):
+			return ""
+		}
+	}
+	file := filepath.Join(single, "one.md")
+	put(file, "1")
+	for _, p := range []string{folder, file} {
+		if _, _, err := w.ix.Open(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	put(file, "2")
+	if got := reported(); got != file {
+		t.Errorf("edit to the file reported as %q", got)
+	}
+	put(filepath.Join(single, "neighbour.md"), "x")
+	if got := reported(); got != "" {
+		t.Errorf("reported a neighbour: %s", got)
+	}
+	added := filepath.Join(folder, "new.md")
+	put(added, "x")
+	if got := reported(); got != added {
+		t.Errorf("file added to the folder reported as %q", got)
+	}
+	if err := w.ix.Close(folder); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	put(added, "y")
+	if got := reported(); got != "" {
+		t.Errorf("reported %s after closing", got)
+	}
+}

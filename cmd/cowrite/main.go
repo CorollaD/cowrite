@@ -55,6 +55,11 @@ func run() error {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
+	// Taken out of the environment so programs started from here, such as
+	// MCP servers, do not inherit it.
+	cfg.DesktopKey = os.Getenv("COWRITE_DESKTOP_KEY")
+	_ = os.Unsetenv("COWRITE_DESKTOP_KEY")
+
 	if *showVersion {
 		fmt.Println("cowrite", version)
 		return nil

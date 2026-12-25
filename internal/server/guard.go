@@ -87,6 +87,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		limit := int64(maxJSONBytes)
 		if multipart {
 			limit = maxUploadBytes
+			if r.URL.Path == importPath {
+				limit = maxImportBytes
+			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)

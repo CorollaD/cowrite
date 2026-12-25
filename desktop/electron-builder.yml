@@ -19,6 +19,12 @@ electronLanguages: [zh_CN, zh-CN, en, en-US]
 mac:
   category: public.app-category.productivity
   target: [dmg]
+  # Offered under "Open With", without taking over as the default app.
+  fileAssociations:
+    - ext: [md, markdown]
+      name: Markdown
+      role: Editor
+      rank: Alternate
   # Ad-hoc signed. With a Developer ID certificate, remove these two lines
   # and add the audio-input entitlement.
   identity: "-"

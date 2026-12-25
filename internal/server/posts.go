@@ -18,6 +18,7 @@ type postSummary struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
 	Path      string   `json:"path"`
+	Outside   bool     `json:"outside,omitempty"` // opened from elsewhere; Path is absolute
 	Tags      []string `json:"tags"`
 	WordCount int      `json:"wordCount"`
 	UpdatedAt int64    `json:"updatedAt"`
@@ -58,7 +59,7 @@ func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
 
 	// Read the body from disk, not the index: the file is the source of
 	// truth and may have changed since it was indexed.
-	e, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	e, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
@@ -148,7 +149,7 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := filepath.Join(s.ws.Root, p.Path)
+	path := s.ws.Abs(p.Path)
 	current, err := s.ws.Load(path)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
@@ -213,10 +214,15 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "get post", err)
 		return
 	}
+	purge := r.URL.Query().Get("purge") == "1"
+	if purge && workspace.IsOutside(p.Path) {
+		s.fail(w, http.StatusForbidden, "这是从别处打开的文件，只能从列表移除", nil)
+		return
+	}
 	// A snapshot first: deleting is the one action here that destroys
 	// writing, so the text stays recoverable from version history even
 	// after the file is gone.
-	path := filepath.Join(s.ws.Root, p.Path)
+	path := s.ws.Abs(p.Path)
 	if entry, err := s.ws.Load(path); err == nil {
 		if _, err := s.history.Snapshot(p.ID, entry.Post.Body, store.KindManual); err != nil {
 			s.log.Warn("snapshot before delete failed", "post", p.ID, "err", err)
@@ -226,7 +232,6 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 	// ?purge=1 removes the file as well. Without it the row is hidden and
 	// the markdown is left alone, which is what someone tidying a list
 	// usually wants.
-	purge := r.URL.Query().Get("purge") == "1"
 	if purge {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			s.fail(w, http.StatusInternalServerError, "删除文件失败", err)
@@ -248,6 +253,12 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "delete post", err)
 		return
 	}
+	if workspace.IsOutside(p.Path) {
+		// Opened by itself, it is forgotten; in a folder it stays hidden.
+		if err := s.ix.Close(p.Path); err != nil {
+			s.log.Warn("close opened file failed", "path", p.Path, "err", err)
+		}
+	}
 	if err := s.db.RemoveFromSearch(p.ID); err != nil {
 		s.log.Warn("search removal failed", "post", p.ID, "err", err)
 	}
@@ -260,7 +271,7 @@ func summarize(p store.Post) postSummary {
 		tags = []string{}
 	}
 	return postSummary{
-		ID: p.ID, Title: p.Title, Path: p.Path, Tags: tags,
+		ID: p.ID, Title: p.Title, Path: p.Path, Outside: workspace.IsOutside(p.Path), Tags: tags,
 		WordCount: p.WordCount, UpdatedAt: p.UpdatedAt,
 	}
 }

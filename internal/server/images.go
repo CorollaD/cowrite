@@ -37,7 +37,7 @@ func (s *Server) postDir(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(filepath.Join(s.ws.Root, p.Path)), nil
+	return filepath.Dir(s.ws.Abs(p.Path)), nil
 }
 
 func (s *Server) failPostLookup(w http.ResponseWriter, err error) {

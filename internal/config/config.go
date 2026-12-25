@@ -14,6 +14,9 @@ type Config struct {
 	Port      int
 	Workspace string
 	Dev       bool
+	// DesktopKey is known only to the desktop app that started this
+	// process, and lets it open files outside the workspace.
+	DesktopKey string
 }
 
 func Default() (Config, error) {

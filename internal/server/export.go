@@ -21,13 +21,13 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
 		return
 	}
-	entry, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	entry, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
 	}
 
-	postDir := filepath.Dir(filepath.Join(s.ws.Root, p.Path))
+	postDir := filepath.Dir(s.ws.Abs(p.Path))
 	format := r.URL.Query().Get("format")
 	theme := r.URL.Query().Get("theme")
 	name := sanitizeFilename(p.Title)

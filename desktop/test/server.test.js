@@ -35,6 +35,16 @@ test('server starts, serves the page, and stops cleanly', async t => {
   const port = await pickPort(18080);
   const s = await startServer({ binary, workspace: tempDir(t), port, onExit: () => { died = true; } });
   assert.match(await (await fetch(s.origin)).text(), /<title>cowrite<\/title>/);
+  // Only this app can open a file elsewhere; a request without its key cannot.
+  const outside = path.join(tempDir(t), 'note.md');
+  fs.writeFileSync(outside, 'hello');
+  assert.ok((await s.open(outside)).postId);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'hello');
+  await assert.rejects(s.open(outside + '.zip'), /找不到/);
+  const refused = await fetch(s.origin + '/api/opened', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: outside }),
+  });
+  assert.equal(refused.status, 403);
   const start = Date.now();
   await s.stop();
   assert.ok(Date.now() - start < 5000, 'stopped without being killed');

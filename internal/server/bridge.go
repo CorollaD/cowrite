@@ -77,7 +77,7 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	entry, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	entry, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
@@ -92,7 +92,7 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 	}
 	// The platform cannot reach files on this machine.
 	rendered.HTML, _ = embedLocalImages(rendered.HTML,
-		filepath.Dir(filepath.Join(s.ws.Root, p.Path)))
+		filepath.Dir(s.ws.Abs(p.Path)))
 
 	if _, err := s.history.Snapshot(postID, entry.Post.Body, store.KindPrePublish); err != nil {
 		s.log.Warn("pre-publish snapshot failed", "post", postID, "err", err)

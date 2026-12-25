@@ -45,6 +45,9 @@ type Workspace struct {
 	// not feed them back as change notifications.
 	mu          sync.Mutex
 	selfWritten map[string]string
+
+	opened        []Opened
+	openedChanged chan struct{}
 }
 
 func New(root string) (*Workspace, error) {
@@ -58,7 +61,7 @@ func New(root string) (*Workspace, error) {
 	if err := os.MkdirAll(filepath.Join(abs, ".cowrite"), 0o755); err != nil {
 		return nil, fmt.Errorf("create workspace metadata dir: %w", err)
 	}
-	return &Workspace{Root: abs, selfWritten: make(map[string]string)}, nil
+	return &Workspace{Root: abs, selfWritten: make(map[string]string), openedChanged: make(chan struct{}, 1)}, nil
 }
 
 func (w *Workspace) PostsDir() string { return filepath.Join(w.Root, "posts") }
@@ -67,39 +70,26 @@ func (w *Workspace) MetaDir() string  { return filepath.Join(w.Root, ".cowrite")
 // Entry is one post file found on disk.
 type Entry struct {
 	Path    string // absolute
-	RelPath string // relative to workspace root, the index key
+	RelPath string // the index key, see Workspace.Key
 	Post    *Post
 	Hash    string
 	Size    int64
 	MTime   time.Time
 }
 
-// Scan walks the posts tree and returns every post file that parses.
+// Scan walks the posts tree and what was opened from outside it, and returns every post file that parses.
 //
 // need, if not nil, is asked about each file before it is opened; returning
 // false leaves the file unread and out of the result.
 func (w *Workspace) Scan(need func(relPath string, info fs.FileInfo) bool) ([]Entry, error) {
 	var entries []Entry
-	err := filepath.WalkDir(w.PostsDir(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".") {
-			return nil
-		}
+	add := func(path string, d fs.DirEntry) error {
 		if need != nil {
 			info, err := d.Info()
 			if err != nil {
 				return nil // gone since the directory was read
 			}
-			rel, err := filepath.Rel(w.Root, path)
-			if err != nil {
-				rel = path
-			}
-			if !need(rel, info) {
+			if !need(w.Key(path), info) {
 				return nil
 			}
 		}
@@ -110,34 +100,56 @@ func (w *Workspace) Scan(need func(relPath string, info fs.FileInfo) bool) ([]En
 		}
 		entries = append(entries, *e)
 		return nil
+	}
+	err := filepath.WalkDir(w.PostsDir(), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		return add(path, d)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("scan workspace: %w", err)
+	}
+	for _, o := range w.Opened() {
+		_ = o.walk(add, nil) // add never fails, and unreadable parts are passed over
 	}
 	return entries, nil
 }
 
 // Load reads and parses a single post file.
 func (w *Workspace) Load(path string) (*Entry, error) {
+	key := w.Key(path)
+	if IsOutside(key) {
+		if info, err := os.Stat(path); err == nil && info.Size() > maxOpenedFile {
+			return nil, cannotOpen("%s 太大了（上限 5MB）", filepath.Base(path))
+		}
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	post, err := ParsePost(data)
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
-	rel, err := filepath.Rel(w.Root, path)
+	var post *Post
+	if IsOutside(key) {
+		post, err = parseOutside(path, data, info)
+	} else {
+		post, err = ParsePost(data)
+	}
 	if err != nil {
-		rel = path
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return &Entry{
 		Path:    path,
-		RelPath: rel,
+		RelPath: key,
 		Post:    post,
 		Hash:    HashContent(data),
 		Size:    info.Size(),
@@ -158,10 +170,9 @@ func (w *Workspace) Save(path string, post *Post, baseHash string) (*Entry, erro
 			return nil, fmt.Errorf("refusing to overwrite existing file %s", path)
 		}
 		if diskHash != baseHash {
-			disk, _ := ParsePost(existing)
 			body := ""
-			if disk != nil {
-				body = disk.Body
+			if disk, err := w.Load(path); err == nil {
+				body = disk.Post.Body
 			}
 			return nil, &ConflictError{
 				Path: path, DiskHash: diskHash, BaseHash: baseHash, DiskBody: body,
@@ -177,7 +188,17 @@ func (w *Workspace) Save(path string, post *Post, baseHash string) (*Entry, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := WriteAtomic(path, data, 0o644); err != nil {
+	target, mode := path, os.FileMode(0o644)
+	if IsOutside(w.Key(path)) {
+		// Not ours to turn a link into a file, or to change who may read it.
+		if t, err := filepath.EvalSymlinks(path); err == nil {
+			target = t
+		}
+		if info, err := os.Stat(target); err == nil {
+			mode = info.Mode().Perm()
+		}
+	}
+	if err := WriteAtomic(target, data, mode); err != nil {
 		return nil, err
 	}
 
@@ -188,12 +209,8 @@ func (w *Workspace) Save(path string, post *Post, baseHash string) (*Entry, erro
 	if err != nil {
 		return nil, fmt.Errorf("stat after save: %w", err)
 	}
-	rel, err := filepath.Rel(w.Root, path)
-	if err != nil {
-		rel = path
-	}
 	return &Entry{
-		Path: path, RelPath: rel, Post: post,
+		Path: path, RelPath: w.Key(path), Post: post,
 		Hash: hash, Size: info.Size(), MTime: info.ModTime(),
 	}, nil
 }

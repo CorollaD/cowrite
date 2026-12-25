@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -84,7 +83,7 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := filepath.Join(s.ws.Root, p.Path)
+	path := s.ws.Abs(p.Path)
 	current, err := s.ws.Load(path)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
@@ -131,7 +130,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
 		return
 	}
-	entry, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	entry, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return

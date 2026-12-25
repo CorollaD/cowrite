@@ -33,6 +33,8 @@ type Meta struct {
 type Post struct {
 	Meta Meta
 	Body string
+
+	keep *verbatim // set for a file opened from outside the workspace
 }
 
 // ParsePost splits a post file into front matter and body. A file with no
@@ -74,6 +76,9 @@ func ParsePost(data []byte) (*Post, error) {
 
 // Bytes renders a post back to its on-disk form.
 func (p *Post) Bytes() ([]byte, error) {
+	if p.keep != nil {
+		return p.keep.bytes(p.Body), nil
+	}
 	raw, err := yaml.Marshal(p.Meta)
 	if err != nil {
 		return nil, fmt.Errorf("encode front matter: %w", err)

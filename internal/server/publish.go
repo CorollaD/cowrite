@@ -178,8 +178,8 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 		return nil, http.StatusBadRequest, err
 	}
 
-	postDir := filepath.Dir(filepath.Join(s.ws.Root, p.Path))
-	entry, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	postDir := filepath.Dir(s.ws.Abs(p.Path))
+	entry, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		return nil, http.StatusInternalServerError, fmt.Errorf("read post file: %w", err)
 	}

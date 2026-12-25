@@ -1,5 +1,6 @@
 // Runs the cowrite Go server as a child process of the desktop app.
 const { spawn } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const http = require('node:http');
 const net = require('node:net');
 
@@ -40,9 +41,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Starts the server and resolves once it answers. onExit is called if it
 // later stops without stop() having been called.
 async function startServer({ binary, workspace, port, onExit }) {
+  // Lets this app, and not the page, open files outside the workspace.
+  const key = randomBytes(24).toString('hex');
   const child = spawn(binary,
     ['--exit-with-stdin', '--host', HOST, '--port', String(port), '--workspace', workspace],
-    { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+    {
+      stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true,
+      env: { ...process.env, COWRITE_DESKTOP_KEY: key },
+    });
 
   let stopping = false, ready = false, stderr = '', spawnError = null;
   child.stderr.setEncoding('utf8');
@@ -67,13 +73,24 @@ async function startServer({ binary, workspace, port, onExit }) {
     clearTimeout(kill);
   }
 
+  async function open(file) {
+    const res = await fetch(`http://${HOST}:${port}/api/opened`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Cowrite-Desktop': key },
+      body: JSON.stringify({ path: file }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  }
+
   const deadline = Date.now() + START_TIMEOUT;
   while (!gone && Date.now() < deadline) {
     // Checked again after the answer: it only counts if our own process is
     // still there to have given it.
     if (await healthy(port) && !gone) {
       ready = true;
-      return { origin: `http://${HOST}:${port}`, port, stop };
+      return { origin: `http://${HOST}:${port}`, port, stop, open };
     }
     await Promise.race([exited, sleep(100)]);
   }

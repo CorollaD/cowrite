@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -127,6 +126,9 @@ func (s *Server) mcpList(_ context.Context, _ *mcp.CallToolRequest, in mcpListIn
 		limit = 50
 	}
 	for _, p := range posts {
+		if workspace.IsOutside(p.Path) {
+			continue
+		}
 		if in.Tag != "" && !slices.Contains(p.TagList(), in.Tag) {
 			continue
 		}
@@ -144,8 +146,10 @@ func (s *Server) mcpSearch(_ context.Context, _ *mcp.CallToolRequest, in mcpSear
 		return nil, out, err
 	}
 	hits, err := s.db.Search(in.Query, in.Limit)
-	if hits != nil {
-		out.Hits = hits
+	for _, h := range hits {
+		if p, err := s.db.GetPost(h.PostID); err == nil && !workspace.IsOutside(p.Path) {
+			out.Hits = append(out.Hits, h)
+		}
 	}
 	return nil, out, err
 }
@@ -196,6 +200,9 @@ func (s *Server) mcpPublish(ctx context.Context, _ *mcp.CallToolRequest, in mcpP
 		}
 		return nil, mcpPublishOut{}, fmt.Errorf("no theme %q; available: %s", in.Theme, strings.Join(ids, ", "))
 	}
+	if _, _, err := s.loadForMCP(in.ID); err != nil {
+		return nil, mcpPublishOut{}, err
+	}
 	res, _, err := s.publishWeChat(ctx, in.ID, publishRequest{Digest: in.Digest, Theme: in.Theme})
 	if err != nil {
 		return nil, mcpPublishOut{}, err
@@ -212,10 +219,11 @@ func (s *Server) loadForMCP(id string) (*store.Post, *workspace.Entry, error) {
 		}
 		p, err = s.db.GetPost(id)
 	}
-	if err != nil {
+	// Access was given to the posts, not to files opened from elsewhere.
+	if err != nil || workspace.IsOutside(p.Path) {
 		return nil, nil, fmt.Errorf("no post with id %q", id)
 	}
-	e, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
+	e, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		return nil, nil, err
 	}

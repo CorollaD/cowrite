@@ -301,6 +301,7 @@ const scrollSync = (() => {
 const pendingPastes = new Set();
 
 let current = null;   // { id, hash }
+let folder = null;    // path of the opened folder the list is narrowed to
 let saveTimer = null;
 let dirty = false;    // there are edits the server does not have
 let edits = 0;        // counts edits, to tell whether more came in meanwhile
@@ -332,13 +333,16 @@ async function refreshList() {
   const posts = await api('GET', '/posts');
   if (searchEl.value !== q) return;
   listEl.innerHTML = '';
-  for (const p of posts) {
+  const shown = folder ? posts.filter(p => inFolder(p, folder)) : posts;
+  for (const p of shown) {
     const el = document.createElement('div');
     el.className = 'item' + (current?.id === p.id ? ' active' : '');
     el.innerHTML = `<div class="t"></div><div class="m"></div>`;
     el.querySelector('.t').textContent = p.title || '无标题';
     el.querySelector('.m').textContent =
-      `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}`;
+      `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}` +
+      (p.outside ? ` · ${p.path.split(/[\\/]/).pop()}` : '');
+    if (p.outside) el.title = p.path;
     el.onclick = () => open(p.id);
 
     const del = document.createElement('button');
@@ -353,12 +357,28 @@ async function refreshList() {
 
     listEl.append(el);
   }
-  $('#postCount').textContent = posts.length || '';
+  $('#postCount').textContent = shown.length || '';
+}
+
+// Back to the empty page, dropping whatever is in the editor.
+function leaveArticle() {
+  closeResult();
+  current = null;
+  dirty = richDirty = false;
+  clearTimeout(saveTimer);
+  panesEl.style.display = 'none';
+  document.body.classList.remove('editing');
+  emptyEl.style.display = '';
+  setStatus('选择或新建一篇文章');
+  updateAIButtons();
 }
 
 async function deletePost(p) {
   const name = p.title || '无标题';
-  const choice = await ask(`删除「${name}」`,
+  const choice = p.outside ? await ask(`从列表移除「${name}」`,
+    `文件保留在 ${p.path}，不会删除。`, [
+      ['cancel', '取消'], ['hide', '从列表移除', 'primary'],
+    ]) : await ask(`删除「${name}」`,
     `只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
     '删除文件：连同 .md 文件一起删除，不能撤销。', [
       ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除文件', 'primary'],
@@ -375,17 +395,7 @@ async function deletePost(p) {
     toast('删除失败：' + err.message);
     return;
   }
-  if (isOpen && current?.id === p.id) {
-    closeResult();
-    current = null;
-    dirty = richDirty = false;
-    clearTimeout(saveTimer);
-    panesEl.style.display = 'none';
-    document.body.classList.remove('editing');
-    emptyEl.style.display = '';
-    setStatus('选择或新建一篇文章');
-    updateAIButtons();
-  }
+  if (isOpen && current?.id === p.id) leaveArticle();
   await refreshList();
   toast(purge ? '已删除文件' : '已从列表移除，文件仍在');
 }
@@ -696,6 +706,10 @@ addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault();
 
 async function newPost() {
   const p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n' });
+  if (folder) {   // the new article is not in it
+    folder = null;
+    await loadFolders();
+  }
   await open(p.id);
   (mode === 'rich' ? richEl : editor).focus();
 }
@@ -1875,6 +1889,241 @@ $('#pubGo').onclick = async () => {
     btn.textContent = '发到草稿箱';
   }
 };
+
+// ---- 打开与导入 ----------------------------------------------------------
+
+const addDlg = $('#addDialog');
+$('#add').onclick = $('#emptyAdd').onclick = () => {
+  $('#openInPlace').hidden = !IN_DESKTOP_APP;
+  addDlg.showModal();
+};
+$('#addClose').onclick = () => addDlg.close();
+// The desktop app catches these addresses and shows its own file dialog.
+$('#openFile').onclick = () => { addDlg.close(); window.open('/desktop/open-file'); };
+$('#openFolder').onclick = () => { addDlg.close(); window.open('/desktop/open-folder'); };
+
+// The app has opened something the user picked there.
+addEventListener('cowrite-opened', async e => {
+  const { dir, path, postId } = e.detail;
+  if (dir) folder = path;
+  else if (folder && !inFolder({ path }, folder)) folder = null;
+  await loadFolders();
+  await refreshList();
+  if (postId) await open(postId);
+  else toast(listEl.children.length ? '已打开文件夹' : '这个文件夹里没有 Markdown 文件');
+});
+
+function inFolder(p, dir) {
+  return p.path.startsWith(dir) && /^[\\/]/.test(p.path.slice(dir.length));
+}
+
+async function loadFolders() {
+  const list = await api('GET', '/opened');
+  if (!list.some(f => f.path === folder)) folder = null;
+  const box = $('#folders');
+  box.hidden = !list.length;
+  box.replaceChildren(...list.map(f => {
+    const el = document.createElement('div');
+    el.className = 'folder' + (f.path === folder ? ' sel' : '');
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.textContent = f.name;
+    name.title = f.path + '\n点击只看这个文件夹，再点一次看全部';
+    name.onclick = async () => {
+      folder = folder === f.path ? null : f.path;
+      searchEl.value = '';
+      await loadFolders();
+      await refreshList();
+    };
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = '×';
+    close.title = '关闭文件夹（文件不会删除）';
+    close.onclick = () => closeFolder(f);
+    el.append(name, close);
+    return el;
+  }));
+}
+
+async function closeFolder(f) {
+  // The open article may be in it, and would no longer be there to save to.
+  if (!await flushOrDiscard()) return;
+  try {
+    await api('DELETE', '/opened', { path: f.path });
+    if (current) {
+      const { id } = current;
+      const posts = await api('GET', '/posts');
+      if (current?.id === id && !posts.some(p => p.id === id)) leaveArticle();
+    }
+    await loadFolders();
+    await refreshList();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+$('#importFiles').onclick = () => $('#importFilesInput').click();
+$('#importFolder').onclick = () => $('#importFolderInput').click();
+for (const input of [$('#importFilesInput'), $('#importFolderInput')]) {
+  input.onchange = () => {
+    const files = [...input.files].map(file => ({ file, path: file.webkitRelativePath || file.name }));
+    input.value = '';
+    addDlg.close();
+    importFiles(files);
+  };
+}
+
+const TEXT_NAME = /\.(md|markdown|txt)$/i;
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const ignoredPath = p => p.split('/').some(s => s.startsWith('.') || s === 'node_modules');
+
+async function readText(file) {
+  const data = await file.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(data); } catch {
+    return new TextDecoder('gb18030').decode(data);
+  }
+}
+
+let importing = false;
+async function importFiles(files) {
+  if (importing) { toast('上一次导入还没结束'); return; }
+  files = files.filter(f => !ignoredPath(f.path));
+  // In a folder, .txt files are kept too: the person chose to copy it all.
+  const texts = files.filter(f => TEXT_NAME.test(f.path));
+  if (!texts.length) {
+    ask('没有可导入的文章', '支持 .md、.markdown 和 .txt 文件。', [['ok', '知道了', 'primary']]);
+    return;
+  }
+  importing = true;
+  setStatus('导入中…');
+  try {
+    // Of the images, only those some article mentions.
+    let mentioned = '';
+    const images = files.filter(f => IMAGE_NAME.test(f.path));
+    if (images.length) {
+      for (const f of texts) mentioned += await readText(f.file) + '\n';
+      // Links may encode all of a name, or only its spaces.
+      mentioned += mentioned.replace(/(%[0-9a-f]{2})+/gi, m => {
+        try { return decodeURIComponent(m); } catch { return m; }
+      });
+    }
+    const used = images.filter(f => {
+      const name = f.path.split('/').pop();
+      return mentioned.includes(name);
+    });
+
+    // Each folder is one import. Loose files are filed like new articles,
+    // unless images came along, which need to stay beside them.
+    const groups = new Map();
+    for (const f of [...texts, ...used]) {
+      const cut = f.path.indexOf('/');
+      const name = cut < 0 ? '' : f.path.slice(0, cut);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push({ file: f.file, path: f.path.slice(cut + 1) });
+    }
+    const total = { posts: [], images: 0, skipped: [], missingImages: 0 };
+    let failure = '';
+    for (const [name, list] of groups) {
+      const first = list.find(f => TEXT_NAME.test(f.path));
+      if (!first) continue;
+      const together = !name && list.some(f => IMAGE_NAME.test(f.path));
+      const fd = new FormData();
+      fd.append('plan', JSON.stringify({
+        name: together ? first.path.replace(TEXT_NAME, '') : name,
+        files: list.map(f => ({ path: f.path, modified: f.file.lastModified })),
+      }));
+      for (const f of list) fd.append('file', f.file, 'file');
+      const res = await fetch('/api/import', { method: 'POST', body: fd }).catch(err => err);
+      const data = res instanceof Response ? await res.json().catch(() => ({})) : {};
+      if (!res.ok) { failure = data.error || res.message || res.statusText; break; }
+      total.posts.push(...data.posts);
+      total.skipped.push(...data.skipped);
+      total.images += data.images;
+      total.missingImages += data.missingImages;
+    }
+
+    folder = null;
+    searchEl.value = '';
+    await loadFolders();
+    await refreshList();
+    const lines = [`导入了 ${total.posts.length} 篇文章` + (total.images ? `、${total.images} 张图片。` : '。')];
+    if (failure) lines.push('后面的没有导入：' + failure);
+    if (total.missingImages) {
+      lines.push(`有 ${total.missingImages} 处图片没找到。导入整个文件夹可以带上图片；文章所在目录以外的图片（../ 开头）暂不支持。`);
+    }
+    if (total.skipped.length) {
+      lines.push(`跳过 ${total.skipped.length} 个文件：`,
+        ...total.skipped.slice(0, 8).map(s => `${s.path}：${s.reason}`));
+      if (total.skipped.length > 8) lines.push('……');
+    }
+    if (total.posts.length === 1) await open(total.posts[0].id);
+    if (lines.length > 1) await ask(failure ? '导入没有全部完成' : '导入完成', lines.join('\n'), [['ok', '知道了', 'primary']]);
+    else toast(lines[0]);
+  } catch (err) {
+    ask('导入失败', err.message, [['ok', '知道了', 'primary']]);
+  } finally {
+    importing = false;
+    if (statusEl.textContent === '导入中…') setStatus(current ? (dirty ? '未保存' : '已保存') : '选择或新建一篇文章');
+  }
+}
+
+// Files dropped anywhere on the window. While a dialog is open, drops
+// belong to it.
+let ownDrag = false;   // an image dragged within the page counts as a file too
+addEventListener('dragstart', () => { ownDrag = true; }, true);
+addEventListener('dragend', () => { ownDrag = false; }, true);
+const dropsHere = e => !ownDrag && e.dataTransfer?.types.includes('Files') && !document.querySelector('dialog[open]');
+let dragDepth = 0;
+const endDrag = () => { dragDepth = 0; document.body.classList.remove('dropping'); };
+addEventListener('dragenter', e => {
+  if (!dropsHere(e)) return;
+  dragDepth++;
+  document.body.classList.add('dropping');
+}, true);
+addEventListener('dragleave', e => {
+  if (dropsHere(e) && --dragDepth <= 0) endDrag();
+}, true);
+addEventListener('dragover', e => { if (dropsHere(e)) e.preventDefault(); }, true);
+addEventListener('drop', async e => {
+  const here = dropsHere(e);
+  endDrag();
+  if (!here) return;
+  // Otherwise the editor would insert the file's text, or the browser
+  // would leave this page to show it.
+  e.preventDefault();
+  e.stopPropagation();
+  // The entries must be taken before anything is awaited.
+  const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+  const images = clipboardImages(e.dataTransfer);
+  if (current && images.length && images.length === e.dataTransfer.files.length) {
+    insertImages(images);
+    return;
+  }
+  const files = [];
+  try {
+    for (const entry of entries) await collect(entry, files);
+  } catch (err) {
+    toast('读取失败：' + err.message);
+    return;
+  }
+  importFiles(files);
+}, true);
+
+async function collect(entry, out) {
+  const path = entry.fullPath.replace(/^\//, '');
+  if (ignoredPath(path)) return;
+  if (entry.isFile) {
+    if (!TEXT_NAME.test(path) && !IMAGE_NAME.test(path)) return;
+    out.push({ path, file: await new Promise((ok, no) => entry.file(ok, no)) });
+    return;
+  }
+  const reader = entry.createReader();
+  for (;;) {   // it hands out a hundred at a time
+    const batch = await new Promise((ok, no) => reader.readEntries(ok, no));
+    if (!batch.length) return;
+    for (const child of batch) await collect(child, out);
+  }
+}
 
 // ---- 磁盘变更提醒 --------------------------------------------------------
 
@@ -3141,4 +3390,5 @@ richEl.addEventListener('keydown', e => {
 loadThemes();
 loadAI();
 applyMode(mode);
+loadFolders();
 refreshList();

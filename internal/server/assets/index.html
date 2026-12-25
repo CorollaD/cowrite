@@ -37,6 +37,7 @@
     <symbol id="i-brush" viewBox="0 0 24 24"><path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L12 15l-4-4z"/><path d="M7 14c-1.7 0-3 1.3-3 3 0 1.3-1.2 2-2 2 1 1.5 2.7 2 4 2a4 4 0 0 0 4-4c0-1.7-1.3-3-3-3z"/></symbol>
     <symbol id="i-width" viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3"/></symbol>
     <symbol id="i-hilite" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   </svg>
 
@@ -46,6 +47,7 @@
         <span class="logo"><svg class="ico"><use href="#i-pen"/></svg></span>
         <h1>cowrite</h1>
       </div>
+      <button id="add" class="icon" title="打开或导入文件"><svg class="ico"><use href="#i-folder"/></svg></button>
       <button id="new" class="icon" title="新建文章"><svg class="ico"><use href="#i-plus"/></svg></button>
     </header>
     <div id="searchBox">
@@ -53,6 +55,7 @@
       <input id="search" type="search" placeholder="搜索全部文章…">
     </div>
     <div class="list-head"><span>文章</span><span id="postCount"></span></div>
+    <div id="folders" hidden></div>
     <div id="list"></div>
   </aside>
   <main id="main">
@@ -102,6 +105,7 @@
         <h2>开始写作</h2>
         <p>选一篇文章继续写，或者新建一篇。<br>文章以 Markdown 文件保存在你自己的目录里。</p>
         <button id="emptyNew" class="primary"><svg class="ico"><use href="#i-plus"/></svg>新建文章</button>
+        <button id="emptyAdd"><svg class="ico"><use href="#i-folder"/></svg>打开或导入</button>
       </div>
     </div>
     <div id="fmt" role="toolbar" aria-label="格式">
@@ -407,6 +411,31 @@
     </div>
   </dialog>
 
+
+  <dialog id="addDialog" style="width:460px">
+    <div class="dlg-body">
+      <h2>打开或导入</h2>
+      <div class="field" id="openInPlace" hidden>
+        <label>打开</label>
+        <div class="dlg-note">直接编辑原文件，改动存回原处。文件里已有的 front matter 原样保留。</div>
+        <div class="row">
+          <button id="openFile" type="button">打开文件…</button>
+          <button id="openFolder" type="button">打开文件夹…</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>导入</label>
+        <div class="dlg-note">复制一份到文章目录，原文件不动。支持 .md、.markdown、.txt。导入文件夹会带上文章用到的图片。也可以直接拖进窗口。</div>
+        <div class="row">
+          <button id="importFiles" type="button">导入文件…</button>
+          <button id="importFolder" type="button">导入文件夹…</button>
+        </div>
+      </div>
+      <input id="importFilesInput" type="file" accept=".md,.markdown,.txt,image/*" multiple hidden>
+      <input id="importFolderInput" type="file" webkitdirectory hidden>
+      <div class="dlg-actions"><button id="addClose" type="button">关闭</button></div>
+    </div>
+  </dialog>
 
   <dialog id="hubDialog" style="width:680px">
     <div class="dlg-body">

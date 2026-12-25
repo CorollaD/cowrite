@@ -244,3 +244,20 @@ func TestSyncRevivesReturnedFile(t *testing.T) {
 		t.Errorf("got %d posts, want 1", len(posts))
 	}
 }
+
+func TestSyncFollowsMovedPost(t *testing.T) {
+	ix, ws, db := setup(t)
+	path := writePost(t, ws, "# 搬家\n")
+	if err := ix.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(ws.PostsDir(), "moved.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if posts, _ := db.ListPosts(); len(posts) != 1 {
+		t.Errorf("%d posts after a move, want 1", len(posts))
+	}
+}

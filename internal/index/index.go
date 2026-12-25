@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"sync"
 
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
@@ -16,6 +17,8 @@ type Index struct {
 	ws  *workspace.Workspace
 	db  *store.DB
 	log *slog.Logger
+
+	openMu sync.Mutex // held while the set of opened files changes
 }
 
 // DB exposes the index database for the watcher.
@@ -42,6 +45,10 @@ const settingIndexVersion = "index.version"
 // Files whose size and mtime are unchanged are skipped without being read,
 // which keeps startup cheap on a large workspace.
 func (ix *Index) Sync() error {
+	// Read again each time: another process may have changed them.
+	if err := ix.loadOpened(); err != nil {
+		return err
+	}
 	known, err := ix.db.AllPaths()
 	if err != nil {
 		return err
@@ -72,10 +79,13 @@ func (ix *Index) Sync() error {
 		return err
 	}
 
+	indexed := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if err := ix.upsert(e); err != nil {
 			ix.log.Warn("index entry failed", "path", e.RelPath, "err", err)
+			continue
 		}
+		indexed[e.Post.Meta.ID] = true
 	}
 	if rebuild {
 		if err := ix.db.SetSetting(settingIndexVersion, indexVersion); err != nil {
@@ -85,7 +95,7 @@ func (ix *Index) Sync() error {
 
 	// Anything indexed but no longer on disk is gone.
 	for relPath, p := range known {
-		if seen[relPath] || p.DeletedAt != nil {
+		if seen[relPath] || p.DeletedAt != nil || indexed[p.ID] { // indexed: only moved
 			continue
 		}
 		if err := ix.db.SoftDeletePost(p.ID); err != nil {
