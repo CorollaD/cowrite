@@ -26,6 +26,7 @@ const (
 // and a whole document does not belong in a query string.
 type aiJob struct {
 	req    ai.Request
+	tools  bool // offer the user's MCP tools
 	client *ai.Client
 	cancel context.CancelFunc
 	added  time.Time
@@ -241,6 +242,8 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 type aiRunRequest struct {
 	Command string `json:"command"`
 	Text    string `json:"text"`
+	// Plain leaves out skills and tools, for testing the connection.
+	Plain bool `json:"plain"`
 }
 
 // handleAIRun prepares a job and returns its id for the EventSource to open.
@@ -279,11 +282,27 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	system := cmd.System
+	if !req.Plain {
+		enabled, err := s.enabledSkills()
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "read skill settings", err)
+			return
+		}
+		extra, err := s.skills.Prompt(enabled)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error(), err)
+			return
+		}
+		system += extra
+	}
+
 	id := s.newJobID()
 	s.jobs.add(id, &aiJob{
 		client: ai.NewClient(cfg.BaseURL, key),
+		tools:  !req.Plain && s.toolsAllowed() && s.tools.Active(),
 		req: ai.Request{
-			System:      cmd.System,
+			System:      system,
 			Prompt:      prompt,
 			Model:       cfg.Model,
 			Temperature: cmd.Temperature,
@@ -317,17 +336,63 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	deltas, err := job.client.Stream(ctx, job.req)
-	if err != nil {
-		writeSSE(w, rc, "error", err.Error())
-		return
+	// Everything goes out from this goroutine; the one running the model
+	// and its tools passes events here.
+	events := make(chan toolEvent)
+	notify := func(e toolEvent) bool {
+		select {
+		case events <- e:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
+	type started struct {
+		deltas <-chan ai.Delta
+		err    error
+	}
+	start := make(chan started, 1)
+	go func() {
+		if job.tools {
+			s.addTools(ctx, &job.req, notify)
+		}
+		deltas, err := job.client.Stream(ctx, job.req)
+		start <- started{deltas, err}
+	}()
 
-	for d := range deltas {
+	var deltas <-chan ai.Delta
+	for {
+		var d ai.Delta
+		var ok bool
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-events:
+			payload, _ := json.Marshal(e.data)
+			writeSSE(w, rc, e.name, string(payload))
+			continue
+		case st := <-start:
+			if st.err != nil {
+				writeSSE(w, rc, "error", st.err.Error())
+				return
+			}
+			deltas = st.deltas
+			continue
+		case d, ok = <-deltas:
+			if !ok {
+				return
+			}
+		}
 		switch {
 		case d.Err != nil:
-			writeSSE(w, rc, "error", d.Err.Error())
+			msg := d.Err.Error()
+			if len(job.req.Tools) > 0 {
+				msg += "\n如果提示不支持 tools，换一个支持工具调用的模型，或在设置里停用 MCP 服务器。"
+			}
+			writeSSE(w, rc, "error", msg)
 			return
+		case d.Reset:
+			writeSSE(w, rc, "reset", "")
 		case d.Done:
 			writeSSE(w, rc, "done", "")
 			return

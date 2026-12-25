@@ -12,8 +12,9 @@ const { openSettings } = require('../settings');
 const binary = path.join(__dirname, '..', 'build', 'server',
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'cowrite.exe' : 'cowrite');
 
-// Keeps the tests off the developer's keyring.
-process.env.BRIDGE_PAIRING_API_KEY = 'ab'.repeat(16);
+// Keeps the tests off the developer's keyring. It must be a valid token (24
+// bytes in hex): given a bad one, the server replaces the stored token.
+process.env.BRIDGE_PAIRING_API_KEY = 'ab'.repeat(24);
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cowrite-desktop-'));

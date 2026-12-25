@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,32 +82,40 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	post := &workspace.Post{
-		Meta: workspace.Meta{Title: req.Title},
-		Body: req.Body,
-	}
-	post.EnsureIDs(now)
-
-	path := s.ws.NewPostPath(post.Meta.Title, now)
-	e, err := s.ws.Save(path, post, "")
+	d, err := s.createPost(req.Title, req.Body, nil)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "create post", err)
 		return
 	}
-	if err := s.ix.IndexFile(e.Path); err != nil {
-		s.fail(w, http.StatusInternalServerError, "index new post", err)
-		return
-	}
+	writeJSON(w, http.StatusCreated, d)
+}
 
-	p, err := s.db.GetPost(post.Meta.ID)
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "reload new post", err)
-		return
+func (s *Server) createPost(title, body string, tags []string) (*postDetail, error) {
+	now := time.Now()
+	post := &workspace.Post{
+		Meta: workspace.Meta{Title: title, Tags: tags},
+		Body: body,
 	}
-	writeJSON(w, http.StatusCreated, postDetail{
-		postSummary: summarize(*p), Body: post.Body, Hash: e.Hash,
-	})
+	post.EnsureIDs(now)
+
+	e, err := s.ws.Save(s.ws.NewPostPath(post.Meta.Title, now), post, "")
+	if err != nil {
+		return nil, err
+	}
+	return s.indexed(e)
+}
+
+// indexed records a file that was just written and returns it as the API
+// describes it.
+func (s *Server) indexed(e *workspace.Entry) (*postDetail, error) {
+	if err := s.ix.IndexFile(e.Path); err != nil {
+		return nil, fmt.Errorf("index post: %w", err)
+	}
+	p, err := s.db.GetPost(e.Post.Meta.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reload post: %w", err)
+	}
+	return &postDetail{postSummary: summarize(*p), Body: e.Post.Body, Hash: e.Hash}, nil
 }
 
 type updatePostRequest struct {

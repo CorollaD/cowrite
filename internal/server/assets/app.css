@@ -534,7 +534,29 @@ dialog h2 { display: flex; align-items: center; gap: 8px; }
   box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
 }
 .tabpane { display: flex; flex-direction: column; gap: 14px; }
-.tabpane[hidden] { display: none; }
+.tabpane[hidden], .field[hidden], .dlg-actions button[hidden] { display: none; }
+.dlg-body textarea.code { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; }
+
+.skill-row {
+  display: flex; align-items: center; gap: 8px; padding: 7px 0;
+  border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.dlg-body .skill-row input { width: auto; height: auto; margin: 0; flex: none; }
+.skill-row .txt { flex: 1; min-width: 0; }
+.skill-row .txt div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-row .d { font-size: 12px; color: var(--muted); }
+.skill-row .d.bad, .mcp-row.bad { color: var(--accent); }
+#hubCards { display: flex; flex-direction: column; gap: 6px; }
+#hubCards .cat { font-size: 12px; color: var(--muted); margin-top: 4px; }
+#hubCards .pcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+#hubCards .pcard { display: block; text-align: left; height: auto; font: inherit; white-space: normal; }
+#hubFound { max-height: 220px; overflow: auto; }
+.mcp-row { font-size: 12.5px; padding: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-args {
+  margin: 8px 0 0; padding: 10px; max-height: 40vh; overflow: auto; border-radius: 8px;
+  background: var(--sunken); color: var(--text); font: 12px/1.55 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 
 .dropzone {
   border: 1.5px dashed var(--border); border-radius: 10px;

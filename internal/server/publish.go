@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -148,15 +149,8 @@ type publishRequest struct {
 	Theme  string `json:"theme"`
 }
 
-// handlePublishWeChat renders the post for WeChat and submits it as a draft.
+// handlePublishWeChat submits the post as a WeChat draft.
 func (s *Server) handlePublishWeChat(w http.ResponseWriter, r *http.Request) {
-	postID := chi.URLParam(r, "id")
-	p, err := s.db.GetPost(postID)
-	if err != nil {
-		s.fail(w, http.StatusNotFound, "post not found", err)
-		return
-	}
-
 	// An empty body is fine (digest and theme are optional); a malformed
 	// one is a client bug and must not publish with silent defaults.
 	var req publishRequest
@@ -164,24 +158,35 @@ func (s *Server) handlePublishWeChat(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
+	res, code, err := s.publishWeChat(r.Context(), chi.URLParam(r, "id"), req)
+	if err != nil {
+		s.fail(w, code, err.Error(), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
 
+// publishWeChat renders the post for WeChat and submits it as a draft. On
+// failure it also returns the HTTP status that describes it.
+func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRequest) (*publish.Result, int, error) {
+	p, err := s.db.GetPost(postID)
+	if err != nil {
+		return nil, http.StatusNotFound, fmt.Errorf("post not found")
+	}
 	pub, err := s.wechatPublisher()
 	if err != nil {
-		s.fail(w, http.StatusBadRequest, err.Error(), err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 
 	postDir := filepath.Dir(filepath.Join(s.ws.Root, p.Path))
 	entry, err := s.ws.Load(filepath.Join(s.ws.Root, p.Path))
 	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "read post file", err)
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("read post file: %w", err)
 	}
 
 	rendered, err := s.renderer.Render(entry.Post.Body, render.ProfileWeChat, req.Theme)
 	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "render for wechat", err)
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("render for wechat: %w", err)
 	}
 
 	images := collectLocalImages(rendered.HTML, postDir)
@@ -192,7 +197,7 @@ func (s *Server) handlePublishWeChat(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("pre-publish snapshot failed", "post", postID, "err", err)
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	res, err := pub.Publish(ctx, publish.Article{
@@ -211,14 +216,13 @@ func (s *Server) handlePublishWeChat(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		rec.Status, rec.Error = "failed", err.Error()
 		_ = s.db.AddPublishRecord(rec)
-		s.fail(w, http.StatusBadGateway, err.Error(), err)
-		return
+		return nil, http.StatusBadGateway, err
 	}
 	rec.Status, rec.RemoteID, rec.RemoteURL = res.Status, res.RemoteID, res.RemoteURL
 	if err := s.db.AddPublishRecord(rec); err != nil {
 		s.log.Warn("record publish failed", "err", err)
 	}
-	writeJSON(w, http.StatusOK, res)
+	return res, http.StatusOK, nil
 }
 
 func (s *Server) handleListPublishRecords(w http.ResponseWriter, r *http.Request) {

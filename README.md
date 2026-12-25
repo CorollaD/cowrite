@@ -99,6 +99,34 @@ make build
 ./bin/cowrite --port 8080 --workspace ~/cowrite
 ```
 
+## MCP 与 Skill
+
+都在「设置 → 工具与 Skill」里。
+
+**让 Claude Code 等 AI 读写你的文章**：cowrite 自己是一个 MCP 服务器，设置里有现成的命令可以复制：
+
+```bash
+claude mcp add --scope user cowrite -- /路径/cowrite mcp --workspace ~/cowrite
+/路径/cowrite install-skill    # 把配套 Skill 装到 ~/.claude/skills/
+```
+
+- 能查找、读取、新建、修改文章，以及推到公众号草稿箱；不能删除，也不能群发
+- 每次修改前自动存一份版本，在版本历史里标着「AI 修改前」；读过之后文章又变了，修改会被拒绝
+- 不需要先打开 cowrite；开着的话，界面会自动显示改动
+
+**让 cowrite 的 AI 用外部工具**：填标准的 `mcpServers` JSON，润色、续写等命令就能查资料。支持本地命令和
+Streamable HTTP，需要模型支持工具调用。
+
+- 调用前会显示要发出的内容并询问，可以选「总是允许这个工具」
+- 配置存在系统的应用配置目录，不进工作区；`env` 和 `headers` 的值不回传浏览器
+- 这里填的命令会在你的电脑上运行，只添加信得过的服务器。绑定到本机以外的地址时，这项功能会停用
+
+**Skill 广场**：内置去 AI 味、中文排版、精简、公众号文章、技术文章、小红书笔记等写作 Skill，离线可用，点开看过全文再安装。
+也可以粘贴 GitHub 的仓库、文件夹或 `SKILL.md` 链接，导入别人写的（只支持公开仓库）。
+
+**写作 Skill**：标准的 `SKILL.md`，存在 `~/cowrite/.cowrite/skills/`。启用后会附加到每次润色、续写等命令里。
+只使用 `SKILL.md` 的正文，不会执行其中的脚本，也不读取附带的其他文件。
+
 ## 浏览器扩展（可选）
 
 知乎、掘金这些平台没有开放的写接口，只能借你已经登录的浏览器。
@@ -139,6 +167,7 @@ make release       # 交叉编译浏览器版：macOS / Linux / Windows
 | `internal/server/assets/` | 界面，客户端和浏览器版共用 |
 | `desktop/` | Electron 外壳和打包配置 |
 | `extension/` | Chrome 发布扩展 |
+| `skills/` | 教外部 AI 使用 cowrite 的 Skill，以及 Skill 广场的内容（`skills/hub/`） |
 
 Go ≥ 1.26.4（公式库要求）。前端是原生 JavaScript（`internal/server/assets/` 下的
 `index.html` + `app.js` + `app.css`），没有构建步骤；`--dev` 直接读磁盘上的前端文件，改完刷新即可。

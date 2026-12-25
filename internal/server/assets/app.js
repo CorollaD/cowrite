@@ -861,6 +861,241 @@ async function loadAI() {
   await loadVoice();
 }
 
+// ---- 工具与 Skill --------------------------------------------------------
+
+const SKILL_TEMPLATE = `---
+name: my-style
+description: 我的写作风格
+---
+
+- 句子短一点，少用形容词
+- 不用「赋能」「抓手」这类词
+- 英文和数字两边留空格
+`;
+const MCP_EXAMPLE = `{
+  "mcpServers": {
+    "搜索": {
+      "command": "npx",
+      "args": ["-y", "某个 MCP 包"],
+      "env": { "API_KEY": "你的 key" }
+    }
+  }
+}`;
+
+let editingSkill = null;   // the name being edited, '' for a new one
+
+async function loadTools() {
+  const [mcp] = await Promise.all([api('GET', '/mcp'), loadSkills()]);
+  $('#mcpField').hidden = !mcp.allowed;
+  $('#mcpRefused').hidden = mcp.allowed;
+  $('#mcpText').placeholder = MCP_EXAMPLE;
+  $('#mcpText').value = mcp.config === EMPTY_MCP ? '' : mcp.config;
+  $('#mcpStatus').replaceChildren(...(mcp.error ? [mcpRow(mcp.error, true)] : []));
+  if (mcp.connect) {
+    const { command, args } = mcp.connect;
+    // Windows shells quote differently from the rest.
+    const win = /^[a-z]:\\/i.test(command);
+    const q = s => /^[\w@%+=:,./\\-]+$/.test(s) && (win || !s.includes('\\')) ? s
+      : win ? `"${s}"` : `'${s.replaceAll("'", `'\\''`)}'`;
+    $('#connectCmd').value =
+      `claude mcp add --scope user cowrite -- ${[command, ...args].map(q).join(' ')}\n` +
+      `${win && q(command) !== command ? '& ' : ''}${q(command)} install-skill`;
+    $('#connectJSON').value = JSON.stringify({ mcpServers: { cowrite: { command, args } } }, null, 2);
+  }
+}
+const EMPTY_MCP = JSON.stringify({ mcpServers: {} }, null, 2);
+
+async function loadSkills() {
+  const { skills } = await api('GET', '/skills');
+  $('#skillList').replaceChildren(...skills.map(sk => {
+    const row = document.createElement('div');
+    row.className = 'skill-row';
+    row.innerHTML = '<input type="checkbox"><div class="txt"><div class="n"></div><div class="d"></div></div>' +
+      '<button type="button">编辑</button><button type="button">删除</button>';
+    const [box, edit, del] = row.querySelectorAll('input, button');
+    row.querySelector('.n').textContent = sk.name;
+    const d = row.querySelector('.d');
+    d.textContent = d.title = sk.error || sk.description;
+    d.classList.toggle('bad', Boolean(sk.error));
+    box.checked = sk.enabled;
+    box.disabled = Boolean(sk.error);
+    box.title = '启用';
+    box.setAttribute('aria-label', '启用 ' + sk.name);
+    box.onchange = async () => {
+      try {
+        await api('PUT', '/skills/enabled', { name: sk.name, enabled: box.checked });
+      } catch (err) { box.checked = !box.checked; toast(err.message); }
+    };
+    edit.onclick = () => editSkill(sk.name, sk.content);
+    del.onclick = async () => {
+      if (await ask('删除这个 Skill？', sk.name, [['no', '取消'], ['yes', '删除', 'primary']]) !== 'yes') return;
+      try {
+        await api('DELETE', '/skills?name=' + encodeURIComponent(sk.name));
+        if (editingSkill === sk.name) editSkill(null);
+        await loadSkills();
+      } catch (err) { toast(err.message); }
+    };
+    return row;
+  }));
+}
+
+function editSkill(name, content = '') {
+  editingSkill = name;
+  $('#skillEdit').hidden = name === null;
+  $('#skillText').value = content;
+  if (name !== null) $('#skillText').focus();
+}
+$('#skillNew').onclick = () => editSkill('', SKILL_TEMPLATE);
+$('#skillCancel').onclick = () => editSkill(null);
+$('#skillSave').onclick = async () => {
+  try {
+    await api('PUT', '/skills', { content: $('#skillText').value, replaces: editingSkill });
+    editSkill(null);
+    await loadSkills();
+    toast('Skill 已保存');
+  } catch (err) { toast(err.message); }
+};
+
+// ---- Skill 广场 ----
+
+const hubDlg = $('#hubDialog');
+let hubPick = null;   // the skill shown in full
+
+function hubShow(sk, outside = false) {
+  hubPick = sk;
+  $('#hubBrowse').hidden = Boolean(sk);
+  for (const id of ['#hubDetail', '#hubBack', '#hubInstall']) $(id).hidden = !sk;
+  $('#hubTitle').textContent = sk ? sk.name : 'Skill 广场';
+  if (!sk) return;
+  $('#hubDesc').textContent = sk.description;
+  $('#hubText').textContent = sk.content;
+  $('#hubText').scrollTop = 0;
+  $('#hubWarn').hidden = !outside;
+  $('#hubInstall').disabled = Boolean(sk.installed);
+  $('#hubInstall').textContent = sk.installed ? '已安装' : '安装并启用';
+}
+
+async function loadHub() {
+  const groups = new Map();
+  for (const sk of await api('GET', '/skills/hub')) {
+    if (!groups.has(sk.category)) groups.set(sk.category, []);
+    groups.get(sk.category).push(sk);
+  }
+  $('#hubCards').replaceChildren(...[...groups].flatMap(([name, list]) => {
+    const cat = document.createElement('div');
+    cat.className = 'cat';
+    cat.textContent = name;
+    const cards = document.createElement('div');
+    cards.className = 'pcards';
+    cards.append(...list.map(sk => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'pcard' + (sk.installed ? ' sel' : '');
+      el.innerHTML = '<div class="n"></div><div class="d"></div>';
+      el.querySelector('.n').textContent = sk.name + (sk.installed ? '（已安装）' : '');
+      el.querySelector('.d').textContent = sk.description;
+      el.onclick = () => hubShow(sk);
+      return el;
+    }));
+    return [cat, cards];
+  }));
+}
+
+$('#skillHub').onclick = async () => {
+  try { await loadHub(); } catch (err) { toast(err.message); return; }
+  hubShow(null);
+  $('#hubFound').replaceChildren();
+  hubDlg.showModal();
+};
+$('#hubBack').onclick = () => hubShow(null);
+$('#hubClose').onclick = () => hubDlg.close();
+
+$('#hubInstall').onclick = async () => {
+  const btn = $('#hubInstall');
+  btn.disabled = true;
+  try {
+    await api('PUT', '/skills', { content: hubPick.content, replaces: '' });
+    toast(`已安装「${hubPick.name}」`);
+    await Promise.all([loadHub(), loadSkills()]);
+    hubShow(null);
+  } catch (err) {
+    btn.disabled = false;
+    ask('没有装上', err.message, [['ok', '知道了', 'primary']]);
+  }
+};
+
+let hubSearch = 0;
+async function hubFind(url) {
+  const seq = ++hubSearch, box = $('#hubFound');
+  if (!url) return;
+  box.replaceChildren(mcpRow('查找中…'));
+  try {
+    const r = await api('POST', '/skills/find', { url });
+    if (seq !== hubSearch || !hubDlg.open) return;
+    if (r.skill) {
+      box.replaceChildren();
+      hubShow(r.skill, true);
+      return;
+    }
+    box.replaceChildren(mcpRow(`找到 ${r.choices.length} 个，选一个查看：`), ...r.choices.map(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.style.margin = '0 6px 6px 0';
+      b.textContent = c.name;
+      b.title = c.url;
+      b.onclick = () => hubFind(c.url);
+      return b;
+    }));
+  } catch (err) {
+    if (seq === hubSearch) box.replaceChildren(mcpRow(err.message, true));
+  }
+}
+$('#hubFind').onclick = () => hubFind($('#hubURL').value.trim());
+$('#hubURL').onkeydown = e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); hubFind(e.target.value.trim()); }
+};
+
+function mcpRow(text, bad = false) {
+  const el = document.createElement('div');
+  el.className = 'mcp-row' + (bad ? ' bad' : '');
+  el.textContent = text;
+  return el;
+}
+
+$('#mcpSave').onclick = async () => {
+  const btn = $('#mcpSave'), box = $('#mcpStatus');
+  btn.disabled = true;
+  try {
+    const saved = await api('PUT', '/mcp', { config: $('#mcpText').value });
+    $('#mcpText').value = saved.config === EMPTY_MCP ? '' : saved.config;
+    box.replaceChildren(mcpRow('已保存，正在连接…首次运行可能要下载，请稍等'));
+    const servers = await api('POST', '/mcp/check');
+    box.replaceChildren(...servers.map(s => s.error
+      ? mcpRow(`✕ ${s.server}：${s.error}`, true)
+      : mcpRow(`✓ ${s.server}：${s.tools.length} 个工具　${s.tools.map(t => t.name).join('、')}`)));
+    if (!servers.length) box.replaceChildren(mcpRow('已保存，没有启用的服务器'));
+  } catch (err) {
+    box.replaceChildren(mcpRow(err.message, true));
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// Asks about one tool call. What the model wants to send is shown in full:
+// it may contain text from the article.
+async function approveTool(call) {
+  const box = document.createElement('div');
+  box.append(`${call.server} · ${call.tool}\n会收到下面的内容：`);
+  const pre = document.createElement('pre');
+  pre.className = 'tool-args';
+  pre.textContent = JSON.stringify(call.args, null, 2);
+  box.append(pre);
+  const picked = await ask('AI 想使用一个工具', box, [
+    ['deny', '不允许'], ['always', '总是允许这个工具'], ['once', '允许这一次', 'primary'],
+  ]);
+  await api('POST', `/ai/approve/${call.id}`, { decision: picked || 'deny' }).catch(() => {});
+}
+
 function pickProvider(p) {
   pickedProvider = p.id;
   renderCards($('#providerCards'), pickedProvider, pickProvider, canChat);
@@ -890,6 +1125,8 @@ function updateAIButtons() {
 
 $('#aiSettings').onclick = async () => {
   await loadAI();
+  await loadTools();
+  editSkill(null);
   dlg.showModal();
 };
 
@@ -915,7 +1152,7 @@ $('#aiTest').onclick = async () => {
   try {
     // A tiny real completion is the only honest check that key, base URL
     // and model all work together.
-    const { jobId } = await api('POST', '/ai/run', { command: 'polish', text: '测试。' });
+    const { jobId } = await api('POST', '/ai/run', { command: 'polish', text: '测试。', plain: true });
     await new Promise((resolve, reject) => {
       const es = new EventSource(`/api/ai/stream/${jobId}`);
       let got = false;
@@ -1035,6 +1272,13 @@ async function runCommand(id) {
     activeStream = es;
 
     es.addEventListener('delta', e => { resultText.textContent += JSON.parse(e.data); });
+    // What was written before a tool call was not the answer yet.
+    es.addEventListener('reset', () => { resultText.textContent = ''; });
+    es.addEventListener('status', e => {
+      resultTitle.textContent = JSON.parse(e.data) || cmd.label + ' 生成中…';
+    });
+    es.addEventListener('notice', e => toast(JSON.parse(e.data)));
+    es.addEventListener('approve', e => approveTool(JSON.parse(e.data)));
     es.addEventListener('done', () => {
       resultTitle.textContent = cmd.label;
       es.close(); activeStream = null; activeJob = null;
@@ -1442,7 +1686,7 @@ let selectedVersion = null;
 
 const KIND_LABEL = {
   auto: '自动', manual: '手动',
-  'pre-publish': '发布前', 'pre-merge': '冲突前',
+  'pre-publish': '发布前', 'pre-merge': '冲突前', 'pre-ai': 'AI 修改前',
 };
 
 async function loadVersions() {

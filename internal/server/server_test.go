@@ -17,6 +17,7 @@ import (
 
 	"github.com/corollad/cowrite/internal/config"
 	"github.com/corollad/cowrite/internal/index"
+	"github.com/corollad/cowrite/internal/publish/bridge"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
 	"github.com/corollad/cowrite/internal/store"
@@ -53,7 +54,9 @@ func newTestEnvAt(t *testing.T, dir string) *testEnv {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := config.Config{Host: "127.0.0.1", Port: 8080, Workspace: dir}
 	srv := newServer(cfg, ws, db, index.New(ws, db, log), log,
-		secret.NewFileOnly(filepath.Join(dir, ".cowrite")))
+		secret.NewFileOnly(filepath.Join(dir, ".cowrite")), filepath.Join(dir, ".cowrite", "mcp.json"))
+	srv.bridge = bridge.NewWithToken(pairingToken(srv.secrets, log))
+	t.Cleanup(srv.tools.Close)
 	return &testEnv{t: t, srv: srv, h: srv.Handler(), ws: ws, dir: dir}
 }
 

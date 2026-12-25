@@ -178,6 +178,7 @@
       <div class="dlg-tabs">
         <button type="button" class="on" data-tab="chat">写作模型</button>
         <button type="button" data-tab="voice">语音转写</button>
+        <button type="button" data-tab="tools">工具与 Skill</button>
       </div>
 
       <div class="tabpane" data-pane="chat">
@@ -228,6 +229,46 @@
           <textarea id="vVocab" placeholder="逗号分隔，例如：cowrite, goldmark, 张三"></textarea>
         </div>
         <div class="dlg-note">整理口述用的是上面「写作模型」里配的模型。音频转写完即丢，不落盘。</div>
+      </div>
+
+      <div class="tabpane" data-pane="tools" hidden>
+        <div class="field">
+          <label>Skill：写作规范，对润色、续写等命令生效</label>
+          <div id="skillList"></div>
+          <div class="row">
+            <button id="skillHub" type="button">Skill 广场</button>
+            <button id="skillNew" type="button">自己写一个</button>
+          </div>
+        </div>
+        <div class="field" id="skillEdit" hidden>
+          <label for="skillText">SKILL.md（可以整份粘贴）</label>
+          <textarea id="skillText" class="code" rows="10" spellcheck="false"></textarea>
+          <div class="row">
+            <button id="skillSave" type="button" class="primary">保存 Skill</button>
+            <button id="skillCancel" type="button">取消</button>
+          </div>
+        </div>
+        <div class="field" id="mcpField">
+          <label for="mcpText">MCP 服务器：让 AI 写作时能查资料</label>
+          <textarea id="mcpText" class="code" rows="7" spellcheck="false"></textarea>
+          <div class="row"><button id="mcpSave" type="button">保存并检查连接</button></div>
+          <div id="mcpStatus"></div>
+          <div class="dlg-note">
+            格式和 Claude 桌面版、Cursor 的 <code>mcpServers</code> 相同，加 <code>"disabled": true</code> 可停用。
+            这里填的命令会在你的电脑上运行，只添加信得过的服务器。调用工具前会先问你，除非你选了「总是允许」。
+          </div>
+        </div>
+        <div class="dlg-note" id="mcpRefused" hidden>cowrite 绑定到了本机以外的地址，为安全起见停用了 MCP 服务器。</div>
+        <details>
+          <summary style="font-size:12px;color:var(--muted);cursor:pointer">让 Claude Code 等工具读写这里的文章</summary>
+          <div class="dlg-note">
+            在终端运行下面的命令，把 cowrite 加进 Claude Code，再装上配套的 Skill：
+            <textarea id="connectCmd" class="code" rows="4" readonly></textarea>
+            其他支持 MCP 的软件，把这段加进它的配置：
+            <textarea id="connectJSON" class="code" rows="8" readonly></textarea>
+            它能查找、新建、修改文章，以及推到公众号草稿箱，不能删除文章。修改前的版本会留在「版本历史」里。
+          </div>
+        </details>
       </div>
 
       <div class="dlg-actions">
@@ -366,6 +407,35 @@
     </div>
   </dialog>
 
+
+  <dialog id="hubDialog" style="width:680px">
+    <div class="dlg-body">
+      <h2 id="hubTitle">Skill 广场</h2>
+      <div id="hubBrowse" class="field" style="gap:14px">
+        <div class="dlg-note">装好就会启用，对润色、续写、起标题和摘要都生效。文体类的建议一次只开一个，免得要求互相冲突。</div>
+        <div id="hubCards"></div>
+        <div class="field">
+          <label for="hubURL">从 GitHub 导入</label>
+          <div class="row">
+            <input id="hubURL" placeholder="仓库、文件夹或 SKILL.md 的链接，例如 https://github.com/作者/仓库">
+            <button id="hubFind" type="button">查找</button>
+          </div>
+          <div id="hubFound"></div>
+        </div>
+      </div>
+      <div id="hubDetail" class="field" hidden>
+        <div class="dlg-note" id="hubDesc"></div>
+        <pre class="tool-args" id="hubText"></pre>
+        <div class="dlg-note" id="hubWarn">这是别人写的内容，安装后会作为指令发给 AI，请先看一遍。只会用到这份文字，它提到的脚本和其他文件不会下载，也不会运行。</div>
+      </div>
+      <div class="dlg-actions">
+        <button id="hubBack" type="button" hidden>返回</button>
+        <span style="flex:1"></span>
+        <button id="hubInstall" type="button" class="primary" hidden>安装并启用</button>
+        <button id="hubClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="askDialog">
     <div class="dlg-body">

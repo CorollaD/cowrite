@@ -27,7 +27,16 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(); err != nil {
+	start := run
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "mcp":
+			start = func() error { return runMCP(os.Args[2:]) }
+		case "install-skill":
+			start = func() error { return installSkill(os.Args[2:]) }
+		}
+	}
+	if err := start(); err != nil {
 		fmt.Fprintf(os.Stderr, "cowrite: %v\n", err)
 		os.Exit(1)
 	}

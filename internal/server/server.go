@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/corollad/cowrite/internal/config"
@@ -16,7 +18,9 @@ import (
 	"github.com/corollad/cowrite/internal/publish/bridge"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
+	"github.com/corollad/cowrite/internal/skill"
 	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/toolset"
 	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -38,15 +42,41 @@ type Server struct {
 	history  *history.History
 	events   *eventBus
 	bridge   *bridge.Bridge
+
+	tools     *toolset.Manager
+	approvals approvals
+	skills    *skill.Store
+	github    skill.GitHub
+	skillMu   sync.Mutex // guards the list of enabled skills
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
-	return newServer(cfg, ws, db, ix, log, secret.New(filepath.Join(cfg.Workspace, ".cowrite")))
+	s := NewForMCP(cfg, ws, db, ix, log)
+	s.bridge = bridge.NewWithToken(pairingToken(s.secrets, log))
+	return s
 }
 
-// newServer takes the secret store explicitly so tests can keep it off the
-// OS keyring.
-func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger, secrets *secret.Store) *Server {
+// NewForMCP returns a server for ServeMCP only. It has no extension bridge,
+// so starting it does not touch the keyring, which may ask for permission
+// where nobody would see it.
+func NewForMCP(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
+	return newServer(cfg, ws, db, ix, log,
+		secret.New(filepath.Join(cfg.Workspace, ".cowrite")), toolsPath(cfg.Workspace))
+}
+
+// toolsPath is where the MCP servers are configured: with the user's other
+// app settings, not in the workspace.
+func toolsPath(workspace string) string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return filepath.Join(workspace, ".cowrite", "mcp.json")
+	}
+	return filepath.Join(dir, "cowrite", "mcp.json")
+}
+
+// newServer takes the secret store and the MCP configuration explicitly so
+// tests can keep off the user's own.
+func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger, secrets *secret.Store, toolsPath string) *Server {
 	return &Server{
 		cfg: cfg, ws: ws, db: db, ix: ix, log: log,
 		renderer: render.New(),
@@ -54,7 +84,9 @@ func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *ind
 		jobs:     newJobRegistry(),
 		history:  history.New(filepath.Join(cfg.Workspace, ".cowrite"), db),
 		events:   newEventBus(),
-		bridge:   bridge.NewWithToken(pairingToken(secrets, log)),
+		tools:    toolset.New(toolsPath),
+		skills:   skill.New(filepath.Join(cfg.Workspace, ".cowrite", "skills")),
+		github:   skill.NewGitHub(),
 	}
 }
 
@@ -111,7 +143,17 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/run", s.handleAIRun)
 			r.Get("/stream/{id}", s.handleAIStream)
 			r.Delete("/stream/{id}", s.handleAICancel)
+			r.Post("/approve/{id}", s.handleApproveTool)
 		})
+		r.Get("/mcp", s.handleGetTools)
+		r.Put("/mcp", s.handleSaveTools)
+		r.Post("/mcp/check", s.handleCheckTools)
+		r.Get("/skills", s.handleListSkills)
+		r.Put("/skills", s.handleSaveSkill)
+		r.Delete("/skills", s.handleDeleteSkill)
+		r.Put("/skills/enabled", s.handleEnableSkill)
+		r.Get("/skills/hub", s.handleSkillHub)
+		r.Post("/skills/find", s.handleFindSkill)
 		r.Route("/publish", func(r chi.Router) {
 			r.Get("/config", s.handleGetPublishConfig)
 			r.Put("/config", s.handleSavePublishConfig)
@@ -181,6 +223,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	stopSweep := s.jobs.startSweeper(time.Minute)
 	defer stopSweep()
+	defer s.tools.Close()
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
