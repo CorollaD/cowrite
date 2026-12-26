@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -283,8 +284,19 @@ func TestTemplates(t *testing.T) {
 			t.Errorf("%s: %+v", tpl.Name, p)
 		}
 	}
-	if len(list) < 6 {
-		t.Errorf("templates: %+v", list)
+	// Every file that comes with the app is listed: its folder is one of the
+	// groups, and its name is not taken by another.
+	files, err := fs.Glob(builtinTemplates, "templates/*/*.md")
+	if err != nil || len(files) == 0 || len(list) != len(files)+1 {
+		t.Errorf("%d templates for %d files (%v): %+v", len(list), len(files), err, list)
+	}
+	if list[0] != (templateInfo{Name: "我的"}) {
+		t.Errorf("first template: %+v", list[0])
+	}
+	for _, tpl := range list[1:] {
+		if !tpl.Builtin || tpl.Group == "" {
+			t.Errorf("built-in without a group: %+v", tpl)
+		}
 	}
 	if rec := e.do("DELETE", "/api/templates", map[string]any{"name": "周报"}, nil); rec.Code != 400 {
 		t.Errorf("deleted a built-in: %d", rec.Code)

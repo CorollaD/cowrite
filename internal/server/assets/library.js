@@ -367,9 +367,10 @@ listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
 async function chooseTemplate(dir = '') {
   let list;
   if (!await attempt(async () => { list = await api('GET', '/templates'); })) return;
-  choose('选一个模板…', q => [
-    ...list.filter(t => t.name.toLowerCase().includes(q.toLowerCase())).map(t => ({
-      group: '用模板新建', title: t.name, sub: t.builtin ? '自带' : '我的模板', run: () => app.newPost(dir, t.name),
+  for (const t of list) t.group ||= '我的模板';
+  choose('选一个模板新建，可搜名称或分类…', q => [
+    ...list.filter(t => `${t.group} ${t.name}`.toLowerCase().includes(q.toLowerCase())).map(t => ({
+      group: t.group, title: t.name, run: () => app.newPost(dir, t.name),
     })),
     ...(q ? [] : list.filter(t => !t.builtin).map(t => ({
       group: '管理', title: `删除模板「${t.name}」`, icon: 'trash', run: async () => {

@@ -14,15 +14,21 @@ import (
 	"github.com/corollad/cowrite/internal/workspace"
 )
 
-// The templates that come with the app. A file of the same name in the
-// workspace's templates folder takes the place of one.
+// The templates that come with the app, in a folder for each group. A file of
+// the same name in the workspace's templates folder takes the place of one, so
+// no two groups may use the same name.
 //
-//go:embed templates/*.md
+//go:embed templates/*/*.md
 var builtinTemplates embed.FS
+
+// templateGroups are the folders of builtinTemplates, in the order shown.
+var templateGroups = []string{"文章", "工作", "写书", "小说与剧本", "学术", "法律文书"}
 
 type templateInfo struct {
 	Name    string `json:"name"`
 	Builtin bool   `json:"builtin,omitempty"`
+	// Group is the kind of writing a built-in one is for.
+	Group string `json:"group,omitempty"`
 }
 
 func (s *Server) templatesDir() string { return filepath.Join(s.cfg.Workspace, "templates") }
@@ -39,14 +45,16 @@ func (s *Server) listTemplates() ([]templateInfo, error) {
 			out = append(out, templateInfo{Name: name})
 		}
 	}
-	builtin, err := builtinTemplates.ReadDir("templates")
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range builtin {
-		name := strings.TrimSuffix(e.Name(), ".md")
-		if !slices.ContainsFunc(out, func(t templateInfo) bool { return t.Name == name }) {
-			out = append(out, templateInfo{Name: name, Builtin: true})
+	for _, group := range templateGroups {
+		builtin, err := builtinTemplates.ReadDir("templates/" + group)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range builtin {
+			name := strings.TrimSuffix(e.Name(), ".md")
+			if !slices.ContainsFunc(out, func(t templateInfo) bool { return t.Name == name }) {
+				out = append(out, templateInfo{Name: name, Builtin: true, Group: group})
+			}
 		}
 	}
 	return out, nil
@@ -74,7 +82,7 @@ func (s *Server) fromTemplate(name string, now time.Time) (*workspace.Post, erro
 	}
 	var data []byte
 	if list[i].Builtin {
-		data, err = builtinTemplates.ReadFile("templates/" + name + ".md")
+		data, err = builtinTemplates.ReadFile("templates/" + list[i].Group + "/" + name + ".md")
 	} else {
 		data, err = os.ReadFile(filepath.Join(s.templatesDir(), name+".md"))
 	}
