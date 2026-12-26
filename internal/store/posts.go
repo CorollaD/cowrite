@@ -28,7 +28,11 @@ type Post struct {
 	DeletedAt   *int64 `db:"deleted_at"`
 	// Hidden marks a post the user took off the list while keeping its
 	// file, as opposed to one whose file disappeared.
-	Hidden bool `db:"hidden"`
+	Hidden bool   `db:"hidden"`
+	Icon   string `db:"icon"`
+	Cover  string `db:"cover"`
+	// Props is a JSON object of the page's own properties.
+	Props string `db:"props"`
 }
 
 func (p *Post) TagList() []string {
@@ -56,13 +60,14 @@ const upsertPostFields = `
     tags = excluded.tags, content_hash = excluded.content_hash,
     mtime = excluded.mtime, size = excluded.size,
     word_count = excluded.word_count, updated_at = excluded.updated_at,
+    icon = excluded.icon, cover = excluded.cover, props = excluded.props,
     deleted_at = NULL, hidden = 0`
 
 const upsertPost = `
 INSERT INTO posts (id, path, title, slug, tags, content_hash, mtime, size,
-                   word_count, created_at, updated_at, deleted_at)
+                   word_count, created_at, updated_at, icon, cover, props, deleted_at)
 VALUES (:id, :path, :title, :slug, :tags, :content_hash, :mtime, :size,
-        :word_count, :created_at, :updated_at, NULL)
+        :word_count, :created_at, :updated_at, :icon, :cover, :props, NULL)
 ON CONFLICT(id) DO UPDATE SET` + upsertPostFields
 
 // UpsertPost writes an index row, clearing any soft-delete mark since the

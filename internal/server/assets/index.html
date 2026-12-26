@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>cowrite</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%E2%9C%8E%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='1' width='22' height='22' rx='3' fill='%2323734d'/%3E%3Cg transform='translate(5 5) scale(.58)' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'/%3E%3C/g%3E%3C/svg%3E">
 
 <link rel="stylesheet" href="app.css">
 </head>
@@ -40,6 +40,7 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-tree" viewBox="0 0 24 24"><path d="M4 4v14a2 2 0 0 0 2 2h4M4 10h6M14 10h7M14 20h7M4 4h10"/></symbol>
+    <symbol id="i-toc" viewBox="0 0 24 24"><path d="M4 6h16M8 12h12M8 18h12"/></symbol>
     <symbol id="i-side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
     <symbol id="i-heading" viewBox="0 0 24 24"><path d="M6 4v16M18 4v16M6 12h12"/></symbol>
@@ -85,15 +86,15 @@
     <div id="bar">
       <div class="bar-left">
         <button id="sideToggle" class="icon" title="收起 / 展开侧栏（⌘\）"><svg class="ico"><use href="#i-side"/></svg></button>
+        <button id="tocOpen" class="icon" title="展开本页目录" hidden><svg class="ico"><use href="#i-toc"/></svg></button>
         <nav id="crumbs" aria-label="所在位置"></nav>
         <span id="status">选择或新建一篇文章</span>
-        <span id="words"></span>
       </div>
       <div class="bar-right">
         <button id="aiBtn" popovertarget="ai" title="AI 写作"><svg class="ico"><use href="#i-spark"/></svg>AI</button>
         <button id="mic" class="icon" title="按住 F2 说话，或点击开始/停止。选中文字后说指令可直接修改，例如「改短一点」"><svg class="ico"><use href="#i-mic"/></svg></button>
         <button id="more" class="icon" popovertarget="moreMenu" title="更多"><svg class="ico"><use href="#i-more"/></svg></button>
-        <button id="pub" class="primary" title="发布到公众号和其他平台"><svg class="ico"><use href="#i-send"/></svg>发布</button>
+        <button id="pub" title="发布到公众号和其他平台"><svg class="ico"><use href="#i-send"/></svg>发布</button>
         <button id="newInBar" class="icon" title="新建文章"><svg class="ico"><use href="#i-plus"/></svg></button>
       </div>
     </div>
@@ -114,7 +115,7 @@
         </select></label>
       <button id="toggle" class="check"><svg class="ico"><use href="#i-columns"/></svg>分栏预览</button>
       <button id="fmtToggle" class="check"><svg class="ico"><use href="#i-brush"/></svg>格式工具栏</button>
-      <button id="outlineToggle" class="check"><svg class="ico"><use href="#i-tree"/></svg>大纲</button>
+      <button id="outlineToggle" class="check"><svg class="ico"><use href="#i-toc"/></svg>本页目录</button>
       <button id="propsToggle" class="check"><svg class="ico"><use href="#i-tag"/></svg>文章属性</button>
       <hr>
       <div class="menu-head">外观</div>
@@ -136,11 +137,15 @@
     </div>
     <div id="empty">
       <div class="empty-card">
-        <div class="empty-ico"><svg class="ico"><use href="#i-file"/></svg></div>
-        <h2>开始写作</h2>
-        <p>选一篇文章继续写，或者新建一篇。<br>文章以 Markdown 文件保存在你自己的目录里。</p>
-        <button id="emptyNew" class="primary"><svg class="ico"><use href="#i-plus"/></svg>新建文章</button>
-        <button id="emptyAdd"><svg class="ico"><use href="#i-folder"/></svg>打开或导入</button>
+        <h2 class="sr-only">选一篇接着写，或者另起一页。</h2>
+        <!-- Manuscript paper, one character to a cell, two blank cells to
+             open the paragraph. -->
+        <div class="paper" aria-hidden="true"><i></i><i></i><i>选</i><i>一</i><i>篇</i><i>接</i><i>着</i><i>写</i><i>，</i><i>或</i><i>者</i><i>另</i><i>起</i><i>一</i><i>页</i><i>。</i><i class="here"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="empty-acts">
+          <button id="emptyNew" class="primary">新建文章</button>
+          <button id="emptyAdd">打开或导入</button>
+        </div>
+        <p>文章存成 Markdown 文件，放在你自己的目录里。</p>
       </div>
     </div>
     <div id="fmt" role="toolbar" aria-label="格式">
@@ -181,14 +186,32 @@
     </div>
     <div class="palette" id="palColor"></div>
     <div class="palette" id="palHilite"></div>
+    <div id="desk">
+    <nav id="toc" aria-label="本页目录" hidden>
+      <header>
+        <button id="tocTitle" type="button"></button>
+        <button id="tocClose" class="icon" type="button" title="收起本页目录"><svg class="ico"><use href="#i-chevron"/></svg></button>
+      </header>
+      <div id="tocList"></div>
+      <div id="tocResize" title="拖动调整宽度，双击恢复"></div>
+    </nav>
+    <div id="sheet">
     <div id="props" aria-label="文章属性"></div>
     <div id="panes" style="display:none">
       <div id="editor"></div>
       <div id="rich" contenteditable="true" spellcheck="false"
            data-placeholder="开始写…" style="display:none"></div>
       <iframe id="preview" sandbox="allow-same-origin"></iframe>
-      <nav id="outline" aria-label="大纲" hidden></nav>
     </div>
+    </div>
+    </div>
+    <footer id="foot">
+      <button id="count" title="打开字数统计。一格 20 字，一行写满是一页 400 字的稿纸">
+        <span id="gauge" aria-hidden="true"><i></i></span>
+        <span id="sheetNo"></span>
+        <span id="words"></span>
+      </button>
+    </footer>
   </main>
   <div id="result">
     <div class="inner">
@@ -316,7 +339,10 @@
   <dialog id="statsDialog">
     <div class="dlg-body">
       <h2>字数统计</h2>
-      <div class="stat-grid" id="statGrid"></div>
+      <div class="stat-body">
+        <figure id="statSheet"></figure>
+        <dl id="statGrid"></dl>
+      </div>
       <div class="field">
         <label for="goalInput">写作目标（字数，留空则不设）</label>
         <div class="goal-row">

@@ -46,6 +46,8 @@ type Workspace struct {
 	mu          sync.Mutex
 	selfWritten map[string]string
 
+	orderMu sync.Mutex // held while order.json is read or changed
+
 	opened        []Opened
 	openedChanged chan struct{}
 }
@@ -258,11 +260,5 @@ func Slugify(title string) string {
 func (w *Workspace) NewPostPath(title string, now time.Time) string {
 	slug := Slugify(title)
 	dir := filepath.Join(w.PostsDir(), now.Format("2006"), now.Format("01"))
-	candidate := filepath.Join(dir, slug+".md")
-	for i := 2; ; i++ {
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate
-		}
-		candidate = filepath.Join(dir, fmt.Sprintf("%s-%d.md", slug, i))
-	}
+	return freePage(dir, slug)
 }

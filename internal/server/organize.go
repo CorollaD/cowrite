@@ -261,7 +261,12 @@ func (s *Server) handleMovePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
 	}
-	to, err := s.ws.MovePost(from, dir, name, s.imagesOf(e.Post))
+	known, err := s.db.AllPaths()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "list posts", err)
+		return
+	}
+	to, moves, err := s.ws.MovePage(from, dir, name, s.imagesOf(e.Post))
 	if err != nil {
 		s.failUser(w, "移动失败", err)
 		return
@@ -270,11 +275,19 @@ func (s *Server) handleMovePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "reindex post", err)
 		return
 	}
+	links, err := s.afterMove(known, moves)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex posts", err)
+		return
+	}
 	if p, err = s.db.GetPost(p.ID); err != nil {
 		s.fail(w, http.StatusInternalServerError, "reload post", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, summarize(*p))
+	writeJSON(w, http.StatusOK, struct {
+		postSummary
+		relinked
+	}{summarize(*p), links})
 }
 
 // imagesOf lists the files an article shows. The rendered page is looked at
@@ -350,21 +363,16 @@ func (s *Server) handleMoveFolder(w http.ResponseWriter, r *http.Request) {
 		s.failUser(w, "移动文件夹失败", err)
 		return
 	}
-	if err := s.ix.Sync(); err != nil {
+	moves := []workspace.Moved{{From: s.ws.Abs(filepath.FromSlash(req.Path)), To: s.ws.Abs(filepath.FromSlash(path))}}
+	links, err := s.afterMove(known, moves)
+	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "reindex posts", err)
 		return
 	}
-	// In a new place, what was taken off the list would count as new.
-	prefix := s.ws.Key(s.ws.Abs(filepath.FromSlash(req.Path))) + string(filepath.Separator)
-	for key, p := range known {
-		if p.Hidden && strings.HasPrefix(key, prefix) {
-			if err := s.db.HidePost(p.ID); err != nil {
-				s.log.Warn("hide moved post failed", "post", p.ID, "err", err)
-			}
-			_ = s.db.RemoveFromSearch(p.ID)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"path": path})
+	writeJSON(w, http.StatusOK, struct {
+		Path string `json:"path"`
+		relinked
+	}{path, links})
 }
 
 func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +422,83 @@ func (s *Server) handleRestoreTrashed(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePurgeTrashed(w http.ResponseWriter, r *http.Request) {
 	if err := s.ws.Purge(chi.URLParam(r, "id")); err != nil {
 		s.failUser(w, "删除失败", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// relinked is what became of the links to pages that were moved.
+type relinked struct {
+	Relinked  int  `json:"relinked"`            // pages whose links were updated
+	LinksLeft bool `json:"linksLeft,omitempty"` // some could not be
+}
+
+// afterMove brings everything that goes by path up to date: links between
+// pages, the order of the tree and the index. known is the index as it was
+// before.
+func (s *Server) afterMove(known map[string]store.Post, moves []workspace.Moved) (relinked, error) {
+	if err := s.ws.MoveOrder(moves); err != nil {
+		s.log.Warn("order of pages not updated", "err", err)
+	}
+	// The files are where they were asked to be, so what goes wrong with a
+	// link is reported but does not make the move a failure.
+	changed, err := s.ws.Relink(moves...)
+	links := relinked{Relinked: len(changed), LinksLeft: err != nil}
+	if err != nil {
+		s.log.Warn("links not updated", "err", err)
+	}
+	if err := s.ix.Sync(); err != nil {
+		return links, err
+	}
+
+	hidden := map[string]bool{}
+	for _, p := range known {
+		hidden[p.ID] = p.Hidden
+	}
+	now, err := s.db.AllPaths()
+	if err != nil {
+		return links, err
+	}
+	// With another path or content, what was taken off the list would count
+	// as new.
+	for _, p := range now {
+		if hidden[p.ID] && !p.Hidden {
+			if err := s.db.HidePost(p.ID); err != nil {
+				s.log.Warn("hide moved post failed", "post", p.ID, "err", err)
+			}
+			_ = s.db.RemoveFromSearch(p.ID)
+		}
+	}
+	// Whoever has one of them open has to load it again. In one event: many
+	// would overrun a browser's queue.
+	var ids []string
+	for _, path := range changed {
+		if p, ok := now[s.ws.Key(path)]; ok {
+			ids = append(ids, p.ID)
+		}
+	}
+	if len(ids) > 0 {
+		s.Publish("file", map[string]any{"kind": "updated", "postIds": ids})
+	}
+	return links, nil
+}
+
+func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.ws.Order())
+}
+
+// handleSetOrder records the order the user dragged a folder's items into.
+func (s *Server) handleSetOrder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir   string   `json:"dir"`
+		Names []string `json:"names"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	if err := s.ws.SetOrder(req.Dir, req.Names); err != nil {
+		s.failUser(w, "保存顺序失败", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

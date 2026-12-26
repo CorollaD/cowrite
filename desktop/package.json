@@ -1,7 +1,7 @@
 {
   "name": "cowrite-desktop",
   "productName": "cowrite",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "本地运行的写作台",
   "author": "CorollaD",

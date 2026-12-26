@@ -337,11 +337,13 @@ async function refreshList() {
   // Saving refreshes the list, which must not replace search results.
   const q = searchEl.value;
   if (q.trim()) return runSearch(q);
-  const [posts, folders] = await Promise.all([
-    api('GET', '/posts'), api('GET', '/folders').catch(() => []),
+  const [posts, folders, arranged] = await Promise.all([
+    api('GET', '/posts'), api('GET', '/folders').catch(() => []), api('GET', '/order').catch(() => ({})),
   ]);
   allPosts = posts;
   emptyFolders = folders;
+  order = arranged;
+  pageOfDir = new Map(posts.map(p => [subDir(p), p]));
   emit('list');
   if (searchEl.value !== q) return;
   if (listView === 'tree') {
@@ -414,6 +416,21 @@ function treePath(p) {
   return dirs;
 }
 
+// The folder holding the pages under a page: the one beside it, of the
+// same name.
+const fileName = p => p.path.split(/[\\/]/).pop();
+const subDir = p => `${treePath(p).at(-1).path}/${fileName(p).replace(/\.[^.]+$/, '')}`;
+
+let order = {};              // names in the order they were dragged into, by folder
+let pageOfDir = new Map();   // page, by the folder of the pages under it
+let drawnNames = new Map();  // names as the tree shows them, by folder
+
+const pageAt = path => pageOfDir.get(path);
+const namesIn = path => drawnNames.get(path) || [];
+
+// What to call a directory: one with a page's subpages goes by its title.
+const dirTitle = d => { const p = pageAt(d.path); return p ? p.title || '无标题' : d.name; };
+
 function buildTree(posts) {
   const roots = new Map();
   const nodeIn = (siblings, { path, name }) => {
@@ -440,9 +457,42 @@ function buildTree(posts) {
 
 const isExpanded = (path, depth) => treeOpen[path] ?? depth === 0;
 
+// The rows in a directory, in order: folders, and pages with what is
+// under them.
+function contentsOf(node) {
+  // Years and months newest first, everything else by name.
+  const dirs = [...node.dirs.values()].sort((a, b) =>
+    /^\d+$/.test(a.name) && /^\d+$/.test(b.name) ? b.name - a.name : byName(a.name, b.name));
+  const plain = new Map(dirs.map(d => [d.path, d]));
+  // By file name: titles change while they are being typed.
+  const pages = node.posts.sort((a, b) => byName(a.path, b.path)).map(p => {
+    const path = subDir(p), under = plain.get(path);
+    plain.delete(path);
+    return { name: fileName(p), path, post: p, node: under };
+  });
+  const rows = [...[...plain.values()].map(d => ({ name: d.name, path: d.path, node: d })), ...pages];
+  // Then as dragged by hand; what was never dragged comes last.
+  const at = new Map((order[node.path] || []).map((name, i) => [name, i]));
+  const rank = r => at.get(r.name) ?? at.size;
+  if (at.size) rows.sort((a, b) => rank(a) - rank(b));
+  drawnNames.set(node.path, rows.map(r => r.name));
+  return rows;
+}
+
 function setExpanded(path, on) {
   treeUntouched = false;
   treeOpen[path] = on;
+  localStorage.setItem('cw.tree', JSON.stringify(treeOpen));
+}
+
+// What was expanded stays so when it is moved or renamed.
+function moveExpanded(from, to) {
+  if (from === to) return;
+  for (const path of Object.keys(treeOpen)) {
+    if (path !== from && !path.startsWith(from + '/')) continue;
+    treeOpen[to + path.slice(from.length)] = treeOpen[path];
+    delete treeOpen[path];
+  }
   localStorage.setItem('cw.tree', JSON.stringify(treeOpen));
 }
 
@@ -457,26 +507,29 @@ function renderTree(posts) {
   // The first time, show where the latest article is.
   if (treeUntouched && posts.length) revealInTree(posts[0]);
 
-  const focused = document.activeElement?.closest?.('.dir')?.dataset.path;
+  const active0 = document.activeElement, focusedRow = active0?.closest?.('#list [data-key]');
+  const focused = focusedRow?.dataset.key;
+  const focusedPart = active0 === focusedRow ? null : active0?.matches?.('.fold') ? '.fold' : '.dir-name';
+  drawnNames = new Map();
   const rows = [];
   const addContents = (node, depth) => {
-    // Years and months newest first, everything else by name.
-    const dirs = [...node.dirs.values()].sort((a, b) =>
-      /^\d+$/.test(a.name) && /^\d+$/.test(b.name) ? b.name - a.name : byName(a.name, b.name));
-    for (const d of dirs) addDir(d, depth);
-    // By file name: titles change while they are being typed.
-    for (const p of node.posts.sort((a, b) => byName(a.path, b.path))) {
-      const el = postItem(p);
-      el.style.setProperty('--depth', depth);
-      el.dataset.dir = node.path;
-      el.draggable = !p.outside;
-      el.title = `${p.path}\n${el.querySelector('.m').textContent}`;
-      rows.push(el);
+    for (const item of contentsOf(node)) {
+      if (!item.post) {
+        addDir(item.node, depth, node.path);
+        continue;
+      }
+      const under = item.node && (item.node.posts.length || item.node.dirs.size) ? item.node : null;
+      const expanded = under && (treeOpen[item.path] ?? false);
+      rows.push(pageRow(item, depth, node.path, under, expanded));
+      if (expanded) addContents(under, depth + 1);
     }
   };
-  const addDir = (node, depth) => {
+  const addDir = (node, depth, parent) => {
     const expanded = isExpanded(node.path, depth);
-    rows.push(dirRow(node, depth, expanded));
+    const row = dirRow(node, depth, expanded);
+    row.dataset.key = node.path;
+    if (parent !== undefined) Object.assign(row.dataset, { dir: parent, name: node.name });
+    rows.push(row);
     if (expanded) addContents(node, depth + 1);
   };
   const favorites = posts.filter(p => p.favorite);
@@ -497,7 +550,8 @@ function renderTree(posts) {
   listEl.replaceChildren(...rows);
 
   if (focused !== undefined) {
-    rows.find(el => el.dataset.path === focused)?.querySelector('.dir-name').focus({ preventScroll: true });
+    const row = rows.find(el => el.dataset.key === focused);
+    (focusedPart ? row?.querySelector(focusedPart) : row)?.focus({ preventScroll: true });
   }
   const active = listEl.querySelector('.item.active:not(.fav)');
   if (scrollToActive && active) {
@@ -510,6 +564,32 @@ function sectionRow(text) {
   const el = document.createElement('div');
   el.className = 'tree-head';
   el.textContent = text;
+  return el;
+}
+
+function pageRow({ name, path, post }, depth, dir, under, expanded) {
+  const el = postItem(post);
+  el.style.setProperty('--depth', depth);
+  Object.assign(el.dataset, { dir, name, key: path });
+  el.draggable = !post.outside;
+  el.tabIndex = 0;
+  el.title = `${post.path}\n${el.querySelector('.m').textContent}`;
+  el.onclick = e => { if (!e.target.closest('button')) open(post.id); };
+  el.onkeydown = e => { if (e.key === 'Enter' && e.target === el) open(post.id); };
+  el.insertAdjacentHTML('afterbegin', '<svg class="ico"><use href="#i-file"/></svg>');
+  if (under) {
+    el.insertAdjacentHTML('afterbegin',
+      '<button type="button" class="fold"><svg class="ico"><use href="#i-chevron"/></svg></button>');
+    const b = el.querySelector('.fold');
+    b.title = expanded ? '收起子页面' : '展开子页面';
+    b.setAttribute('aria-expanded', expanded);
+    b.onclick = () => { setExpanded(path, !expanded); renderTree(treePosts); };
+  }
+  // Handled in library.js.
+  el.querySelector('.item-del').remove();
+  el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
+    <button type="button" data-act="menu" title="更多操作">⋯</button>
+    ${post.outside ? '' : '<button type="button" data-act="new" title="新建子页面">+</button>'}</span>`);
   return el;
 }
 
@@ -582,12 +662,14 @@ function leaveArticle() {
 
 async function deletePost(p) {
   const name = p.title || '无标题';
+  const under = allPosts.filter(o => treePath(o).some(d => d.path === subDir(p))).length;
+  const kept = under ? `\n它下面的 ${under} 个子页面会留下，放在同名文件夹里。` : '';
   const choice = p.outside ? await ask(`从列表移除「${name}」`,
-    `文件保留在 ${p.path}，不会删除。`, [
+    `文件保留在 ${p.path}，不会删除。` + kept, [
       ['cancel', '取消'], ['hide', '从列表移除', 'primary'],
     ]) : await ask(`删除「${name}」`,
     `只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
-    '删除：移到回收站，可以从那里恢复。', [
+    '删除：移到回收站，可以从那里恢复。' + kept, [
       ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除', 'primary'],
     ]);
   if (choice !== 'hide' && choice !== 'purge') return;
@@ -815,9 +897,24 @@ function setStatus(text, warn = false) {
 }
 let statsTimer = null, lastStats = null;
 
+// Length is counted the way manuscript paper does it: 400 cells a page.
+const PAGE = 400;
+const pageOf = words => {
+  const no = Math.max(1, Math.ceil(words / PAGE));
+  return { no, filled: words - (no - 1) * PAGE };
+};
+
+function showWords(words) {
+  const goal = Number(localStorage.getItem('cw.goal') || 0);
+  const { no, filled } = pageOf(words);
+  wordsEl.textContent = goal > 0 ? `${words} / ${goal} 字` : `${words} 字`;
+  $('#sheetNo').textContent = `第 ${no} 页`;
+  $('#gauge i').style.width = (filled / PAGE) * 100 + '%';
+}
+
 function updateWords() {
   // Show the estimate at once, then reconcile with the server.
-  wordsEl.textContent = estimateWords(editor.value) + ' 字';
+  showWords(estimateWords(editor.value));
   clearTimeout(statsTimer);
   statsTimer = setTimeout(refreshStats, 500);
 }
@@ -828,10 +925,7 @@ async function refreshStats() {
   } catch {
     return; // keep the estimate rather than blanking the count
   }
-  const goal = Number(localStorage.getItem('cw.goal') || 0);
-  wordsEl.textContent = goal > 0
-    ? `${lastStats.words} / ${goal} 字`
-    : `${lastStats.words} 字`;
+  showWords(lastStats.words);
   if (statsDlg.open) renderStats();
 }
 
@@ -2391,7 +2485,7 @@ events.addEventListener('change', async e => {
 
   const c = msg.data;
   refreshList();
-  if (!current || c.postId !== current.id) return;
+  if (!current || !(c.postIds || [c.postId]).includes(current.id)) return;
 
   if (c.kind === 'removed') {
     setStatus('这篇文章的文件已被删除', true);
@@ -2521,19 +2615,36 @@ const STAT_FIELDS = [
   ['readMinutes','阅读时长', '分钟'],
 ];
 
+// The page being written, as a 20 by 20 sheet with the used cells filled.
+function drawSheet(words) {
+  const { no, filled } = pageOf(words);
+  const CELL = 11, ROW = 14, SIDE = 20;   // rows sit apart, as on real paper
+  let used = '', lines = '';
+  for (let y = 0; y < SIDE; y++) {
+    const n = Math.max(0, Math.min(SIDE, filled - y * SIDE));
+    if (n) used += `M0 ${y * ROW}h${n * CELL}v${CELL}h${-n * CELL}z`;
+    lines += `M0 ${y * ROW}h${SIDE * CELL}v${CELL}h${-SIDE * CELL}z`;
+    for (let x = 1; x < SIDE; x++) lines += `M${x * CELL} ${y * ROW}v${CELL}`;
+  }
+  $('#statSheet').innerHTML =
+    `<svg viewBox="-.5 -.5 ${SIDE * CELL + 1} ${SIDE * ROW - ROW + CELL + 1}" aria-hidden="true">` +
+    `<path class="used" d="${used}"/><path class="lines" d="${lines}"/></svg><figcaption></figcaption>`;
+  $('#statSheet figcaption').textContent = `第 ${no} 页，写了 ${filled} 格，共 ${PAGE} 格`;
+}
+
 function renderStats() {
   const grid = $('#statGrid');
   grid.innerHTML = '';
   if (!lastStats) return;
 
   for (const [key, label, hint] of STAT_FIELDS) {
-    const el = document.createElement('div');
-    el.className = 'stat';
-    el.innerHTML = '<div class="v"></div><div class="k"></div>';
-    el.querySelector('.v').textContent = lastStats[key];
-    el.querySelector('.k').textContent = hint ? `${label} · ${hint}` : label;
-    grid.append(el);
+    const row = document.createElement('div');
+    row.innerHTML = '<dt></dt><dd></dd>';
+    row.querySelector('dt').textContent = hint ? `${label}（${hint}）` : label;
+    row.querySelector('dd').textContent = lastStats[key];
+    grid.append(row);
   }
+  drawSheet(lastStats.words);
 
   $('#statNote').textContent =
     `中文 ${lastStats.cjk} 字，西文 ${lastStats.latin} 词。` +
@@ -2560,7 +2671,7 @@ $('#goalInput').addEventListener('input', () => {
   refreshStats();
 });
 
-wordsEl.onclick = async () => {
+$('#count').onclick = async () => {
   if (!current) { toast('先打开一篇文章'); return; }
   $('#goalInput').value = localStorage.getItem('cw.goal') || '';
   await refreshStats();
@@ -3674,6 +3785,6 @@ export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
   formatCommand, stripInline, exec, restoreRich, setRichRange, selectionScope, togglePalette,
-  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, treePath, inFolder,
+  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

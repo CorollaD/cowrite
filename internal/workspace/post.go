@@ -71,6 +71,9 @@ func ParsePost(data []byte) (*Post, error) {
 	if err := yaml.Unmarshal(raw, &meta); err != nil {
 		return nil, fmt.Errorf("parse front matter: %w", err)
 	}
+	for name, v := range meta.Extra {
+		meta.Extra[name] = keepDays(v)
+	}
 	return &Post{Meta: meta, Body: string(body)}, nil
 }
 

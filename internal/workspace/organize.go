@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -80,10 +81,29 @@ func freePath(dir, base, ext string) string {
 	return path
 }
 
+// freePage is freePath for a new page. A folder of that name counts as
+// taking it: what is in there would become the pages under the new one.
+func freePage(dir, base string) string {
+	path := filepath.Join(dir, base+".md")
+	for i := 2; exists(path) || exists(SubpagesDir(path)); i++ {
+		path = filepath.Join(dir, fmt.Sprintf("%s-%d.md", base, i))
+	}
+	return path
+}
+
+// besidePage refuses to put a folder where it would become the pages under
+// a page that is there already.
+func besidePage(folder string) error {
+	if exists(folder + ".md") {
+		return Invalid("已经有叫「%s」的页面", filepath.Base(folder))
+	}
+	return nil
+}
+
 // CreateIn writes a new article into a directory from CreateDir. Outside
 // the posts tree the file is the body alone, as for any opened file.
 func (w *Workspace) CreateIn(dir string, post *Post) (*Entry, error) {
-	path := freePath(dir, Slugify(post.Meta.Title), ".md")
+	path := freePage(dir, Slugify(post.Meta.Title))
 	if !IsOutside(w.Key(path)) {
 		return w.Save(path, post, "")
 	}
@@ -115,6 +135,12 @@ func (w *Workspace) MakeFolder(parentKey, name string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(parent, name)
+	if err := besidePage(path); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil { // a page's may not be there yet
+		return "", fmt.Errorf("create folder: %w", err)
+	}
 	if err := os.Mkdir(path, 0o755); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return "", Invalid("「%s」已经存在", name)
@@ -144,7 +170,7 @@ func (w *Workspace) EmptyFolders() []string {
 			switch {
 			case e.IsDir() && !skipDir(e.Name()):
 				empty = visit(filepath.Join(dir, e.Name())) && empty
-			case e.Name() != finderFile:
+			case e.Name() != finderFile && e.Name() != databaseFile:
 				empty = false
 			}
 		}
@@ -173,7 +199,7 @@ func (w *Workspace) RemoveFolder(key string) error {
 			return err
 		case d.IsDir():
 			dirs = append(dirs, p)
-		case d.Name() == finderFile:
+		case d.Name() == finderFile || d.Name() == databaseFile:
 			junk = append(junk, p)
 		default:
 			return Invalid("文件夹里还有文件，先移走或删除它们")
@@ -218,14 +244,25 @@ func (w *Workspace) MoveFolder(key, parentKey, name string) (string, error) {
 	if to == from {
 		return key, nil
 	}
+	if err := besidePage(to); err != nil {
+		return "", err
+	}
 	if err := w.imagesUsedAbove(from); err != nil {
 		return "", err
 	}
 	if exists(to) && !sameFile(from, to) { // the same one when only letter case changes
 		return "", Invalid("目标位置已经有「%s」", name)
 	}
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", fmt.Errorf("move folder: %w", err)
+	if err := w.renameDir(from, to); err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(w.Key(to)), nil
+}
+
+// renameDir moves a directory with all that is in it.
+func (w *Workspace) renameDir(from, to string) error {
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return fmt.Errorf("move folder: %w", err)
 	}
 	// So that the watcher does not report the articles as edited elsewhere.
 	_ = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
@@ -240,9 +277,9 @@ func (w *Workspace) MoveFolder(key, parentKey, name string) (string, error) {
 		return nil
 	})
 	if err := os.Rename(from, to); err != nil {
-		return "", fmt.Errorf("move folder: %w", err)
+		return fmt.Errorf("move folder: %w", err)
 	}
-	return filepath.ToSlash(w.Key(to)), nil
+	return nil
 }
 
 func sameFile(a, b string) bool {
@@ -255,15 +292,19 @@ func sameFile(a, b string) bool {
 }
 
 // imagesUsedAbove refuses to move a folder holding images that articles
-// above it show: their links would break.
-func (w *Workspace) imagesUsedAbove(folder string) error {
+// above it, other than except, show: their links would break.
+func (w *Workspace) imagesUsedAbove(folder string, except ...string) error {
 	for dir := filepath.Dir(folder); within(w.PostsDir(), dir); dir = filepath.Dir(dir) {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 				continue
 			}
-			post, err := w.Load(filepath.Join(dir, e.Name()))
+			path := filepath.Join(dir, e.Name())
+			if slices.Contains(except, path) {
+				continue
+			}
+			post, err := w.Load(path)
 			if err != nil {
 				continue
 			}

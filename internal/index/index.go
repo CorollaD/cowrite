@@ -4,6 +4,7 @@
 package index
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -36,7 +37,7 @@ func New(ws *workspace.Workspace, db *store.DB, log *slog.Logger) *Index {
 // such as how words are counted or titles cleaned. Unchanged files are
 // normally skipped, so without this an existing post would keep the old
 // numbers until someone happened to edit it.
-const indexVersion = "3"
+const indexVersion = "4"
 
 const settingIndexVersion = "index.version"
 
@@ -143,6 +144,14 @@ func (ix *Index) upsert(e workspace.Entry) error {
 		ix.log.Warn("search index failed", "post", e.RelPath, "err", err)
 	}
 
+	props, err := json.Marshal(post.Props())
+	if err != nil {
+		return fmt.Errorf("encode properties: %w", err)
+	}
+	if err := ix.db.SetLinks(post.Meta.ID, ix.ws.PageLinks(e)); err != nil {
+		ix.log.Warn("link index failed", "post", e.RelPath, "err", err)
+	}
+
 	return ix.db.UpsertPost(&store.Post{
 		ID:          post.Meta.ID,
 		Path:        e.RelPath,
@@ -155,6 +164,9 @@ func (ix *Index) upsert(e workspace.Entry) error {
 		WordCount:   workspace.WordCount(post.Body),
 		CreatedAt:   created.Unix(),
 		UpdatedAt:   updated.Unix(),
+		Icon:        post.Icon(),
+		Cover:       post.Meta.Cover,
+		Props:       string(props),
 	})
 }
 

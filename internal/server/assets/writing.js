@@ -1,8 +1,8 @@
 // Tools at the place of writing: the slash menu, the bubble over selected
-// text, the outline, and the handle for moving blocks in rich text.
+// text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
-import { el, icon, isMod, place, showMenu, toggleSetting } from './ui.js';
+import { el, icon, isMod, place, showMenu, toggleSetting, widthHandle } from './ui.js';
 
 const { $, api, hooks, editor, richEl, toast, formatCommand } = app;
 const view = editor.view;
@@ -314,14 +314,19 @@ aiInput.addEventListener('keydown', e => {
   app.runCommand('edit', { instruction });
 });
 
-// ---- 大纲 ---------------------------------------------------------------
+// ---- 本页目录 -----------------------------------------------------------
 
-const outline = $('#outline');
-let headings = [], outlineTimer = 0;
+// The headings of the open page, in a column left of the text. Put away, or
+// where there is no room for it, it shows over the text on hovering a button.
+const toc = $('#toc'), tocList = $('#tocList'), tocOpen = $('#tocOpen'), tocTitle = $('#tocTitle');
+const TOC_MIN = 160, TOC_MAX = 400;
+let headings = [], tocTimer = 0, tocWanted = false;
+let titled = false;          // whether the first heading is the page's title
+let folded = new Set();      // headings whose subheadings are hidden, by key
 
 function readHeadings() {
   if (isRich()) {
-    return [...richEl.querySelectorAll('h1, h2, h3')].map(h => ({
+    return [...richEl.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(h => ({
       level: +h.tagName[1], text: h.textContent.trim(), node: h,
     })).filter(h => h.text);
   }
@@ -331,7 +336,7 @@ function readHeadings() {
     n++;
     const f = line.match(/^\s*(```|~~~)/)?.[1];
     if (f) { if (!fence) fence = f; else if (fence === f) fence = null; continue; }
-    const m = !fence && line.match(/^(#{1,3})\s+(.+?)[\s#]*$/);
+    const m = !fence && line.match(/^(#{1,6})\s+(.+?)[\s#]*$/);
     if (m) out.push({ level: m[1].length, text: app.stripInline(m[2]), line: n });
   }
   return out;
@@ -347,22 +352,58 @@ function goTo(h) {
   view.focus();
 }
 
-function drawOutline() {
+function drawToc() {
   headings = app.current ? readHeadings() : [];
-  outline.hidden = headings.length < 2;
-  const top = Math.min(...headings.map(h => h.level));
-  outline.replaceChildren(...headings.map(h => {
-    const b = el('button', { type: 'button', title: h.text });
-    b.style.setProperty('--lv', h.level - top);
-    b.append(el('i'), el('span', { textContent: h.text }));
-    b.onclick = () => goTo(h);
-    return b;
-  }));
-  markOutline();
+  titled = headings[0]?.level === 1 && !headings.slice(1).some(h => h.level === 1);
+  tocTitle.textContent = titled ? headings[0].text : '本页目录';
+  tocTitle.title = titled ? '回到开头' : '';
+  tocTitle.disabled = !titled;
+
+  // Each heading knows the one it is under, and whether any are under it.
+  const above = [], seen = {};
+  for (const h of headings.slice(titled ? 1 : 0)) {
+    while (above.length && above.at(-1).level >= h.level) above.pop();
+    h.parent = above.at(-1);
+    if (h.parent) h.parent.parts = true;
+    h.depth = above.length;
+    // The same text may head several sections.
+    const name = `${h.level} ${h.text}`;
+    h.key = `${name} ${seen[name] = (seen[name] || 0) + 1}`;
+    above.push(h);
+  }
+  drawTocRows();
+  fitToc();
 }
 
-function markOutline() {
-  if (outline.hidden) return;
+const hiddenIn = h => { for (let p = h.parent; p; p = p.parent) if (folded.has(p.key)) return true; return false; };
+
+function drawTocRows() {
+  const focused = document.activeElement?.closest?.('.toc-row')?.dataset.key;
+  tocList.replaceChildren(...headings.filter(h => h.key && !hiddenIn(h)).map(h => {
+    const row = el('div', { className: 'toc-row' });
+    row.dataset.key = h.key;
+    row.style.setProperty('--depth', h.depth);
+    if (h.parts) {
+      const open = !folded.has(h.key);
+      const b = el('button', { type: 'button', className: 'fold', title: open ? '收起下级标题' : '展开下级标题' });
+      b.innerHTML = icon('chevron');
+      b.setAttribute('aria-expanded', open);
+      b.onclick = () => { if (open) folded.add(h.key); else folded.delete(h.key); drawTocRows(); };
+      row.append(b);
+    }
+    const go = el('button', { type: 'button', className: 'go', textContent: h.text, title: h.text });
+    go.onclick = () => { goTo(h); peek(false); };
+    row.append(go);
+    return row;
+  }));
+  if (focused) [...tocList.children].find(r => r.dataset.key === focused)?.querySelector('button').focus({ preventScroll: true });
+  markToc();
+}
+
+function markToc() {
+  if (toc.hidden && !document.body.classList.contains('toc')) return;
+  // Scrolled while switching modes: these are the other editor's headings.
+  if (headings.length && isRich() !== Boolean(headings[0].node)) return;
   let now = 0;
   if (isRich()) {
     const y = richEl.getBoundingClientRect().top + 60;
@@ -372,21 +413,100 @@ function markOutline() {
     const line = view.state.doc.lineAt(view.lineBlockAtHeight(Math.max(0, y)).from).number;
     headings.forEach((h, i) => { if (h.line <= line) now = i; });
   }
-  [...outline.children].forEach((b, i) => b.classList.toggle('on', i === now));
+  // One that is folded away is stood for by the heading it is under.
+  let h = headings[now];
+  while (h && hiddenIn(h)) h = h.parent;
+  for (const row of tocList.children) {
+    const on = row.dataset.key === h?.key;
+    if (on && !row.classList.contains('on')) {
+      const top = row.offsetTop, end = top + row.offsetHeight;
+      if (top < tocList.scrollTop) tocList.scrollTop = top;
+      else if (end > tocList.scrollTop + tocList.clientHeight) tocList.scrollTop = end - tocList.clientHeight;
+    }
+    row.classList.toggle('on', on);
+    if (on) row.lastChild.setAttribute('aria-current', 'location');
+    else row.lastChild.removeAttribute('aria-current');
+  }
 }
-const laterOutline = () => { clearTimeout(outlineTimer); outlineTimer = setTimeout(drawOutline, 250); };
-for (const name of ['opened', 'left', 'content', 'mode']) hooks.addEventListener(name, laterOutline);
-for (const scroller of [view.scrollDOM, richEl]) {
-  scroller.addEventListener('scroll', markOutline, { passive: true });
-}
-outline.addEventListener('mousedown', e => e.preventDefault());
 
-toggleSetting($('#outlineToggle'), 'cw.outline', 'outline', true);
+// How much room is left for the contents once the text has what it needs.
+function tocRoom() {
+  const split = !isRich() && !document.body.classList.contains('solo');
+  return $('#main').clientWidth - (split ? 760 : 560);
+}
+const tocWidth = () => parseInt(document.documentElement.style.getPropertyValue('--toc')) || 220;
+
+function fitToc() {
+  const any = headings.length > 1 && !document.body.classList.contains('focus');
+  const docked = any && tocWanted && tocRoom() >= Math.min(tocWidth(), 220);
+  const changed = docked !== document.body.classList.contains('toc');
+  document.body.classList.toggle('toc', docked);
+  if (docked || !any) peek(false);
+  toc.hidden = !docked && !toc.classList.contains('peek');
+  tocOpen.hidden = !any || docked;
+  if (changed && docked) markToc();
+}
+
+let peekTimer = 0;
+function peek(on) {
+  clearTimeout(peekTimer);
+  if (on === toc.classList.contains('peek')) return;
+  toc.classList.toggle('peek', on);
+  toc.hidden = !on && !document.body.classList.contains('toc');
+  if (!on) return;
+  const r = tocOpen.getBoundingClientRect();
+  toc.style.setProperty('--x', r.left + 'px');
+  toc.style.setProperty('--y', r.bottom + 6 + 'px');
+  markToc();
+}
+const peekSoon = on => { clearTimeout(peekTimer); peekTimer = setTimeout(() => peek(on), on ? 120 : 250); };
+for (const part of [tocOpen, toc]) {
+  part.addEventListener('pointerenter', e => {
+    if (e.pointerType === 'mouse' && !document.body.classList.contains('toc')) peekSoon(true);
+  });
+  part.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') peekSoon(false); });
+}
+document.addEventListener('pointerdown', e => {
+  if (!toc.contains(e.target) && !tocOpen.contains(e.target)) peek(false);
+});
+addEventListener('keydown', e => { if (e.key === 'Escape') peek(false); });
+
+toggleSetting($('#outlineToggle'), 'cw.outline', 'wants-toc', true, on => { tocWanted = on; fitToc(); });
+tocOpen.onclick = () => {
+  if (!tocWanted) $('#outlineToggle').click();
+  // Still no room beside the text, so over it.
+  if (!document.body.classList.contains('toc')) peek(true);
+};
+$('#tocClose').onclick = () => { $('#outlineToggle').click(); tocOpen.focus({ focusVisible: false }); };
+tocTitle.onclick = () => { goTo(headings[0]); peek(false); };
+toc.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
+widthHandle($('#tocResize'), {
+  key: 'cw.toc', name: '--toc', min: TOC_MIN,
+  max: () => Math.max(TOC_MIN, Math.min(TOC_MAX, tocRoom())),
+  from: () => toc.getBoundingClientRect().left,
+});
+
+const laterToc = () => { clearTimeout(tocTimer); tocTimer = setTimeout(drawToc, 250); };
+for (const name of ['opened', 'left', 'mode']) hooks.addEventListener(name, drawToc);
+hooks.addEventListener('opened', () => { tocList.scrollTop = 0; });
+hooks.addEventListener('content', laterToc);
+let tocOf = null;
+hooks.addEventListener('opened', () => {
+  if (tocOf === app.current?.id) return;
+  tocOf = app.current?.id;
+  folded = new Set();
+  drawTocRows();
+});
+new ResizeObserver(fitToc).observe($('#main'));
+for (const scroller of [view.scrollDOM, richEl]) {
+  scroller.addEventListener('scroll', markToc, { passive: true });
+}
+
 toggleSetting($('#fmtToggle'), 'cw.fmt', 'fmtbar', false);
 
 const previewBtn = $('#toggle');
 const syncPreview = () => previewBtn.setAttribute('aria-pressed', !document.body.classList.contains('solo'));
-previewBtn.addEventListener('click', syncPreview);
+previewBtn.addEventListener('click', () => { syncPreview(); fitToc(); });
 syncPreview();
 
 // ---- 块手柄（富文本） ----------------------------------------------------
@@ -538,4 +658,4 @@ function blockMenu(node) {
   ]);
 }
 
-drawOutline();
+drawToc();

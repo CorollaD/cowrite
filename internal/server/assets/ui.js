@@ -152,3 +152,24 @@ export function toggleSetting(btn, key, cls, byDefault, changed = () => {}) {
   btn.onclick = () => set(!document.body.classList.contains(cls));
   set((localStorage.getItem(key) ?? (byDefault ? '1' : '0')) === '1');
 }
+
+// A strip dragged sideways to set a width, kept as a variable on the page.
+// from() is the left edge the width is measured from.
+export function widthHandle(handle, { key, name, min, max, from = () => 0 }) {
+  const root = document.documentElement;
+  const set = px => px ? root.style.setProperty(name, px + 'px') : root.style.removeProperty(name);
+  set(Number(localStorage.getItem(key)) || 0);
+  handle.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('on');
+  });
+  handle.addEventListener('pointermove', e => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    const px = Math.round(Math.max(min, Math.min(max(), e.clientX - from())));
+    set(px);
+    localStorage.setItem(key, px);
+  });
+  for (const ev of ['pointerup', 'pointercancel']) handle.addEventListener(ev, () => handle.classList.remove('on'));
+  handle.ondblclick = () => { localStorage.removeItem(key); set(0); };
+}

@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/folders", s.handleMakeFolder)
 		r.Delete("/folders", s.handleRemoveFolder)
 		r.Post("/folders/move", s.handleMoveFolder)
+		r.Get("/order", s.handleGetOrder)
+		r.Put("/order", s.handleSetOrder)
 		r.Get("/trash", s.handleListTrash)
 		r.Get("/trash/{id}", s.handleReadTrashed)
 		r.Post("/trash/{id}/restore", s.handleRestoreTrashed)
