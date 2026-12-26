@@ -7,7 +7,7 @@
   color: #2c3e50;
   word-break: break-word;
 }
-.cw-root h1, .cw-root h2, .cw-root h3, .cw-root h4 {
+.cw-root h1, .cw-root h2, .cw-root h3, .cw-root h4, .cw-root h5, .cw-root h6 {
   font-weight: 600;
   line-height: 1.35;
   margin: 1.6em 0 0.7em;
@@ -21,6 +21,8 @@
 }
 .cw-root h3 { font-size: 1.15em; }
 .cw-root h4 { font-size: 1em; }
+.cw-root h5 { font-size: 1em; font-weight: 500; }
+.cw-root h6 { font-size: 1em; font-weight: 500; color: #52606d; }
 .cw-root p { margin: 1.1em 0; }
 .cw-root a { color: #c2410c; text-decoration: none; }
 .cw-root strong { font-weight: 600; color: #1a202c; }

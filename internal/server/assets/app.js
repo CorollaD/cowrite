@@ -48,7 +48,8 @@ const collapseDataUris = ViewPlugin.fromClass(class {
 const markdownClasses = tagHighlighter([
   { tag: tags.heading1, class: 'tok-h1' },
   { tag: tags.heading2, class: 'tok-h2' },
-  { tag: tags.heading,  class: 'tok-h3' },
+  { tag: tags.heading3, class: 'tok-h3' },
+  { tag: tags.heading,  class: 'tok-h4' },
   { tag: tags.strong, class: 'tok-strong' },
   { tag: tags.emphasis, class: 'tok-em' },
   { tag: tags.strikethrough, class: 'tok-strike' },
@@ -3119,6 +3120,17 @@ const SIZES = [
   ['18px', '18'], ['20px', '20'], ['24px', '24'], ['28px', '28'],
 ];
 
+// The sizes again, as a palette for the bar over selected text.
+for (const [v, label] of SIZES.slice(1)) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  if (v === '__clear') b.className = 'clear';
+  b.onclick = () => { closePalettes(); formatCommand('size', v === '__clear' ? '' : v); };
+  $('#palSize').append(b);
+}
+$('#palSize').addEventListener('mousedown', e => e.preventDefault());
+
 const fmtBar = $('#fmt'), fmtBlock = $('#fmtBlock'),
       fmtFont = $('#fmtFont'), fmtSize = $('#fmtSize');
 
@@ -3236,6 +3248,11 @@ function inRichQuote() {
   return Boolean(el?.closest?.('#rich blockquote'));
 }
 
+function richList(cmd) {
+  if (/^h[1-6]$/i.test(document.queryCommandValue('formatBlock'))) exec('formatBlock', '<p>');
+  exec(cmd);
+}
+
 const SENTINEL = '#010203', SENTINEL_RGB = 'rgb(1, 2, 3)';
 
 const rich = {
@@ -3243,15 +3260,22 @@ const rich = {
   italic: () => exec('italic'),
   underline: () => exec('underline'),
   strike: () => exec('strikeThrough'),
-  block: tag => exec('formatBlock', `<${tag}>`),
+  // In a list the browser would put the block inside the item, and a list
+  // made of a heading would keep the heading, so one is undone first.
+  block: tag => {
+    for (const list of ['insertUnorderedList', 'insertOrderedList']) {
+      if (document.queryCommandState(list)) exec(list);
+    }
+    exec('formatBlock', `<${tag}>`);
+  },
   quote: () => {
     // formatBlock <p> nests a paragraph inside the quote; outdent is
     // what takes the text back out of it.
     if (inRichQuote()) exec('outdent');
     else exec('formatBlock', '<blockquote>');
   },
-  ul: () => exec('insertUnorderedList'),
-  ol: () => exec('insertOrderedList'),
+  ul: () => richList('insertUnorderedList'),
+  ol: () => richList('insertOrderedList'),
   hr: () => exec('insertHorizontalRule'),
   link: url => {
     const sel = getSelection();
@@ -3410,9 +3434,23 @@ function mdClear() {
   v.focus();
 }
 
+// The selection stays inside the span after a style is applied, so picking
+// another value, or none, has to change that span rather than add to it.
 function mdStyle(prop, value) {
+  const v = mdView(), st = v.state, { from, to } = st.selection.main;
+  const tag = value ? `<span style="${prop}: ${value}">` : '', close = '</span>';
+  const open = st.sliceDoc(Math.max(0, from - 200), from).match(/<span style="([\w-]+): [^"]*">$/);
+  if (open?.[1] === prop && open[0] !== tag && st.sliceDoc(to, to + close.length) === close) {
+    const start = from - open[0].length;
+    v.dispatch({
+      changes: [{ from: start, to: from, insert: tag },
+                { from: to, to: to + close.length, insert: value ? close : '' }],
+      selection: { anchor: start + tag.length, head: start + tag.length + to - from },
+    });
+    return v.focus();
+  }
   if (!value) return mdClear();
-  mdWrap(`<span style="${prop}: ${value}">`, '</span>');
+  mdWrap(tag, close);
 }
 
 const heading = /^(#{1,6}\s+|>\s?|[-*+]\s+(\[[ x]\]\s+)?|\d+\.\s+)?/;
@@ -3423,13 +3461,19 @@ const md = {
   underline: () => mdWrap('<u>', '</u>'),
   strike: () => mdWrap('~~'),
   block: tag => {
-    const marks = { p: '', h1: '# ', h2: '## ', h3: '### ' }[tag] ?? '';
-    // Headings replace each other rather than stacking, and "正文"
-    // simply removes the heading.
-    const v = mdView(), st = v.state;
-    const line = st.doc.lineAt(st.selection.main.head);
-    const existing = (line.text.match(/^#{1,6}\s+/) || [''])[0];
-    dispatchPrefix(v, { from: line.from, to: line.from + existing.length, insert: marks });
+    const marks = /^h[1-6]$/.test(tag) ? '#'.repeat(tag[1]) + ' ' : '';
+    // Headings replace each other, and list markers, rather than stacking,
+    // and "正文" simply removes them. Blank lines between paragraphs stay.
+    const v = mdView(), st = v.state, { from, to } = st.selection.main;
+    const first = st.doc.lineAt(from).number, last = st.doc.lineAt(to).number;
+    const changes = [];
+    for (let n = first; n <= last; n++) {
+      const line = st.doc.line(n);
+      if (first !== last && !line.text.trim()) continue;
+      const existing = line.text.match(/^(#{1,6}\s+|\s*([-*+]|\d+\.)\s+(\[[ x]\]\s+)?)?/)[0];
+      changes.push({ from: line.from, to: line.from + existing.length, insert: marks });
+    }
+    dispatchPrefix(v, changes);
     v.focus();
   },
   quote: () => mdLines(() => '> ', /^>\s?/),
@@ -3489,12 +3533,12 @@ function syncFormatState() {
       try { on[name] = document.queryCommandState(cmd); } catch {}
     }
     const b = (document.queryCommandValue('formatBlock') || '').toLowerCase();
-    if (/^h[1-3]$/.test(b)) block = b;
+    if (/^h[1-6]$/.test(b)) block = b;
     on.quote = inRichQuote();
   } else {
     const st = editor.view.state;
     const line = st.doc.lineAt(st.selection.main.head).text;
-    const m = line.match(/^(#{1,3})\s/);
+    const m = line.match(/^(#{1,6})\s/);
     if (m) block = 'h' + m[1].length;
     on.quote = /^>\s?/.test(line);
     on.ul = /^\s*[-*+]\s/.test(line);
@@ -3557,9 +3601,10 @@ function togglePalette(btn, pal) {
   closePalettes();
   if (wasOpen) return;
   const r = btn.getBoundingClientRect();
-  pal.style.left = Math.min(r.left, innerWidth - 170) + 'px';
-  pal.style.top = (r.bottom + 6) + 'px';
   pal.classList.add('open');
+  const below = r.bottom + 6, h = pal.offsetHeight;
+  pal.style.left = Math.max(8, Math.min(r.left, innerWidth - pal.offsetWidth - 8)) + 'px';
+  pal.style.top = (below + h <= innerHeight - 8 ? below : Math.max(8, r.top - 6 - h)) + 'px';
 }
 
 buildPalette($('#palColor'), TEXT_COLORS, c => {
@@ -3571,7 +3616,7 @@ buildPalette($('#palHilite'), HILITE_COLORS, c => formatCommand('hilite', c), '�
 $('#fmtColor').onclick = e => { e.stopPropagation(); togglePalette($('#fmtColor'), $('#palColor')); };
 $('#fmtHilite').onclick = e => { e.stopPropagation(); togglePalette($('#fmtHilite'), $('#palHilite')); };
 document.addEventListener('mousedown', e => {
-  if (!e.target.closest('.palette, #fmtColor, #fmtHilite')) closePalettes();
+  if (!e.target.closest('.palette, [data-pal], #fmtColor, #fmtHilite')) closePalettes();
 });
 addEventListener('resize', closePalettes);
 
@@ -3762,6 +3807,21 @@ function applyWidth(w) {
 fmtWidth.onchange = () => applyWidth(fmtWidth.value);
 applyWidth(localStorage.getItem('cw.width') || '760px');
 
+// ---- text size ----
+
+// How large the text is while writing. Only the display changes: neither the
+// file nor the preview, which shows what will be published.
+const fmtScale = $('#fmtScale');
+function applyScale(px) {
+  if (![...fmtScale.options].some(o => o.value === px)) px = '16';
+  document.body.style.setProperty('--scale', px / 16);
+  fmtScale.value = px;
+  localStorage.setItem('cw.size', px);
+  editor.view.requestMeasure();
+}
+fmtScale.onchange = () => applyScale(fmtScale.value);
+applyScale(localStorage.getItem('cw.size') || '16');
+
 // Shortcuts the browser does not provide for rich text on its own.
 richEl.addEventListener('keydown', e => {
   if (!(e.metaKey || e.ctrlKey)) return;
@@ -3784,7 +3844,7 @@ const setRichRange = range => { richRange = range; };
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
-  formatCommand, stripInline, exec, restoreRich, setRichRange, selectionScope, togglePalette,
+  formatCommand, stripInline, exec, restoreRich, setRichRange, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

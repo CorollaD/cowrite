@@ -41,10 +41,9 @@ pickImage.onchange = () => {
 };
 
 const fmt = (...args) => () => formatCommand(...args);
+const LEVELS = [1, 2, 3, 4, 5, 6];
 const BLOCKS = [
-  ['标题 1', 'heading', 'h1 biaoti bt 1', fmt('block', 'h1')],
-  ['标题 2', 'heading', 'h2 biaoti bt 2', fmt('block', 'h2')],
-  ['标题 3', 'heading', 'h3 biaoti bt 3', fmt('block', 'h3')],
+  ...LEVELS.map(n => [`标题 ${n}`, 'heading', `h${n} biaoti bt ${n}`, fmt('block', 'h' + n)]),
   ['无序列表', 'ul', 'ul list liebiao lb wuxu', fmt('ul')],
   ['有序列表', 'ol', 'ol list liebiao lb youxu', fmt('ol')],
   ['待办列表', 'check', 'todo task daiban db', () => mdInsert('- [ ] ', 6, 0), 'md'],
@@ -215,15 +214,14 @@ const EDITS = [
 bubble.innerHTML = `
   <div class="row">
     <button data-ai title="用 AI 修改">${icon('spark')}AI</button><span class="sep"></span>
-    <button data-f="block:h2" title="标题 2">H2</button>
-    <button data-f="block:h3" title="标题 3">H3</button>
-    <button data-f="block:p" title="正文">正文</button><span class="sep"></span>
+    <button data-pal="palBlock" title="段落样式"><span></span>${icon('chevron')}</button><span class="sep"></span>
     <button data-f="bold" title="加粗"><b>B</b></button>
     <button data-f="italic" title="斜体"><i>I</i></button>
     <button data-f="underline" title="下划线"><u>U</u></button>
     <button data-f="strike" title="删除线"><s>S</s></button>
     <button data-f="code" title="行内代码">${icon('code')}</button>
     <button data-f="link" title="链接（⌘K）">${icon('link')}</button>
+    <button data-pal="palSize" title="字号">字号</button>
     <button data-pal="palColor" title="文字颜色"><span class="glyph-a">A</span></button>
     <button data-pal="palHilite" title="背景高亮">${icon('hilite')}</button>
     <button data-f="quote" title="引用">${icon('quote')}</button>
@@ -239,8 +237,41 @@ aiPart.querySelector('.chips').append(...EDITS.map(([label, run]) => {
   return b;
 }));
 
+// What the selected paragraph can be turned into: [value, label, mark, command].
+const STYLES = [
+  ['p', '正文', 'T', 'block', 'p'],
+  ...LEVELS.map(n => ['h' + n, `标题 ${n}`, 'H' + n, 'block', 'h' + n]),
+  null,
+  ['ul', '无序列表', icon('ul'), 'ul'],
+  ['ol', '有序列表', icon('ol'), 'ol'],
+  ['codeblock', '代码块', icon('codeblock'), 'codeblock'],
+];
+const styleMenu = $('#palBlock'), styleBtn = bubble.querySelector('[data-pal="palBlock"]');
+styleMenu.addEventListener('mousedown', e => e.preventDefault());   // the selection must stay
+styleMenu.append(...STYLES.map(s => {
+  if (!s) return el('hr');
+  const [value, label, mark, ...command] = s;
+  const b = el('button', { type: 'button' });
+  b.dataset.style = value;
+  b.innerHTML = `<span class="mark">${mark}</span>${label}`;
+  b.onclick = () => { app.closePalettes(); formatCommand(...command); showStyle(); };
+  return b;
+}));
+
+// The format bar, shown or not, keeps track of the paragraph at the cursor.
+function showStyle() {
+  const list = ['ul', 'ol'].find(name => $(`#fmt [data-fmt="${name}"]`).classList.contains('on'));
+  const now = list || $('#fmtBlock').value;
+  styleBtn.firstChild.textContent = STYLES.find(s => s?.[0] === now)[1];
+  for (const b of styleMenu.querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.style === now);
+}
+
 let mouseDown = false, bubbleDismissed = false;
-function hideBubble() { bubble.hidden = true; aiPart.hidden = true; }
+function hideBubble() {
+  if (!bubble.hidden) app.closePalettes();
+  bubble.hidden = true;
+  aiPart.hidden = true;
+}
 
 function selectionRect() {
   if (isRich()) {
@@ -262,7 +293,7 @@ function updateBubble() {
   if (!rect) { bubbleDismissed = false; hideBubble(); return; }
   const pane = (isRich() ? richEl : view.scrollDOM).getBoundingClientRect();
   if (bubbleDismissed || rect.bottom < pane.top || rect.top > pane.bottom) { hideBubble(); return; }
-  bubble.querySelector('[data-ai]').hidden = !aiReady();
+  showStyle();
   bubble.hidden = false;
   place(bubble, { left: rect.left, top: Math.max(rect.top, pane.top + 40), bottom: rect.bottom }, { above: true, gap: 8 });
 }
@@ -300,6 +331,10 @@ bubble.addEventListener('click', e => {
     formatCommand(name, arg);
   } else if (b.dataset.pal) {
     app.togglePalette(b, $('#' + b.dataset.pal));
+  } else if ('ai' in b.dataset && !aiReady()) {
+    bubbleDismissed = true;
+    hideBubble();
+    $('#aiSettings').click();
   } else if ('ai' in b.dataset) {
     aiPart.hidden = !aiPart.hidden;
     if (!aiPart.hidden) aiInput.focus();
@@ -636,8 +671,8 @@ function blockMenu(node) {
   const plain = /^(P|H[1-6]|DIV|BLOCKQUOTE)$/.test(node.tagName);
   showMenu(grip.getBoundingClientRect(), [
     ...(plain ? [
-      turn('转为正文', 'pen', 'block', 'p'), turn('转为标题 1', 'heading', 'block', 'h1'),
-      turn('转为标题 2', 'heading', 'block', 'h2'), turn('转为标题 3', 'heading', 'block', 'h3'),
+      turn('转为正文', 'pen', 'block', 'p'),
+      ...LEVELS.map(n => turn(`转为标题 ${n}`, 'heading', 'block', 'h' + n)),
       turn('转为无序列表', 'ul', 'ul'), null] : []),
     { label: '上移', icon: 'columns', run: () => {
       const prev = node.previousElementSibling;

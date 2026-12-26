@@ -121,6 +121,15 @@
       <div class="menu-head">外观</div>
       <label>背景配色<select id="skin"></select></label>
       <label>预览主题<select id="theme"></select></label>
+      <label>写作字号
+        <select id="fmtScale" title="只改编辑时的显示大小，不影响文件和发布效果">
+          <option value="14">14</option>
+          <option value="16">16（标准）</option>
+          <option value="18">18</option>
+          <option value="20">20</option>
+          <option value="22">22</option>
+          <option value="24">24</option>
+        </select></label>
       <label>行宽
         <select id="fmtWidth">
           <option value="620px">窄</option>
@@ -154,6 +163,9 @@
         <option value="h1">标题 1</option>
         <option value="h2">标题 2</option>
         <option value="h3">标题 3</option>
+        <option value="h4">标题 4</option>
+        <option value="h5">标题 5</option>
+        <option value="h6">标题 6</option>
       </select>
       <span class="sep"></span>
       <button class="icon" data-fmt="bold" title="加粗（⌘B）"><b>B</b></button>
@@ -186,6 +198,8 @@
     </div>
     <div class="palette" id="palColor"></div>
     <div class="palette" id="palHilite"></div>
+    <div class="palette" id="palSize"></div>
+    <div class="palette" id="palBlock"></div>
     <div id="desk">
     <nav id="toc" aria-label="本页目录" hidden>
       <header>
