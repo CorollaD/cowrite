@@ -343,6 +343,18 @@ func (s *Server) approve(ctx context.Context, t toolset.Tool, args string, notif
 
 // ---- skill hub ----
 
+func hubSkill(name string) (skill.Skill, error) {
+	all, err := skill.Hub(skills.Hub, "hub")
+	if err != nil {
+		return skill.Skill{}, err
+	}
+	i := slices.IndexFunc(all, func(sk skill.Skill) bool { return sk.Name == name })
+	if i < 0 {
+		return skill.Skill{}, fmt.Errorf("no %s in the hub", name)
+	}
+	return all[i], nil
+}
+
 // handleSkillHub lists the skills that come with cowrite.
 func (s *Server) handleSkillHub(w http.ResponseWriter, r *http.Request) {
 	offered, err := skill.Hub(skills.Hub, "hub")
@@ -366,6 +378,25 @@ func (s *Server) handleSkillHub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleSearchSkills looks for skills on GitHub. What the person typed goes
+// there, and only when they ask for it.
+func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
+	repos, err := s.github.Search(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		s.failGitHub(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repos)
+}
+
+func (s *Server) failGitHub(w http.ResponseWriter, err error) {
+	code := http.StatusBadGateway
+	if errors.Is(err, skill.ErrInvalid) {
+		code = http.StatusBadRequest
+	}
+	s.fail(w, code, userMessage(err, skill.ErrInvalid), err)
+}
+
 // handleFindSkill reads a skill from GitHub for the person to look over.
 // Installing it is a separate step.
 func (s *Server) handleFindSkill(w http.ResponseWriter, r *http.Request) {
@@ -378,11 +409,7 @@ func (s *Server) handleFindSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	sk, choices, err := s.github.Find(r.Context(), req.URL)
 	if err != nil {
-		code := http.StatusBadGateway
-		if errors.Is(err, skill.ErrInvalid) {
-			code = http.StatusBadRequest
-		}
-		s.fail(w, code, userMessage(err, skill.ErrInvalid), err)
+		s.failGitHub(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"skill": sk, "choices": choices})

@@ -76,6 +76,7 @@
     <div id="folders" hidden></div>
     <div id="list"></div>
     <footer id="sideFoot">
+      <button id="aiSettings" title="AI、语音、Skill 和 MCP 设置（⌘,）"><svg class="ico"><use href="#i-sliders"/></svg>设置</button>
       <button id="boardBtn"><svg class="ico"><use href="#i-board"/></svg>发布看板</button>
       <button id="tplBtn"><svg class="ico"><use href="#i-file"/></svg>模板</button>
       <button id="trashBtn"><svg class="ico"><use href="#i-trash"/></svg>回收站</button>
@@ -103,8 +104,6 @@
       <button data-cmd="continue"><svg class="ico"><use href="#i-pen"/></svg>续写<small>从光标处</small></button>
       <button data-cmd="title"><svg class="ico"><use href="#i-heading"/></svg>起标题</button>
       <button data-cmd="summary"><svg class="ico"><use href="#i-quote"/></svg>摘要</button>
-      <hr>
-      <button id="aiSettings"><svg class="ico"><use href="#i-sliders"/></svg>AI 与语音设置</button>
     </div>
     <div id="moreMenu" class="menu" popover>
       <label>写作模式
@@ -241,14 +240,15 @@
     </div>
   </div>
 
-  <dialog id="aiDialog" style="width:520px">
+  <dialog id="aiDialog" style="width:560px">
     <form method="dialog" class="dlg-body">
-      <h2>AI 设置 <span id="aiState" class="pill">未配置</span></h2>
+      <h2>设置 <span id="aiState" class="pill">未配置</span></h2>
 
       <div class="dlg-tabs">
         <button type="button" class="on" data-tab="chat">写作模型</button>
         <button type="button" data-tab="voice">语音转写</button>
-        <button type="button" data-tab="tools">工具与 Skill</button>
+        <button type="button" data-tab="skills">Skill</button>
+        <button type="button" data-tab="tools">MCP 工具</button>
       </div>
 
       <div class="tabpane" data-pane="chat">
@@ -301,16 +301,21 @@
         <div class="dlg-note">整理口述用的是上面「写作模型」里配的模型。音频转写完即丢，不落盘。</div>
       </div>
 
-      <div class="tabpane" data-pane="tools" hidden>
+      <div class="tabpane" data-pane="skills" hidden>
         <div class="field">
-          <label>Skill：写作规范，对润色、续写等命令生效</label>
+          <label>写作规范，勾选后对润色、续写等命令生效</label>
           <div id="skillList"></div>
           <div class="row">
-            <button id="skillHub" type="button">Skill 广场</button>
+            <button id="skillHub" type="button" class="primary">Skill 广场</button>
             <button id="skillNew" type="button">自己写一个</button>
           </div>
         </div>
         <div class="field" id="skillEdit" hidden>
+          <div class="field" id="skillAsk">
+            <label for="skillBrief">让 AI 起草（用 skill-creator）</label>
+            <textarea id="skillBrief" rows="3" placeholder="说说想要的写法，或贴几段自己的文章。例如：写给家长的育儿短文，口语、不说教，每段都有具体场景"></textarea>
+            <div class="row"><button id="skillDraft" type="button">起草</button></div>
+          </div>
           <label for="skillText">SKILL.md（可以整份粘贴）</label>
           <textarea id="skillText" class="code" rows="10" spellcheck="false"></textarea>
           <div class="row">
@@ -318,6 +323,9 @@
             <button id="skillCancel" type="button">取消</button>
           </div>
         </div>
+      </div>
+
+      <div class="tabpane" data-pane="tools" hidden>
         <div class="field" id="mcpField">
           <label for="mcpText">MCP 服务器：让 AI 写作时能查资料</label>
           <textarea id="mcpText" class="code" rows="7" spellcheck="false"></textarea>
@@ -505,25 +513,26 @@
     </div>
   </dialog>
 
-  <dialog id="hubDialog" style="width:680px">
+  <dialog id="hubDialog" style="width:760px">
     <div class="dlg-body">
       <h2 id="hubTitle">Skill 广场</h2>
       <div id="hubBrowse" class="field" style="gap:14px">
-        <div class="dlg-note">装好就会启用，对润色、续写、起标题和摘要都生效。文体类的建议一次只开一个，免得要求互相冲突。</div>
-        <div id="hubCards"></div>
         <div class="field">
-          <label for="hubURL">从 GitHub 导入</label>
           <div class="row">
-            <input id="hubURL" placeholder="仓库、文件夹或 SKILL.md 的链接，例如 https://github.com/作者/仓库">
-            <button id="hubFind" type="button">查找</button>
+            <input id="hubURL" aria-label="搜索 Skill" autocomplete="off" spellcheck="false" placeholder="搜索 Skill，或粘贴 GitHub 链接">
+            <button id="hubFind" type="button">搜 GitHub</button>
           </div>
-          <div id="hubFound"></div>
+          <div class="dlg-note">边输入边筛选下面精选的 Skill；按回车去 GitHub 搜开源的，搜索词会发给 GitHub。</div>
         </div>
+        <div id="hubCards"></div>
+        <div id="hubFound"></div>
+        <div class="dlg-note">装好就会启用，对润色、续写、起标题和摘要都生效。除「通用」外，建议一次只开一个，免得要求互相冲突。</div>
       </div>
       <div id="hubDetail" class="field" hidden>
         <div class="dlg-note" id="hubDesc"></div>
+        <div class="dlg-note" id="hubOrigin"></div>
         <pre class="tool-args" id="hubText"></pre>
-        <div class="dlg-note" id="hubWarn">这是别人写的内容，安装后会作为指令发给 AI，请先看一遍。只会用到这份文字，它提到的脚本和其他文件不会下载，也不会运行。</div>
+        <div class="dlg-note" id="hubWarn">这是别人写的内容，安装后会作为指令发给 AI，请先看一遍。只会用到这份文字，它提到的脚本和其他文件不会下载，也不会运行。<b id="hubParts">这一份要读取附带的文件，只装正文效果会打折扣。</b></div>
       </div>
       <div class="dlg-actions">
         <button id="hubBack" type="button" hidden>返回</button>

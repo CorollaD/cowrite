@@ -119,7 +119,21 @@ var Commands = []Command{
 原文：
 {{.Text}}`,
 	},
+	{
+		// Its system prompt also gets the skill for writing skills.
+		ID:          SkillCommand,
+		Label:       "起草 Skill",
+		Scope:       ScopeDocument,
+		Temperature: 0.4,
+		System:      "你帮用户把写作要求整理成一份 SKILL.md。",
+		Template: `按下面的描述或范文，起草一份 SKILL.md。只输出文件内容。
+
+{{.Text}}`,
+	},
 }
+
+// SkillCommand drafts a skill from a description or samples.
+const SkillCommand = "skill"
 
 // EditCommand changes text as the person asks, in their own words.
 const EditCommand = "edit"

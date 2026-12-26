@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// Categories are the hub's, in the order shown: general skills, then the
+// kinds of writing the templates are for, then the ones that are not about
+// writing an article.
+var Categories = []string{"通用", "文章", "工作", "写书", "小说", "剧本", "学术", "法律文书", "工具"}
+
+// Creator is the hub's skill for writing skills. It is used by the command
+// that drafts one, and is of no use when writing an article.
+const Creator = "skill-creator"
 
 // Hub returns the skills in fsys, laid out as <dir>/<name>/SKILL.md.
 func Hub(fsys fs.FS, dir string) ([]Skill, error) {
@@ -33,9 +44,10 @@ func Hub(fsys fs.FS, dir string) ([]Skill, error) {
 		}
 		out = append(out, sk)
 	}
-	// General skills before the ones for a particular kind of article.
 	slices.SortStableFunc(out, func(a, b Skill) int {
-		return strings.Compare(b.Category, a.Category)
+		return cmp.Or(
+			cmp.Compare(slices.Index(Categories, a.Category), slices.Index(Categories, b.Category)),
+			cmp.Compare(b.Stars, a.Stars))
 	})
 	return out, nil
 }
@@ -45,11 +57,13 @@ func Hub(fsys fs.FS, dir string) ([]Skill, error) {
 type GitHub struct {
 	API, Raw string
 	client   *http.Client
+	retry    time.Duration // how long to wait before asking again
 }
 
 func NewGitHub() GitHub {
 	return GitHub{
 		API: "https://api.github.com", Raw: "https://raw.githubusercontent.com",
+		retry: 500 * time.Millisecond,
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 			// A renamed repository redirects within the same host.
@@ -170,6 +184,54 @@ func (g GitHub) Find(ctx context.Context, link string) (*Skill, []Choice, error)
 	return nil, choices, nil
 }
 
+// Repo is a repository that may hold skills.
+type Repo struct {
+	Name        string `json:"name"` // owner/repo
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	License     string `json:"license,omitempty"`
+	Stars       int    `json:"stars"`
+}
+
+// Search looks for repositories of skills by what they are about, those with
+// the most stars first.
+func (g GitHub) Search(ctx context.Context, words string) ([]Repo, error) {
+	words = strings.TrimSpace(words)
+	if words == "" || utf8.RuneCountInString(words) > 100 {
+		return nil, fmt.Errorf("%w: 写一两个词，例如：小说、论文、legal", ErrInvalid)
+	}
+	q := url.Values{
+		"q":        {words + " skill in:name,description,topics stars:>=10 archived:false"},
+		"sort":     {"stars"},
+		"per_page": {"20"},
+	}
+	data, err := g.get(ctx, g.API+"/search/repositories?"+q.Encode(), maxTree)
+	if err != nil {
+		return nil, err
+	}
+	var found struct {
+		Items []struct {
+			FullName    string `json:"full_name"`
+			Description string `json:"description"`
+			Stars       int    `json:"stargazers_count"`
+			License     struct {
+				ID string `json:"spdx_id"`
+			} `json:"license"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &found); err != nil {
+		return nil, fmt.Errorf("read GitHub reply: %w", err)
+	}
+	out := make([]Repo, 0, len(found.Items))
+	for _, r := range found.Items {
+		if r.License.ID == "NOASSERTION" { // has one GitHub does not recognise
+			r.License.ID = ""
+		}
+		out = append(out, Repo{r.FullName, "https://github.com/" + escapePath(r.FullName), r.Description, r.License.ID, r.Stars})
+	}
+	return out, nil
+}
+
 func (g GitHub) fetch(ctx context.Context, loc location) (*Skill, error) {
 	data, err := g.get(ctx, g.Raw+"/"+escapePath(path.Join(loc.owner, loc.repo, loc.ref, loc.path)), maxSkillFile)
 	if err != nil {
@@ -197,6 +259,16 @@ func (g GitHub) get(ctx context.Context, address string, limit int64) ([]byte, e
 	}
 	req.Header.Set("User-Agent", "cowrite")
 	res, err := g.client.Do(req)
+	// GitHub now and then fails a request that works a moment later.
+	for try := time.Duration(1); err == nil && res.StatusCode >= 500 && try <= 2; try++ {
+		res.Body.Close()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(try * g.retry):
+		}
+		res, err = g.client.Do(req)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("连不上 GitHub，检查网络后再试：%w", err)
 	}
@@ -205,10 +277,12 @@ func (g GitHub) get(ctx context.Context, address string, limit int64) ([]byte, e
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("%w: GitHub 上没有这个地址，私有仓库也读不到", ErrInvalid)
+	case http.StatusUnprocessableEntity:
+		return nil, fmt.Errorf("%w: GitHub 看不懂这个搜索，换个词再试", ErrInvalid)
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		return nil, errors.New("GitHub 暂时限制了访问次数，过一会儿再试，或直接粘贴 SKILL.md 的链接")
 	default:
-		return nil, fmt.Errorf("GitHub 返回了 %s", res.Status)
+		return nil, fmt.Errorf("GitHub 暂时出错（%d），请再试一次", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {

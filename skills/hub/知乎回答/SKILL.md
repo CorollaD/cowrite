@@ -2,7 +2,7 @@
 name: 知乎回答
 description: 先回答问题，再给理由和依据的知乎风格。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 按知乎回答来写：

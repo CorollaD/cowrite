@@ -2,7 +2,7 @@
 name: 小红书笔记
 description: 口语、短段落、有具体体验的小红书笔记。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 按小红书笔记来写：

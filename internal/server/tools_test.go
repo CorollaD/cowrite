@@ -85,6 +85,40 @@ func toolEnv(t *testing.T) (*testEnv, *httptest.Server, *fakeModel, *int) {
 	return e, app, model, ran
 }
 
+func TestDraftingASkill(t *testing.T) {
+	e := newTestEnv(t)
+	var sent string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sent = string(b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(api.Close)
+	for k, v := range map[string]string{settingProviderID: "x", settingBaseURL: api.URL, settingModel: "m"} {
+		if err := e.srv.db.SetSetting(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := map[string]string{"content": "---\nname: 我的\ndescription: d\n---\n\n只写短句。\n"}
+	if rec := e.do("PUT", "/api/skills", mine, nil); rec.Code != http.StatusOK {
+		t.Fatalf("save skill: %d %s", rec.Code, rec.Body)
+	}
+
+	var job struct{ JobID string }
+	rec := e.do("POST", "/api/ai/run", map[string]string{"command": "skill", "text": "写给家长"}, nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil || job.JobID == "" {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	e.do("GET", "/api/ai/stream/"+job.JobID, nil, nil)
+	if !strings.Contains(sent, "写给家长") || !strings.Contains(sent, "祈使句") {
+		t.Errorf("the request lacks the description or the guide: %s", sent)
+	}
+	if strings.Contains(sent, "只写短句") {
+		t.Error("the person's own skills were applied to the draft")
+	}
+}
+
 // runAI runs a command, answering any approval with decision, and returns
 // the final text and the names of the events seen.
 func runAI(t *testing.T, app *httptest.Server, decision string) (string, []string) {

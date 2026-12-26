@@ -2,7 +2,7 @@
 name: 故事叙述
 description: 用场景、细节和转折来讲，适合随笔和人物故事。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 用讲故事的方式来写：

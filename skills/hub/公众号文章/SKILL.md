@@ -2,7 +2,7 @@
 name: 公众号文章
 description: 适合手机阅读的公众号长文：开头快、段落短、小标题清楚。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 按公众号长文来写：

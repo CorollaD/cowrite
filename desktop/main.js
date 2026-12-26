@@ -268,7 +268,7 @@ function buildMenu() {
     if (err) dialog.showErrorBox('打不开目录', `${dir}\n${err}`);
   };
   const workspace = settings.get('workspace');
-  const settingsItem = { label: 'AI 与语音设置…', accelerator: 'CmdOrCtrl+,', click: () => click('#aiSettings') };
+  const settingsItem = { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => click('#aiSettings') };
   return Menu.buildFromTemplate([
     ...(isMac ? [{
       label: 'cowrite',

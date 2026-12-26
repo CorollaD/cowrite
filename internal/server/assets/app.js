@@ -1203,7 +1203,7 @@ async function loadAI() {
   await loadVoice();
 }
 
-// ---- 工具与 Skill --------------------------------------------------------
+// ---- Skill 与 MCP 工具 --------------------------------------------------------
 
 const SKILL_TEMPLATE = `---
 name: my-style
@@ -1282,12 +1282,75 @@ async function loadSkills() {
 }
 
 function editSkill(name, content = '') {
+  stopDraft();
   editingSkill = name;
+  $('#skillAsk').hidden = name !== '';
   $('#skillEdit').hidden = name === null;
   $('#skillText').value = content;
   if (name !== null) $('#skillText').focus();
 }
-$('#skillNew').onclick = () => editSkill('', SKILL_TEMPLATE);
+function newSkill() {
+  document.querySelector('.dlg-tabs button[data-tab="skills"]').click();
+  editSkill('', SKILL_TEMPLATE);
+  $('#skillBrief').focus();
+}
+$('#skillNew').onclick = newSkill;
+
+// The draft being written: stop() ends it and puts back what was there.
+let draft = null;
+function stopDraft() { draft?.stop(); }
+
+$('#skillDraft').onclick = async () => {
+  if (draft) { stopDraft(); return; }
+  const text = $('#skillBrief').value.trim(), box = $('#skillText'), before = box.value;
+  if (!text) { toast('先说说想要什么样的写法'); $('#skillBrief').focus(); return; }
+  let es, jobId, got = '';
+  const mine = draft = {
+    end() {
+      es?.close();
+      if (draft === mine) draft = null;
+      box.readOnly = false;
+      $('#skillSave').disabled = false;
+      $('#skillDraft').textContent = '起草';
+    },
+    stop() {
+      if (jobId) api('DELETE', `/ai/stream/${jobId}`).catch(() => {});
+      mine.end();
+      box.value = before;
+    },
+  };
+  box.readOnly = true;
+  box.value = '';
+  $('#skillSave').disabled = true;
+  $('#skillDraft').textContent = '停止';
+  const failed = msg => { mine.stop(); toast('没有写成：' + msg); };
+  try {
+    ({ jobId } = await api('POST', '/ai/run', { command: 'skill', text }));
+  } catch (err) {
+    if (draft === mine) failed(err.message);
+    return;
+  }
+  if (draft !== mine) { api('DELETE', `/ai/stream/${jobId}`).catch(() => {}); return; }
+  es = new EventSource(`/api/ai/stream/${jobId}`);
+  es.addEventListener('delta', e => {
+    got += JSON.parse(e.data);
+    box.value = got;
+    box.scrollTop = box.scrollHeight;
+  });
+  es.addEventListener('done', () => {
+    // Models like to wrap a file in a code block, or to introduce it.
+    const start = got.search(/^---[ \t]*$/m);
+    const fenced = /^```/m.test(got.slice(0, Math.max(start, 0)));
+    if (start > 0) got = got.slice(start);
+    if (fenced) got = got.replace(/\n```\s*$/, '\n');
+    if (!got.trim()) { failed('AI 没有返回内容'); return; }
+    mine.end();
+    box.value = got;
+    box.scrollTop = 0;
+    toast('起草好了，看一遍再保存');
+  });
+  es.addEventListener('error', e => failed(e.data || '连接断开'));
+};
 $('#skillCancel').onclick = () => editSkill(null);
 $('#skillSave').onclick = async () => {
   try {
@@ -1303,7 +1366,16 @@ $('#skillSave').onclick = async () => {
 const hubDlg = $('#hubDialog');
 let hubPick = null;   // the skill shown in full
 
-function hubShow(sk, outside = false) {
+const stars = n => '★ ' + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : n);
+const repoOf = url => new URL(url).pathname.split('/').slice(1, 3).map(decodeURIComponent).join('/');
+const isCreator = sk => sk?.name === 'skill-creator' && !sk.outside;
+
+// from is the link it was found at, for one that is not part of the hub.
+function hubShow(sk, from = '') {
+  // What someone else's file says about its own origin proves nothing.
+  if (sk && from) {
+    sk = { name: sk.name, description: sk.description, content: sk.content, outside: true, source: from };
+  }
   hubPick = sk;
   $('#hubBrowse').hidden = Boolean(sk);
   for (const id of ['#hubDetail', '#hubBack', '#hubInstall']) $(id).hidden = !sk;
@@ -1312,9 +1384,22 @@ function hubShow(sk, outside = false) {
   $('#hubDesc').textContent = sk.description;
   $('#hubText').textContent = sk.content;
   $('#hubText').scrollTop = 0;
-  $('#hubWarn').hidden = !outside;
+  $('#hubWarn').hidden = !sk.outside;
+  $('#hubParts').hidden = !/\b(references?|scripts|assets|agents|templates)\/|\]\((?!https?:|#)[^)]+\.md/.test(sk.content);
+  const origin = $('#hubOrigin');
+  origin.replaceChildren();
+  if (/^https:\/\//.test(sk.source || '')) {
+    const a = document.createElement('a');
+    a.href = sk.source;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = repoOf(sk.source);
+    origin.append(sk.adapted ? '根据开源 Skill 改编成适合这里使用的中文版：' : '来自 ', a);
+    if (sk.license) origin.append(` · ${sk.license} 许可证`);
+    if (sk.stars) origin.append(` · 收录时 ${stars(sk.stars)}`);
+  }
   $('#hubInstall').disabled = Boolean(sk.installed);
-  $('#hubInstall').textContent = sk.installed ? '已安装' : '安装并启用';
+  $('#hubInstall').textContent = isCreator(sk) ? '用它写一个 Skill' : sk.installed ? '已安装' : '安装并启用';
 }
 
 async function loadHub() {
@@ -1333,26 +1418,59 @@ async function loadHub() {
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'pcard' + (sk.installed ? ' sel' : '');
-      el.innerHTML = '<div class="n"></div><div class="d"></div>';
-      el.querySelector('.n').textContent = sk.name + (sk.installed ? '（已安装）' : '');
-      el.querySelector('.d').textContent = sk.description;
+      hubCard(el, sk.name + (sk.installed ? '（已安装）' : ''), sk.description,
+        sk.source ? `${stars(sk.stars)} · ${repoOf(sk.source)}` : 'cowrite 自带');
+      el.dataset.find = [sk.name, sk.description, sk.category, sk.source].join(' ').toLowerCase();
       el.onclick = () => hubShow(sk);
       return el;
     }));
     return [cat, cards];
   }));
+  hubFilter();
+}
+
+function hubCard(el, name, description, from) {
+  el.innerHTML = '<div class="n"></div><div class="d"></div><div class="from"></div>';
+  el.querySelector('.n').textContent = name;
+  el.querySelector('.d').textContent = description;
+  el.querySelector('.from').textContent = el.title = from;
+}
+
+// A link, or owner/repo, rather than words to search for.
+const isRepoLink = s => /^(https?:\/\/|(www\.)?github\.com\/|raw\.githubusercontent\.com\/)\S+$|^[\w-]+\/[\w.-]+$/i.test(s);
+
+function hubFilter() {
+  const typed = $('#hubURL').value.trim(), link = isRepoLink(typed);
+  const words = typed.toLowerCase().split(/\s+/);
+  $('#hubCards').hidden = link;
+  if (!typed) { hubSearch++; showFound(); }
+  for (const cards of document.querySelectorAll('#hubCards .pcards')) {
+    let any = false;
+    for (const el of cards.children) {
+      el.hidden = !words.every(w => el.dataset.find.includes(w));
+      any ||= !el.hidden;
+    }
+    cards.hidden = cards.previousElementSibling.hidden = !any;
+  }
+  $('#hubFind').textContent = link ? '查看' : '搜 GitHub';
 }
 
 $('#skillHub').onclick = async () => {
   try { await loadHub(); } catch (err) { toast(err.message); return; }
   hubShow(null);
-  $('#hubFound').replaceChildren();
+  $('#hubURL').value = '';
+  hubFilter();
   hubDlg.showModal();
 };
 $('#hubBack').onclick = () => hubShow(null);
 $('#hubClose').onclick = () => hubDlg.close();
 
 $('#hubInstall').onclick = async () => {
+  if (isCreator(hubPick)) {
+    hubDlg.close();
+    newSkill();
+    return;
+  }
   const btn = $('#hubInstall');
   btn.disabled = true;
   try {
@@ -1367,19 +1485,70 @@ $('#hubInstall').onclick = async () => {
 };
 
 let hubSearch = 0;
-async function hubFind(url) {
+let hubFound = [];   // what the last search or link led to
+
+function showFound(...nodes) {
+  hubFound = nodes;
+  $('#hubFound').replaceChildren(...nodes);
+}
+
+function hubGo() {
+  const typed = $('#hubURL').value.trim();
+  if (isRepoLink(typed)) {
+    hubFound = [];
+    hubFind(/^https?:/i.test(typed) ? typed : 'https://github.com/' + typed.replace(/^(www\.)?github\.com\//i, ''));
+  } else if (typed) searchGitHub(typed);
+}
+
+async function searchGitHub(words) {
   const seq = ++hubSearch, box = $('#hubFound');
-  if (!url) return;
+  box.replaceChildren(mcpRow('在 GitHub 上搜索…'));
+  box.scrollIntoView({ block: 'nearest' });
+  try {
+    const repos = await api('GET', '/skills/search?q=' + encodeURIComponent(words));
+    if (seq !== hubSearch) return;
+    if (!repos.length) {
+      showFound(mcpRow(`GitHub 上没有找到「${words}」，换个词或用英文试试`));
+      return;
+    }
+    const cat = document.createElement('div');
+    cat.className = 'cat';
+    cat.textContent = `GitHub 上的「${words}」，按星标排序，未经审核`;
+    const cards = document.createElement('div');
+    cards.className = 'pcards';
+    cards.append(...repos.map(r => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'pcard';
+      hubCard(el, r.name, r.description, `${stars(r.stars)} · ${r.license || '未标明许可证'}`);
+      el.onclick = () => hubFind(r.url);
+      return el;
+    }));
+    showFound(cat, cards);
+  } catch (err) {
+    if (seq === hubSearch) showFound(mcpRow(err.message, true));
+  }
+}
+
+async function hubFind(url) {
+  const seq = ++hubSearch, box = $('#hubFound'), before = hubFound;
   box.replaceChildren(mcpRow('查找中…'));
+  box.scrollIntoView({ block: 'nearest' });
   try {
     const r = await api('POST', '/skills/find', { url });
     if (seq !== hubSearch || !hubDlg.open) return;
     if (r.skill) {
-      box.replaceChildren();
-      hubShow(r.skill, true);
+      box.replaceChildren(...before);
+      hubShow(r.skill, url);
       return;
     }
-    box.replaceChildren(mcpRow(`找到 ${r.choices.length} 个，选一个查看：`), ...r.choices.map(c => {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.textContent = '← 回到搜索结果';
+    back.style.alignSelf = 'flex-start';
+    back.onclick = () => { hubSearch++; showFound(...before); };
+    const list = document.createElement('div');
+    list.append(...r.choices.map(c => {
       const b = document.createElement('button');
       b.type = 'button';
       b.style.margin = '0 6px 6px 0';
@@ -1388,13 +1557,16 @@ async function hubFind(url) {
       b.onclick = () => hubFind(c.url);
       return b;
     }));
+    showFound(...(before.length ? [back] : []),
+      mcpRow(`${repoOf(url)} 里有 ${r.choices.length} 个，选一个查看：`), list);
   } catch (err) {
-    if (seq === hubSearch) box.replaceChildren(mcpRow(err.message, true));
+    if (seq === hubSearch) box.replaceChildren(mcpRow(err.message, true), ...before);
   }
 }
-$('#hubFind').onclick = () => hubFind($('#hubURL').value.trim());
+$('#hubFind').onclick = hubGo;
+$('#hubURL').oninput = hubFilter;
 $('#hubURL').onkeydown = e => {
-  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); hubFind(e.target.value.trim()); }
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); hubGo(); }
 };
 
 function mcpRow(text, bad = false) {
@@ -1464,6 +1636,14 @@ function updateAIButtons() {
     b.disabled = !ready || !current;
   }
 }
+
+// Until a model is chosen the menu has nothing to offer but the way there.
+$('#aiBtn').addEventListener('click', e => {
+  if (aiCfg?.baseURL && aiCfg.model) return;
+  e.preventDefault();
+  document.querySelector('.dlg-tabs button[data-tab="chat"]').click();
+  $('#aiSettings').click();
+});
 
 $('#aiSettings').onclick = async () => {
   await loadAI();

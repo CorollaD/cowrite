@@ -2,7 +2,7 @@
 name: 技术文章
 description: 面向开发者的技术文章：准确、可复现、讲清取舍。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 按技术文章来写：

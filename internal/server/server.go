@@ -177,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 		r.Put("/skills/enabled", s.handleEnableSkill)
 		r.Get("/skills/hub", s.handleSkillHub)
 		r.Post("/skills/find", s.handleFindSkill)
+		r.Get("/skills/search", s.handleSearchSkills)
 		r.Route("/publish", func(r chi.Router) {
 			r.Get("/config", s.handleGetPublishConfig)
 			r.Put("/config", s.handleSavePublishConfig)

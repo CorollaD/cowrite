@@ -2,7 +2,7 @@
 name: 产品文案
 description: 说清楚产品对用户有什么用，不堆形容词。
 metadata:
-  category: 文体
+  category: 文章
 ---
 
 按产品文案来写：

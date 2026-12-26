@@ -67,7 +67,7 @@ const COMMANDS = [
   ['收起 / 展开本页目录', 'toc', 'outline toc mulu dagang', press('#outlineToggle')],
   ['格式工具栏', 'brush', 'format geshi', press('#fmtToggle')],
   ['分栏预览', 'columns', 'preview yulan', press('#toggle')],
-  ['AI 与语音设置…', 'sliders', 'settings shezhi', press('#aiSettings')],
+  ['设置…', 'sliders', 'settings shezhi ai skill mcp 语音 yuyin', press('#aiSettings')],
 ];
 const HERE = [
   ['新建子页面', 'plus', 'subpage ziyemian', () => newSubpage(post(app.current.id))],

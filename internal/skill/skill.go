@@ -32,8 +32,17 @@ type Skill struct {
 	Category    string `json:"category,omitempty"`
 	Content     string `json:"content"` // the whole file
 	Error       string `json:"error,omitempty"`
-	body        string
+	// Where one of the hub's skills comes from. Stars is what the repository
+	// had when it was added, and Adapted says it is not the original text.
+	Source  string `json:"source,omitempty"`
+	License string `json:"license,omitempty"`
+	Stars   int    `json:"stars,omitempty"`
+	Adapted bool   `json:"adapted,omitempty"`
+	body    string
 }
+
+// Body is the instructions, without the front matter.
+func (s Skill) Body() string { return s.body }
 
 type Store struct{ dir string }
 
@@ -58,15 +67,22 @@ func Parse(content string) (Skill, error) {
 	var meta struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
-		Metadata    struct {
-			Category string `yaml:"category"`
-		} `yaml:"metadata"`
+		License     any    `yaml:"license"`
+		Metadata    any    `yaml:"metadata"`
 	}
 	if err := yaml.Unmarshal([]byte(head), &meta); err != nil {
 		return sk, fmt.Errorf("%w: 开头的 YAML 读不懂：%v", ErrInvalid, err)
 	}
 	sk.Name, sk.Description = meta.Name, strings.TrimSpace(meta.Description)
-	sk.Category = meta.Metadata.Category
+	// Others put all kinds of things here, which must not make a skill
+	// unreadable.
+	sk.License, _ = meta.License.(string)
+	if m, ok := meta.Metadata.(map[string]any); ok {
+		sk.Category, _ = m["category"].(string)
+		sk.Source, _ = m["source"].(string)
+		sk.Stars, _ = m["stars"].(int)
+		sk.Adapted, _ = m["adapted"].(bool)
+	}
 	if _, after, ok := strings.Cut(body, "\n"); ok {
 		sk.body = strings.TrimSpace(after)
 	}

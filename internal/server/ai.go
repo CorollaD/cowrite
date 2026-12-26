@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/corollad/cowrite/internal/ai"
+	"github.com/corollad/cowrite/internal/skill"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -291,6 +292,16 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	system := cmd.System
+	if cmd.ID == ai.SkillCommand {
+		creator, err := hubSkill(skill.Creator)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "read skill hub", err)
+			return
+		}
+		system += "\n\n" + creator.Body()
+		// How the person's articles should read has no say in this.
+		req.Plain = true
+	}
 	if !req.Plain {
 		enabled, err := s.enabledSkills()
 		if err != nil {
