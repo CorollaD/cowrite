@@ -27,6 +27,8 @@ cowrite 是一个本地运行的写作程序。它只有一个可执行文件，
 
 ## 选择你的版本
 
+都在 [Releases](https://github.com/CorollaD/cowrite/releases) 页面。Mac 想要独立窗口的应用，见[桌面客户端](#桌面客户端)。
+
 | 你的电脑 | 下载这个 |
 |---|---|
 | Mac（M1/M2/M3/M4 芯片） | `cowrite-darwin-arm64` |
@@ -163,7 +165,8 @@ sudo pacman -S gnome-keyring
 
 ## 桌面客户端
 
-有独立窗口，不用开终端和浏览器。安装包用 `make desktop` 生成，在 `dist/desktop/`：
+有独立窗口，不用开终端和浏览器。Mac 的安装包在 [Releases](https://github.com/CorollaD/cowrite/releases) 下载；
+Windows 和 Linux 的要自己用 `make desktop` 生成，在 `dist/desktop/`：
 
 | 系统 | 文件 |
 |---|---|
@@ -200,17 +203,23 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 ~/cowrite/
 ├── posts/              ← 你的文章都在这里，普通 .md 文件
 │   └── 2026/09/
-└── .cowrite/           ← 程序自己用的，可以不管
-    ├── index.db        ← 搜索索引，删了会自动重建
-    ├── versions/       ← 版本快照，第一次存快照后出现
-    ├── sounds/         ← 环境音，导入音频后出现
+├── templates/          ← 你存的模板
+└── .cowrite/           ← 程序自己用的，平时不用管
+    ├── index.db        ← 搜索索引、设置、版本和发布记录
+    ├── versions/       ← 版本快照的内容
+    ├── trash/          ← 回收站
+    ├── skills/         ← 安装的和自己写的 Skill
+    ├── order.json      ← 手动排的顺序
+    ├── sounds/         ← 环境音
+    ├── logs/           ← 运行日志
     └── secrets.json    ← 仅在没有系统密钥环时出现
 ```
 
-刚装好时只有 `posts/` 和 `index.db`，其余目录用到了才建。
+其中大部分用到了才会出现。
 
 **`posts/` 是你的东西，`.cowrite/` 是程序的东西。**
-备份只需要备份 `posts/`，其余都能重新生成。
+最省事的备份是退出 cowrite 后复制整个 `~/cowrite`。只备份 `posts/` 能保住文章和图片，
+但模板、版本历史、回收站、Skill、手动排的顺序和设置不会跟着走。
 
 想换个地方放文章：
 
@@ -222,8 +231,8 @@ cowrite --workspace ~/Documents/我的文章
 
 ## 配置 AI
 
-AI 功能（润色、续写、起标题、摘要、语音整理）需要一个模型。
-打开界面点侧栏底部的 **设置**。
+AI 功能（润色、续写、起标题、摘要、改写、语音整理）需要一个模型。
+打开界面点侧栏底部的 **设置**，在「写作模型」里选。
 
 ### 三种选择
 
@@ -246,7 +255,16 @@ cowrite 会自动探测到本机的 Ollama，设置里选它即可，不用填 k
 
 **三、免费额度**
 
-设置里带「免费额度」标签的服务商都有免费额度，按提示填 key 即可。
+设置里带「免费额度」标签的服务商都有免费额度或免费模型，按提示填 key 即可。
+
+内置的模型名会过时。填好 key 后点「拉取最新列表」，看服务商现在有哪些模型。
+
+### 语音转写
+
+在设置的「语音转写」里单独选服务商：Groq、硅基流动、OpenAI 或火山引擎。
+和写作模型用同一家时，key 只填一次；火山引擎要另外填 AppID 和 Access Token。
+
+转写后的整理（去口水词、理顺句子）用的是「写作模型」，没配的话只给出原始转写。
 
 ### 密钥存在哪
 
@@ -371,7 +389,7 @@ journalctl --user -u cowrite -f      # 看日志
 需要 **Go 1.26.4 或更高**（公式渲染库的要求）。
 
 ```bash
-git clone <仓库地址>
+git clone https://github.com/CorollaD/cowrite.git
 cd cowrite
 make build          # 产物在 bin/cowrite
 make test           # 跑测试
@@ -380,7 +398,7 @@ make release        # 交叉编译全部五个平台，产物在 dist/
 
 不用装 C 编译器——SQLite 用的是纯 Go 实现，`CGO_ENABLED=0`。
 前端是原生 JavaScript（ES module），没有构建步骤，也不需要 Node。
-页面在 `internal/server/assets/`：`index.html` 是结构，样式和逻辑分别在 `app.css`、`app.js`。
+页面在 `internal/server/assets/`：`index.html` 是结构，`app.css` 是样式，逻辑在几个 `.js` 文件里。
 改前端时用 `./bin/cowrite --dev`（在仓库根目录运行）直接读磁盘上的文件，刷新浏览器即可，不用重新编译。
 
 `make` 默认用 PATH 里的 `go`；如果模块缓存里已经有本平台的 Go 1.26 工具链，会优先用它。
@@ -441,19 +459,35 @@ netstat -ano | findstr :8080
 **文章不见了**
 
 文章是普通文件，去 `~/cowrite/posts/` 看一眼还在不在。
-在的话是索引出了问题，删掉 `~/cowrite/.cowrite/index.db` 重启，会自动重建。
-界面里删除文章只是从列表移除，文件本身不会被删。
+在的话先重启一次，会重新扫描。如果之前选过「只从列表移除」，用别的编辑器改一下那个文件，它会重新出现。
+
+不在的话看侧栏底部的「回收站」，删除的文章都在那里，可以恢复。
+
+不要轻易删 `~/cowrite/.cowrite/index.db`：文章列表和搜索会自动重建，
+但设置、版本历史的记录和发布记录也在里面，删了找不回来。
 
 **搜不到刚写的内容**
 
 索引是保存时更新的。如果是在 cowrite 外面用别的编辑器改的文件，
 它会自动检测到；实在不行重启一次会全量重扫。
 
-**AI 按钮是灰的**
+**AI 菜单里的命令是灰的**
 
-还没配模型。点 ⚙ 选一个服务商，填好 key 和模型名，保存。
+先打开一篇文章。还没配模型的话，点「AI」会直接打开设置，见[配置 AI](#配置-ai)。
 
-**AI 报错「你的 IP 不在白名单」**
+**AI 报错**
+
+在设置里点「测试连接」，会说明原因：
+
+| 提示 | 怎么办 |
+|---|---|
+| API Key 不对，或者没有填 | 重新复制一遍 key，确认是这家服务商的 |
+| 账户余额不足 | 去服务商那里充值，或换一家有免费额度的 |
+| 找不到这个模型 | 点「拉取最新列表」，换一个 |
+| 请求太频繁，或额度已经用完 | 等一会儿再试，或换一个模型 |
+| 连不上服务商 | 检查网络；国外的服务商可能需要代理，启动前设置 `HTTPS_PROXY` |
+
+**发布报错「你的 IP 不在白名单」**
 
 这是微信公众号的接口限制，不是 AI 的问题。
 去公众号后台「设置与开发 → 基本配置 → IP 白名单」加上你的公网 IP。
