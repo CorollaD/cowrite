@@ -254,19 +254,24 @@
       <div class="tabpane" data-pane="chat">
         <div class="field">
           <label>服务商</label>
-          <div class="pcards" id="providerCards"></div>
+          <div class="pcards small" id="providerCards"></div>
+          <div class="dlg-note" id="providerNote"></div>
         </div>
         <div class="field">
           <label for="apiKey">API Key</label>
-          <input id="apiKey" type="password" placeholder="留空则不修改已保存的 key">
+          <input id="apiKey" type="password" autocomplete="off" placeholder="粘贴你的 API Key">
         </div>
         <div class="field">
           <label for="model">模型</label>
           <div class="row">
-            <input id="model" list="modelList" placeholder="例如 deepseek-chat">
-            <button id="fetchModels" type="button" title="从服务商拉取可用模型">拉取</button>
+            <input id="model" autocomplete="off" spellcheck="false" placeholder="选一个，或直接填写">
+            <button id="fetchModels" type="button" title="问服务商现在有哪些模型">拉取最新列表</button>
           </div>
-          <datalist id="modelList"></datalist>
+          <div id="modelPicks"></div>
+        </div>
+        <div class="field">
+          <div class="row"><button id="aiTest" type="button">测试连接</button></div>
+          <div id="aiMsg" role="status"></div>
         </div>
         <div class="dlg-note">Key 存在系统钥匙串，不写进工作区或索引，也不回传浏览器。</div>
       </div>
@@ -278,11 +283,12 @@
         </div>
         <div class="field">
           <label for="vKey">API Key</label>
-          <input id="vKey" type="password" placeholder="留空则不修改">
+          <input id="vKey" type="password" autocomplete="off" placeholder="留空则不修改">
         </div>
         <div class="field" id="vModelField">
           <label for="vModel">转写模型</label>
-          <input id="vModel" placeholder="例如 whisper-large-v3-turbo">
+          <input id="vModel" autocomplete="off" spellcheck="false" placeholder="例如 whisper-large-v3-turbo">
+          <div id="vModelPicks"></div>
         </div>
         <div class="field" id="vVolcFields" hidden>
           <label for="vVolcAppId">AppID</label>
@@ -298,7 +304,7 @@
           <label for="vVocab">专有名词</label>
           <textarea id="vVocab" placeholder="逗号分隔，例如：cowrite, goldmark, 张三"></textarea>
         </div>
-        <div class="dlg-note">整理口述用的是上面「写作模型」里配的模型。音频转写完即丢，不落盘。</div>
+        <div class="dlg-note">整理口述用的是「写作模型」里配的模型。音频转写完即丢，不落盘。</div>
       </div>
 
       <div class="tabpane" data-pane="skills" hidden>
@@ -350,9 +356,8 @@
       </div>
 
       <div class="dlg-actions">
-        <button id="aiTest" type="button">测试连接</button>
         <span style="flex:1"></span>
-        <button value="cancel">取消</button>
+        <button id="aiCancel" type="button">取消</button>
         <button id="aiSave" class="primary" value="save">保存</button>
       </div>
     </form>
@@ -586,7 +591,7 @@
     </div>
   </dialog>
 
-  <div id="toast"></div>
+  <div id="toast" popover="manual" role="status"></div>
   </main>
 
 <script type="module" src="app.js"></script>

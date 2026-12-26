@@ -616,11 +616,26 @@ dialog h2 { display: flex; align-items: center; gap: 8px; }
   cursor: pointer; background: var(--bg);
   transition: border-color .12s, box-shadow .12s, background .12s;
 }
+button.pcard {
+  display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch;
+  text-align: left; height: auto; min-width: 0; font: inherit; white-space: normal;
+}
+.pcards.small { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.pcards.small .pcard { padding: 7px 10px; }
+.pcards.small .d { display: none; }
+#modelPicks, #vModelPicks {
+  display: flex; flex-wrap: wrap; gap: 6px; max-height: 148px; overflow: auto; padding: 2px 0;
+}
+#modelPicks button, #vModelPicks button {
+  height: auto; padding: 3px 9px; font-size: 12px; white-space: normal; overflow-wrap: anywhere;
+}
+#modelPicks button.on, #vModelPicks button.on { border-color: var(--accent); background: var(--tint); }
 .pcard:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .pcard.sel { border-color: var(--accent); background: var(--tint); }
 .pcard .n { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .pcard .d { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
 .tag-free {
+  white-space: nowrap;
   font-size: 10px; font-weight: 500; border-radius: 4px; padding: 0 5px;
   color: var(--accent); background: var(--tint);
 }
@@ -662,10 +677,6 @@ dialog h2 { display: flex; align-items: center; gap: 8px; }
 #hubBrowse .row button { height: auto; }
 #hubBrowse .cat { font-size: 12px; color: var(--muted); margin-top: 4px; }
 #hubBrowse .pcards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#hubBrowse .pcard {
-  display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch;
-  text-align: left; height: auto; min-width: 0; font: inherit; white-space: normal;
-}
 #hubBrowse .pcard[hidden] { display: none; }
 #hubBrowse .pcard .n { overflow-wrap: anywhere; }
 #hubBrowse .pcard .d {
@@ -766,7 +777,7 @@ dialog h2 { display: flex; align-items: center; gap: 8px; }
 #rawText.show { display: block; }
 
 #toast {
-  position: fixed; bottom: 44px; left: 50%; transform: translate(-50%, 8px);
+  position: fixed; inset: auto auto 44px 50%; margin: 0; border: 0; transform: translate(-50%, 8px);
   background: color-mix(in srgb, var(--text) 94%, transparent); color: var(--bg);
   padding: 9px 16px; border-radius: 6px; font-size: 13px;
   box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; z-index: 50;

@@ -1,16 +1,22 @@
 package ai
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/shared"
 )
 
@@ -57,7 +63,9 @@ const maxToolRounds = 8
 // Every provider cowrite supports speaks this protocol, so a provider is a
 // base URL and a key rather than a separate implementation.
 type Client struct {
-	api openai.Client
+	api     openai.Client
+	baseURL string
+	quiet   Quiet
 }
 
 // httpClient is shared by all providers.
@@ -65,11 +73,14 @@ type Client struct {
 // It deliberately sets no overall timeout: http.Client.Timeout covers the
 // whole exchange including reading the body, which would cut off a long
 // generation mid-stream. Only the wait for response headers is bounded.
-var httpClient = &http.Client{
-	Transport: &http.Transport{
-		ResponseHeaderTimeout: 60 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-	},
+var httpClient = &http.Client{Transport: transport()}
+
+// transport starts from Go's defaults, which bound connecting and follow the
+// proxy settings in the environment.
+func transport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = 60 * time.Second
+	return t
 }
 
 func NewClient(baseURL, apiKey string) *Client {
@@ -82,7 +93,112 @@ func NewClient(baseURL, apiKey string) *Client {
 		apiKey = "not-needed"
 	}
 	opts = append(opts, option.WithAPIKey(apiKey))
-	return &Client{api: openai.NewClient(opts...)}
+	c := &Client{api: openai.NewClient(opts...), baseURL: baseURL}
+	for _, p := range Catalog {
+		if p.BaseURL != "" && p.BaseURL == baseURL {
+			c.quiet = p.Quiet
+		}
+	}
+	return c
+}
+
+// variant is a way to ask: with a temperature or not, and with a field that
+// limits thinking.
+type variant struct {
+	temperature bool
+	quiet       Quiet
+}
+
+// variants lists the ways to ask, best first. Which parameters a model takes
+// differs between models of one provider and changes with new versions: some
+// refuse any temperature, some refuse to stop thinking. A refused request
+// costs nothing, so the next way is tried.
+func (c *Client) variants(req Request) []variant {
+	all := []variant{{true, Quiet{}}, {}}
+	if req.NoThinking {
+		all = []variant{{true, c.quiet}, {false, c.quiet}, {false, QuietEffortLow}, {}}
+	}
+	var out []variant
+	for _, v := range all {
+		if !slices.ContainsFunc(out, func(o variant) bool {
+			return o.temperature == v.temperature && o.quiet.Field == v.quiet.Field &&
+				fmt.Sprint(o.quiet.Value) == fmt.Sprint(v.quiet.Value)
+		}) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// accepted remembers which variant a model took, by address and model, so
+// that only the first request is refused.
+var accepted sync.Map
+
+// refused reports whether the provider objected to the request itself.
+func refused(err error) bool {
+	var e *openai.Error
+	return errors.As(err, &e) && (e.StatusCode == http.StatusBadRequest || e.StatusCode == http.StatusUnprocessableEntity)
+}
+
+// explain turns a failure into something the person can act on.
+func explain(err error) error {
+	var e *openai.Error
+	if !errors.As(err, &e) {
+		return fmt.Errorf("连不上服务商，检查网络后再试：%w", err)
+	}
+	said := e.Message
+	if said == "" && e.Response != nil && e.Response.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(e.Response.Body, 4<<10))
+		said = messageIn(body)
+	}
+	return statusError(e.StatusCode, said)
+}
+
+// messageIn finds the message in an error response. Providers wrap it in
+// different ways; the whole body is returned if this is yet another one.
+func messageIn(body []byte) string {
+	type reply struct {
+		Message string `json:"message"`
+		Error   struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	var one reply
+	if json.Unmarshal(body, &one) != nil {
+		var list []reply // Gemini
+		if json.Unmarshal(body, &list) != nil || len(list) == 0 {
+			return string(body)
+		}
+		one = list[0]
+	}
+	return cmp.Or(one.Error.Message, one.Message, string(body))
+}
+
+func statusError(code int, said string) error {
+	what := "服务商拒绝了请求"
+	switch {
+	case code == http.StatusUnauthorized,
+		code == http.StatusBadRequest && strings.Contains(strings.ToLower(said), "api key"): // Gemini
+		what = "API Key 不对，或者没有填"
+	case code == http.StatusPaymentRequired:
+		what = "账户余额不足"
+	case code == http.StatusForbidden:
+		what = "没有权限，可能是 Key 不能用这个模型，或所在地区不支持"
+	case code == http.StatusNotFound:
+		what = "找不到这个模型，换一个再试"
+	case code == http.StatusTooManyRequests:
+		what = "请求太频繁，或额度已经用完"
+	case code >= 500:
+		what = "服务商暂时出错，过一会儿再试"
+	}
+	said = strings.Join(strings.Fields(said), " ")
+	if r := []rune(said); len(r) > 300 {
+		said = string(r[:300]) + "…"
+	}
+	if said != "" {
+		said = "：" + said
+	}
+	return fmt.Errorf("%s（%d）%s", what, code, said)
 }
 
 // Stream runs a completion, emitting deltas as they arrive.
@@ -105,16 +221,35 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 		Model:    req.Model,
 		Messages: messages,
 	}
-	if req.Temperature > 0 {
-		params.Temperature = openai.Float(req.Temperature)
+	variants := c.variants(req)
+	remember := c.baseURL + "\n" + req.Model
+	try := 0
+	if v, ok := accepted.Load(remember); ok {
+		try = min(v.(int), len(variants)-1)
 	}
-
-	// Not part of the OpenAI schema, so it goes in as a raw field.
-	// Providers that do not understand it ignore it.
-	var opts []option.RequestOption
-	if req.NoThinking {
-		opts = append(opts,
-			option.WithJSONSet("thinking", map[string]string{"type": "disabled"}))
+	// ask runs one round, in the first way the model accepts.
+	ask := func(ctx context.Context, params openai.ChatCompletionNewParams, send func(Delta) bool) (string, []toolCall, error) {
+		for {
+			v := variants[try]
+			if v.temperature && req.Temperature > 0 {
+				params.Temperature = openai.Float(req.Temperature)
+			} else {
+				params.Temperature = param.Opt[float64]{}
+			}
+			var opts []option.RequestOption
+			if v.quiet.Field != "" {
+				opts = append(opts, option.WithJSONSet(v.quiet.Field, v.quiet.Value))
+			}
+			text, calls, err := c.streamOnce(ctx, params, opts, send)
+			if err == nil {
+				accepted.Store(remember, try)
+				return text, calls, nil
+			}
+			if ctx.Err() != nil || !refused(err) || try == len(variants)-1 {
+				return "", nil, err
+			}
+			try++
+		}
 	}
 
 	for _, t := range req.Tools {
@@ -143,12 +278,12 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 					OfAuto: openai.String("none"),
 				}
 			}
-			text, calls, err := c.streamOnce(ctx, params, opts, send)
+			text, calls, err := ask(ctx, params, send)
 			if ctx.Err() != nil {
 				return // the user's doing, not a failure
 			}
 			if err != nil {
-				send(Delta{Err: err})
+				send(Delta{Err: explain(err)})
 				return
 			}
 			if len(calls) == 0 || req.CallTool == nil || round >= maxToolRounds {

@@ -223,7 +223,7 @@ cowrite --workspace ~/Documents/我的文章
 ## 配置 AI
 
 AI 功能（润色、续写、起标题、摘要、语音整理）需要一个模型。
-打开界面点工具栏的 **⚙**。
+打开界面点侧栏底部的 **设置**。
 
 ### 三种选择
 
@@ -240,11 +240,13 @@ cowrite 会自动探测到本机的 Ollama，设置里选它即可，不用填 k
 **二、在线模型，中文写作推荐 DeepSeek**
 
 去 [platform.deepseek.com](https://platform.deepseek.com) 注册拿 key，
-在设置里选 DeepSeek，粘贴 key，模型填 `deepseek-chat`。
+在设置里选 DeepSeek，粘贴 key，模型用默认的 `deepseek-flash`，点「测试连接」确认后保存。
+
+也可以选智谱 GLM、MiniMax、OpenAI、Claude、Gemini 等，步骤一样，每家都有「获取 API Key」的链接。
 
 **三、免费额度**
 
-设置里带「免费」标签的服务商都有免费额度，按提示填 key 即可。
+设置里带「免费额度」标签的服务商都有免费额度，按提示填 key 即可。
 
 ### 密钥存在哪
 

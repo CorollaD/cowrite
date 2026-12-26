@@ -1012,9 +1012,13 @@ async function renderPreview() {
 let toastTimer = null;
 function toast(msg) {
   toastEl.textContent = msg;
+  // Shown again each time, to be above a dialog that opened since.
+  if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+  toastEl.showPopover();
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1800);
+  // Long enough to read, for a message that explains something.
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), Math.max(1800, String(msg).length * 90));
 }
 
 function handleEditorInput() {
@@ -1138,11 +1142,12 @@ async function loadThemes() {
 
 const resultEl = $('#result'), resultText = $('#resultText'),
       resultTitle = $('#resultTitle'), dlg = $('#aiDialog'),
-      modelInput = $('#model'), modelList = $('#modelList'),
+      modelInput = $('#model'),
       apiKeyInput = $('#apiKey'), aiState = $('#aiState');
 
 let providers = [], commands = [], aiCfg = null, voiceCfg = null;
 let pickedProvider = '', pickedVoiceProvider = '';
+let running = {};           // local providers found running, with their models
 let activeStream = null, activeJob = null, lastScope = null;
 let summaryAccept = null;   // set by library.js
 
@@ -1160,15 +1165,18 @@ function renderCards(box, picked, onPick, filter) {
   box.innerHTML = '';
   for (const p of providers) {
     if (filter && !filter(p)) continue;
-    const el = document.createElement('div');
+    const el = document.createElement('button');
+    el.type = 'button';
     el.className = 'pcard' + (p.id === picked ? ' sel' : '');
+    el.setAttribute('aria-pressed', p.id === picked);
     el.innerHTML = '<div class="n"></div><div class="d"></div>';
     const n = el.querySelector('.n');
     n.textContent = p.name;
-    if (p.free) {
+    const tag = running[p.id] ? '运行中' : p.auth === 'none' ? '本地' : p.free ? '免费额度' : '';
+    if (tag) {
       const t = document.createElement('span');
       t.className = 'tag-free';
-      t.textContent = '免费';
+      t.textContent = tag;
       n.append(t);
     }
     el.querySelector('.d').textContent = p.notes || '';
@@ -1193,14 +1201,94 @@ function describeState() {
 async function loadAI() {
   const r = await api('GET', '/ai/config');
   providers = r.providers; commands = r.commands; aiCfg = r.config;
-  pickedProvider = aiCfg.providerId || '';
-
-  renderCards($('#providerCards'), pickedProvider, pickProvider, canChat);
-  modelInput.value = aiCfg.model || '';
-  syncKeyHint();
   describeState();
   updateAIButtons();
+  showProvider(aiCfg.providerId || '', aiCfg.model, aiCfg.hasKey);
   await loadVoice();
+}
+
+// Shows a provider in the form, with a model filled in.
+function showProvider(id, model = '', hasKey = false) {
+  if (id !== pickedProvider) apiKeyInput.value = '';   // it belongs to the other one
+  pickedProvider = id;
+  const p = providers.find(x => x.id === id);
+  renderCards($('#providerCards'), id, pickProvider, canChat);
+  aiMessage('');
+
+  const note = $('#providerNote');
+  note.textContent = p ? p.notes : '选一个服务商。想免费试用，可以选智谱 GLM、Gemini，或本机的 Ollama。';
+  if (p && p.auth === 'none' && !running[id]) note.append('现在没有检测到它在运行。');
+  if (p?.keyURL && !running[id]) {
+    const a = document.createElement('a');
+    a.href = p.keyURL;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = p.auth === 'none' ? '去下载' : '获取 API Key';
+    note.append(' ', a);
+  }
+  const local = p?.auth === 'none';
+  apiKeyInput.disabled = local;
+  apiKeyInput.placeholder = local ? '本地服务，不需要 key'
+    : hasKey ? '已保存，留空则不修改' : '粘贴你的 API Key';
+
+  const models = running[id] || p?.models || [];
+  modelInput.value = model || models[0] || '';
+  modelPicker.show(models);
+}
+
+async function pickProvider(p) {
+  if (p.id === pickedProvider) return;
+  if (p.id === aiCfg?.providerId) { showProvider(p.id, aiCfg.model, aiCfg.hasKey); return; }
+  showProvider(p.id);
+  const before = modelInput.value;
+  try {
+    const r = await api('GET', '/ai/saved?provider=' + encodeURIComponent(p.id));
+    // Leave alone what was typed or picked in the meantime.
+    if (pickedProvider !== p.id) return;
+    if (r.hasKey) apiKeyInput.placeholder = '已保存，留空则不修改';
+    if (r.model && modelInput.value === before) { modelInput.value = r.model; modelPicker.mark(); }
+  } catch (err) { aiMessage(err.message, 'bad'); }
+}
+
+// The models to choose from, under the field for one. Typing narrows them.
+function makePicker(box, input) {
+  let models = [];
+  const mark = () => {
+    for (const b of box.children) b.classList.toggle('on', b.textContent === input.value.trim());
+  };
+  const render = typed => {
+    const match = models.filter(m => m.toLowerCase().includes(typed));
+    box.replaceChildren(...(match.length ? match : models).map(m => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = m;
+      b.onclick = () => { input.value = m; mark(); };
+      return b;
+    }));
+    mark();
+  };
+  input.addEventListener('input', () => render(input.value.trim().toLowerCase()));
+  return { mark, show: list => { models = list; render(''); } };
+}
+const modelPicker = makePicker($('#modelPicks'), modelInput);
+const voicePicker = makePicker($('#vModelPicks'), $('#vModel'));
+
+function aiMessage(text, kind = '') {
+  $('#aiMsg').replaceChildren(...(text ? [mcpRow(text, kind === 'bad')] : []));
+}
+
+// Looks for Ollama and LM Studio on this computer. With nothing set up yet,
+// one that is running is picked, since it works without a key.
+async function detectLocal() {
+  const found = await api('GET', '/ai/detect').catch(() => null);
+  if (!found) return;
+  running = Object.fromEntries(found.map(f => [f.provider.id, f.models.filter(m => !OTHER_MODELS.test(m))]));
+  const id = pickedProvider || found[0]?.provider.id;
+  if (!pickedProvider && id) showProvider(id);
+  else if (running[id]) {
+    const model = modelInput.value.trim();
+    showProvider(id, running[id].includes(model) || model === aiCfg.model ? model : '');
+  } else renderCards($('#providerCards'), id, pickProvider, canChat);
 }
 
 // ---- Skill 与 MCP 工具 --------------------------------------------------------
@@ -1610,26 +1698,6 @@ async function approveTool(call) {
   await api('POST', `/ai/approve/${call.id}`, { decision: picked || 'deny' }).catch(() => {});
 }
 
-function pickProvider(p) {
-  pickedProvider = p.id;
-  renderCards($('#providerCards'), pickedProvider, pickProvider, canChat);
-  modelInput.value = p.models?.[0] || '';
-  modelList.innerHTML = '';
-  for (const m of (p.models || [])) {
-    const o = document.createElement('option');
-    o.value = m;
-    modelList.append(o);
-  }
-  syncKeyHint();
-}
-
-function syncKeyHint() {
-  const p = providers.find(x => x.id === pickedProvider);
-  apiKeyInput.placeholder = p?.auth === 'none'
-    ? '本地服务，不需要 key'
-    : (aiCfg?.hasKey && p?.id === aiCfg.providerId ? '已保存，留空则不修改' : '粘贴你的 API Key');
-}
-
 function updateAIButtons() {
   const ready = aiCfg && aiCfg.baseURL && aiCfg.model;
   for (const b of document.querySelectorAll('#ai button[data-cmd]')) {
@@ -1641,62 +1709,74 @@ function updateAIButtons() {
 $('#aiBtn').addEventListener('click', e => {
   if (aiCfg?.baseURL && aiCfg.model) return;
   e.preventDefault();
-  document.querySelector('.dlg-tabs button[data-tab="chat"]').click();
-  $('#aiSettings').click();
+  openSettings('chat');
 });
 
-$('#aiSettings').onclick = async () => {
-  await loadAI();
-  await loadTools();
+async function openSettings(tab) {
+  if (tab) document.querySelector(`.dlg-tabs button[data-tab="${tab}"]`).click();
+  if (dlg.open) return;
+  pickedProvider = '';
+  try {
+    await Promise.all([loadAI(), loadTools()]);
+  } catch (err) { toast('读取设置失败：' + err.message); return; }
   editSkill(null);
-  dlg.showModal();
-};
+  if (!dlg.open) dlg.showModal();
+  detectLocal();
+}
+$('#aiSettings').onclick = () => openSettings();
+$('#aiCancel').onclick = () => dlg.close();
+dlg.addEventListener('close', () => { apiKeyInput.value = $('#vKey').value = ''; stopDraft(); });
+
+// The settings as filled in, saved or not.
+const draftAI = () => ({
+  providerId: pickedProvider, model: modelInput.value.trim(), apiKey: apiKeyInput.value.trim(),
+});
+
+// Not for writing text.
+const OTHER_MODELS = /embed|whisper|tts|transcri|(^|[^a-z])asr|image|imagen|rerank|moderation|ocr|speech|audio|realtime|veo|sora|video|lyria|seedance|seedream|-live|robotics|dall-e/i;
 
 $('#fetchModels').onclick = async () => {
-  setState('拉取中…');
+  const btn = $('#fetchModels'), id = pickedProvider;
+  btn.disabled = true;
+  aiMessage('正在问服务商有哪些模型…');
   try {
-    const models = await api('GET', '/ai/models');
-    modelList.innerHTML = '';
-    for (const m of models) {
-      const o = document.createElement('option');
-      o.value = m;
-      modelList.append(o);
-    }
-    setState(`${models.length} 个可用模型`, 'ok');
+    const models = (await api('POST', '/ai/models', draftAI())).filter(m => !OTHER_MODELS.test(m)).sort();
+    if (id !== pickedProvider) return;
+    modelPicker.show(models);
+    const now = modelInput.value.trim();
+    if (!now && models.length) { modelInput.value = models[0]; modelPicker.mark(); }
+    aiMessage(!models.length ? '服务商没有返回可用的模型' : `有 ${models.length} 个模型，点一个使用` +
+      (now && !models.includes(now) ? `。现在填的 ${now} 不在里面，可能已经下线` : ''));
   } catch (err) {
-    setState('拉取失败', 'bad');
-    toast(err.message);
+    if (id === pickedProvider) aiMessage(err.message, 'bad');
+  } finally {
+    btn.disabled = false;
   }
 };
 
 $('#aiTest').onclick = async () => {
-  setState('测试中…');
+  const btn = $('#aiTest'), draft = draftAI();
+  btn.disabled = true;
+  aiMessage('测试中…');
+  let text = `✓ ${draft.model} 连接正常`, kind = '';
   try {
-    // A tiny real completion is the only honest check that key, base URL
-    // and model all work together.
-    const { jobId } = await api('POST', '/ai/run', { command: 'polish', text: '测试。', plain: true });
-    await new Promise((resolve, reject) => {
-      const es = new EventSource(`/api/ai/stream/${jobId}`);
-      let got = false;
-      es.addEventListener('delta', () => { got = true; es.close(); resolve(); });
-      es.addEventListener('done', () => { es.close(); got ? resolve() : reject(new Error('无响应')); });
-      es.addEventListener('error', e => { es.close(); reject(new Error(e.data || '连接失败')); });
-      setTimeout(() => { es.close(); got ? resolve() : reject(new Error('超时')); }, 25000);
-    });
-    setState('连接正常', 'ok');
+    await api('POST', '/ai/test', draft);
+    const kept = aiCfg?.providerId === draft.providerId && aiCfg.model === draft.model && !draft.apiKey;
+    if (!kept) text += '，记得保存';
   } catch (err) {
-    setState('连接失败', 'bad');
-    toast(err.message);
+    text = err.message;
+    kind = 'bad';
   }
+  btn.disabled = false;
+  if (draft.providerId === pickedProvider) aiMessage(text, kind);
 };
 
-$('#aiSave').onclick = async () => {
+$('#aiSave').onclick = async e => {
+  e.preventDefault();   // stay open until it is saved
+  const btn = $('#aiSave');
+  btn.disabled = true;
   try {
-    aiCfg = await api('PUT', '/ai/config', {
-      providerId: pickedProvider,
-      model: modelInput.value.trim(),
-      apiKey: apiKeyInput.value,
-    });
+    aiCfg = await api('PUT', '/ai/config', draftAI());
     apiKeyInput.value = '';
     voiceCfg = await api('PUT', '/voice/config', {
       providerId: pickedVoiceProvider,
@@ -1710,9 +1790,13 @@ $('#aiSave').onclick = async () => {
     $('#vKey').value = '';
     describeState();
     updateAIButtons();
-    toast('已保存');
+    dlg.close();
+    const p = providers.find(x => x.id === aiCfg.providerId);
+    toast(p?.auth === 'api_key' && !aiCfg.hasKey ? `已保存，但还没有填 ${p.name} 的 API Key` : '已保存');
   } catch (err) {
     toast('保存失败：' + err.message);
+  } finally {
+    btn.disabled = false;
   }
 };
 
@@ -1896,40 +1980,39 @@ async function loadVoice() {
   const r = await api('GET', '/voice/config');
   voiceCfg = r.config;
   pickedVoiceProvider = voiceCfg.providerId || '';
-  renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
   $('#vModel').value = voiceCfg.model || '';
   $('#vLang').value = voiceCfg.language || '';
   $('#vVocab').value = voiceCfg.vocabulary || '';
   $('#vVolcAppId').value = voiceCfg.volcAppId || '';
   $('#vVolcCluster').value = voiceCfg.volcCluster || '';
-  syncVoiceFields();
-  syncVoiceKeyHint();
+  showVoiceProvider(voiceCfg.hasKey);
 }
 
-// Volcengine takes an appid/token/cluster triple instead of a model name.
-function syncVoiceFields() {
+async function pickVoiceProvider(p) {
+  if (p.id === pickedVoiceProvider) return;
+  pickedVoiceProvider = p.id;
+  $('#vKey').value = '';
+  $('#vModel').value = p.id === voiceCfg?.providerId ? voiceCfg.model : p.voiceModels?.[0] || '';
+  showVoiceProvider(p.id === voiceCfg?.providerId && voiceCfg.hasKey);
+  // The key is shared with the writing model, so it may be there already.
+  const r = await api('GET', '/ai/saved?provider=' + encodeURIComponent(p.id)).catch(() => null);
+  if (r && pickedVoiceProvider === p.id) syncVoiceKeyHint(r.hasKey);
+}
+
+function showVoiceProvider(hasKey) {
   const p = providers.find(x => x.id === pickedVoiceProvider);
+  renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
+  voicePicker.show(p?.voiceModels || []);
+  // Volcengine takes an appid/token/cluster triple instead of a model name.
   const volc = p?.custom === 'volcengine';
   $('#vVolcFields').hidden = !volc;
   $('#vModelField').hidden = volc;
+  syncVoiceKeyHint(hasKey);
 }
 
-function pickVoiceProvider(p) {
-  pickedVoiceProvider = p.id;
-  renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
-  if (p.models?.length && p.custom !== 'volcengine') $('#vModel').value = p.models[0];
-  syncVoiceFields();
-  syncVoiceKeyHint();
-}
-
-function syncVoiceKeyHint() {
-  const p = providers.find(x => x.id === pickedVoiceProvider);
-  const saved = voiceCfg?.hasKey && p?.id === voiceCfg.providerId;
-  $('#vKey').placeholder = p?.auth === 'none'
-    ? '本地服务，不需要 key'
-    : p?.custom === 'volcengine'
-      ? (saved ? '已保存，留空则不修改' : '粘贴 Access Token')
-      : (saved ? '已保存，留空则不修改' : '粘贴你的 API Key');
+function syncVoiceKeyHint(hasKey) {
+  const volc = providers.find(x => x.id === pickedVoiceProvider)?.custom === 'volcengine';
+  $('#vKey').placeholder = hasKey ? '已保存，留空则不修改' : volc ? '粘贴 Access Token' : '粘贴你的 API Key';
 }
 
 // Chunks are transcribed while the recording is still running, so text
@@ -2203,11 +2286,9 @@ addEventListener('keyup', e => {
 });
 
 // Right-click the mic to jump straight to transcription settings.
-micBtn.oncontextmenu = async e => {
+micBtn.oncontextmenu = e => {
   e.preventDefault();
-  await loadAI();
-  document.querySelector('.dlg-tabs button[data-tab="voice"]').click();
-  dlg.showModal();
+  openSettings('voice');
 };
 
 // ---- 版本历史 -----------------------------------------------------------

@@ -131,7 +131,10 @@ make build
 
 ## 配置
 
-第一次打开点侧栏底部的「设置」配置 AI（客户端也可以按 ⌘, / Ctrl+,）。本机装了 Ollama 或 LM Studio 的话会自动探测到，不用填 key。
+第一次打开点侧栏底部的「设置」配置 AI（客户端也可以按 ⌘, / Ctrl+,）。本机开着 Ollama 或 LM Studio 的话会自动探测到，不用填 key。
+
+在线服务商支持 DeepSeek、智谱 GLM、MiniMax、火山方舟（豆包）、硅基流动、OpenAI、Claude、Gemini、OpenRouter 和 Groq。
+选好后填 key，点「测试连接」确认能用再保存；内置的模型名过时了就点「拉取最新列表」。
 
 浏览器版常用参数：
 

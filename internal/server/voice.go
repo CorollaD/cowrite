@@ -62,6 +62,9 @@ func (s *Server) voiceSettings() (voiceConfig, error) {
 		}
 		*f.dst = v
 	}
+	if p, ok := ai.FindProvider(c.ProviderID); ok {
+		c.Model = p.CurrentVoiceModel(c.Model)
+	}
 	if c.ProviderID != "" {
 		key, err := s.secrets.Get(voiceSecretKey(c.ProviderID))
 		if err != nil {
@@ -102,6 +105,7 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.APIKey = strings.TrimSpace(req.APIKey)
 	baseURL := req.BaseURL
 	if p, ok := ai.FindProvider(req.ProviderID); ok && baseURL == "" {
 		baseURL = p.BaseURL

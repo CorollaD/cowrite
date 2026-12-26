@@ -30,11 +30,15 @@ type Transcriber struct {
 // httpClient bounds the wait for response headers but not the whole
 // exchange: uploading audio and waiting for a transcript legitimately takes
 // a while, and a total timeout would cut off long dictation.
-var httpClient = &http.Client{
-	Transport: &http.Transport{
-		ResponseHeaderTimeout: 120 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-	},
+//
+// Everything else, such as following the proxy settings in the environment,
+// is Go's default.
+var httpClient = &http.Client{Transport: transport()}
+
+func transport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = 120 * time.Second
+	return t
 }
 
 // Transcribe sends audio and returns the raw transcript.

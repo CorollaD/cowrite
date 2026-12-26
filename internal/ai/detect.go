@@ -3,8 +3,10 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -58,21 +60,34 @@ func listModels(ctx context.Context, baseURL, apiKey string, timeout time.Durati
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	address := strings.TrimSuffix(baseURL, "/") + "/models"
+	anthropic := strings.HasPrefix(address, "https://api.anthropic.com/")
+	if anthropic {
+		address += "?limit=1000"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+		if anthropic { // this one is not part of its OpenAI-compatible API
+			req.Header.Set("X-Api-Key", apiKey)
+			req.Header.Set("Anthropic-Version", "2023-06-01")
+		}
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, explain(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("models endpoint returned %s", resp.Status)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, errors.New("这个服务商没有提供模型列表，请手动填写模型名")
+		}
+		return nil, statusError(resp.StatusCode, messageIn(body))
 	}
 
 	var payload struct {
@@ -85,7 +100,7 @@ func listModels(ctx context.Context, baseURL, apiKey string, timeout time.Durati
 	}
 	out := make([]string, 0, len(payload.Data))
 	for _, m := range payload.Data {
-		out = append(out, m.ID)
+		out = append(out, strings.TrimPrefix(m.ID, "models/")) // Gemini's
 	}
 	return out, nil
 }

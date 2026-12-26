@@ -5,6 +5,8 @@
 // a model name and how it authenticates. Adding one is a table entry.
 package ai
 
+import "slices"
+
 // AuthKind describes what a provider needs before it can be used.
 type AuthKind string
 
@@ -16,6 +18,21 @@ const (
 	AuthAPIKey AuthKind = "api_key"
 )
 
+// Quiet is the request field that keeps a reasoning model from thinking, or
+// from thinking long. There is no common one, and most providers refuse a
+// request with a field they do not know.
+type Quiet struct {
+	Field string
+	Value any
+}
+
+var (
+	QuietThinkingOff   = Quiet{"thinking", map[string]string{"type": "disabled"}}
+	QuietThinkingFalse = Quiet{"enable_thinking", false}
+	QuietEffortNone    = Quiet{"reasoning_effort", "none"}
+	QuietEffortLow     = Quiet{"reasoning_effort", "low"}
+)
+
 // Provider is one configurable endpoint.
 type Provider struct {
 	ID      string   `json:"id"`
@@ -25,6 +42,15 @@ type Provider struct {
 	// Models are suggestions shown in the picker. Any model string the
 	// endpoint accepts still works, since this is not a closed list.
 	Models []string `json:"models"`
+	// VoiceModels are the same for transcription.
+	VoiceModels []string `json:"voiceModels,omitempty"`
+	// Retired maps models the provider no longer serves to what replaces
+	// them, so that settings saved earlier keep working.
+	Retired map[string]string `json:"-"`
+	// Quiet is how to ask this provider's models not to think first.
+	Quiet Quiet `json:"-"`
+	// KeyURL is where to get a key, or the program for a local provider.
+	KeyURL string `json:"keyURL"`
 	// Free marks providers that cost the user nothing to start using,
 	// which is what the zero-config default is chosen from.
 	Free bool `json:"free"`
@@ -40,118 +66,201 @@ type Provider struct {
 	Custom string `json:"custom,omitempty"`
 }
 
-// Catalog is the built-in provider list.
+// Catalog is the built-in provider list, in the order shown.
 //
-// The ordering matters: the first usable entry becomes the default, so a
-// fresh install works without the user having an account anywhere.
+// Model names go out of date: providers retire them within a year or so.
+// These were checked against each provider's documentation in December 2026.
+// The settings page can fetch the current list from the provider.
 var Catalog = []Provider{
 	{
 		ID:      "ollama",
-		Name:    "Ollama (本地)",
+		Name:    "Ollama",
 		BaseURL: "http://127.0.0.1:11434/v1",
 		Auth:    AuthNone,
-		Models:  []string{"qwen3", "llama3.2", "gemma3"},
+		Models:  []string{"qwen3", "gemma3"},
 		Free:    true,
 		Notes:   "完全本地运行，不花钱、不联网、稿件不出本机。需要先装 Ollama 并拉一个模型。",
-
-		Chat: true,
+		KeyURL:  "https://ollama.com",
+		Quiet:   QuietEffortNone,
+		Chat:    true,
 	},
 	{
 		ID:      "lmstudio",
-		Name:    "LM Studio (本地)",
+		Name:    "LM Studio",
 		BaseURL: "http://127.0.0.1:1234/v1",
 		Auth:    AuthNone,
-		Models:  []string{"local-model"},
 		Free:    true,
-		Notes:   "同样本地运行，带图形界面，适合不想用命令行的用户。",
-
-		Chat: true,
-	},
-	{
-		ID:      "openrouter",
-		Name:    "OpenRouter (含免费额度)",
-		BaseURL: "https://openrouter.ai/api/v1",
-		Auth:    AuthAPIKey,
-		Models: []string{
-			"deepseek/deepseek-chat-v3.1:free",
-			"qwen/qwen3-235b-a22b:free",
-			"meta-llama/llama-3.3-70b-instruct:free",
-		},
-		Free:  true,
-		Notes: "注册后拿一个 key，带 :free 后缀的模型不计费（有速率限制）。一个 key 通吃几十家模型。",
-
-		Chat: true,
+		Notes:   "同样本地运行，带图形界面，适合不想用命令行的用户。需要在软件里加载模型并启动本地服务。",
+		KeyURL:  "https://lmstudio.ai",
+		Chat:    true,
 	},
 	{
 		ID:      "deepseek",
 		Name:    "DeepSeek",
 		BaseURL: "https://api.deepseek.com/v1",
 		Auth:    AuthAPIKey,
-		Models:  []string{"deepseek-chat", "deepseek-reasoner"},
-		Notes:   "中文写作质量好且便宜，推荐作为日常主力。",
-
-		Chat: true,
+		Models:  []string{"deepseek-flash", "deepseek-v4-pro"},
+		Retired: map[string]string{
+			"deepseek-chat":     "deepseek-flash",
+			"deepseek-reasoner": "deepseek-flash",
+		},
+		Notes:  "中文写作质量好且便宜，国内直连，推荐作为日常主力。",
+		KeyURL: "https://platform.deepseek.com/api_keys",
+		Quiet:  QuietThinkingOff,
+		Chat:   true,
 	},
 	{
-		ID:      "siliconflow",
-		Name:    "硅基流动",
-		BaseURL: "https://api.siliconflow.cn/v1",
+		ID:      "zhipu",
+		Name:    "智谱 GLM",
+		BaseURL: "https://open.bigmodel.cn/api/paas/v4",
 		Auth:    AuthAPIKey,
-		Models:  []string{"Qwen/Qwen3-8B", "deepseek-ai/DeepSeek-V3"},
+		Models:  []string{"glm-4.7-flash", "glm-5.3-flash", "glm-5.4"},
 		Free:    true,
-		Notes:   "国内直连不用代理，部分小模型免费，也提供语音转写。",
-
-		Chat:  true,
-		Voice: true,
+		Notes:   "国内直连。glm-4.7-flash 免费，glm-5.4 质量最好。",
+		KeyURL:  "https://open.bigmodel.cn/usercenter/apikeys",
+		Quiet:   QuietThinkingOff,
+		Chat:    true,
 	},
 	{
-		ID:      "groq",
-		Name:    "Groq",
-		BaseURL: "https://api.groq.com/openai/v1",
+		ID:      "minimax",
+		Name:    "MiniMax",
+		BaseURL: "https://api.minimax.cn/v1",
 		Auth:    AuthAPIKey,
-		Models:  []string{"llama-3.3-70b-versatile", "whisper-large-v3-turbo"},
-		Free:    true,
-		Notes:   "免费额度大、速度极快，语音转写首选。",
-
-		Chat:  true,
-		Voice: true,
+		Models:  []string{"MiniMax-M3.1-Flash", "MiniMax-M4"},
+		Notes:   "国内直连，按量付费。这些模型回答前都会先思考，出字会慢一点。",
+		KeyURL:  "https://platform.minimax.cn/console/keys",
+		Quiet:   QuietEffortLow,
+		Chat:    true,
 	},
 	{
 		ID:      "ark",
-		Name:    "火山方舟 (豆包)",
+		Name:    "火山方舟（豆包）",
 		BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
 		Auth:    AuthAPIKey,
 		Models: []string{
-			// 260215 answers in a couple of seconds; 260428 spends far
-			// longer reasoning, which is wasted on rewriting tasks.
-			"doubao-seed-2-0-lite-260215",
-			"doubao-seed-2-0-lite-260428",
+			"doubao-seed-2-1-lite-260915",
+			"doubao-seed-2-2-turbo-261215",
+			"doubao-seed-2-1-pro-260915",
 		},
-		Notes: "字节跳动豆包大模型，OpenAI 兼容接口。中文写作质量好。注意方舟只有对话，语音识别要用下面的「火山引擎」。",
-		Chat:  true,
+		Notes:  "字节跳动豆包大模型，中文写作质量好，国内直连。要先在控制台开通对应的模型。方舟只有对话，语音识别用「火山引擎」。",
+		KeyURL: "https://console.volcengine.com/ark",
+		Quiet:  QuietThinkingOff,
+		Chat:   true,
 	},
 	{
-		ID:      "volcengine",
-		Name:    "火山引擎",
-		BaseURL: "", // not OpenAI-compatible; handled by its own client
-		Auth:    AuthAPIKey,
-		Models:  []string{"语音识别"},
-		Custom:  "volcengine",
-		Notes:   "字节跳动语音识别，中文准确率高。需要在控制台创建应用，填 AppID 和 Access Token。",
-
-		Voice: true,
+		ID:          "siliconflow",
+		Name:        "硅基流动",
+		BaseURL:     "https://api.siliconflow.cn/v1",
+		Auth:        AuthAPIKey,
+		Models:      []string{"deepseek-ai/DeepSeek-V4.1-Flash", "zai-org/GLM-5.3-Flash", "Qwen/Qwen3.8-27B"},
+		VoiceModels: []string{"FunAudioLLM/SenseVoiceSmall", "Qwen/Qwen3-ASR-1.7B"},
+		Free:        true,
+		Notes:       "国内直连，一个 key 用多家开源模型，部分模型免费，也提供语音转写。",
+		KeyURL:      "https://cloud.siliconflow.cn/account/ak",
+		Quiet:       QuietThinkingFalse,
+		Chat:        true,
+		Voice:       true,
 	},
 	{
 		ID:      "openai",
 		Name:    "OpenAI",
 		BaseURL: "https://api.openai.com/v1",
 		Auth:    AuthAPIKey,
-		Models:  []string{"gpt-4o-mini", "gpt-4o", "whisper-1"},
-		Notes:   "质量稳定，按量付费。",
-
-		Chat:  true,
-		Voice: true,
+		Models:  []string{"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"},
+		// whisper-1 shuts down in February 2027.
+		VoiceModels: []string{"gpt-transcribe", "whisper-1"},
+		Notes:       "质量稳定，按量付费。国内需要能访问 OpenAI 的网络。",
+		KeyURL:      "https://platform.openai.com/api-keys",
+		Quiet:       QuietEffortNone,
+		Chat:        true,
+		Voice:       true,
 	},
+	{
+		ID:      "anthropic",
+		Name:    "Claude",
+		BaseURL: "https://api.anthropic.com/v1",
+		Auth:    AuthAPIKey,
+		Models:  []string{"claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"},
+		Notes:   "长文和改写见长，按量付费。国内需要能访问 Anthropic 的网络。",
+		KeyURL:  "https://platform.claude.com/keys/api-keys",
+		Chat:    true,
+	},
+	{
+		ID:      "gemini",
+		Name:    "Gemini",
+		BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+		Auth:    AuthAPIKey,
+		Models:  []string{"gemini-helium", "gemini-3.8-flash", "gemini-4-neon"},
+		Free:    true,
+		Notes:   "有免费额度（有速率限制）。国内需要能访问 Google 的网络。",
+		KeyURL:  "https://aistudio.google.com/apikey",
+		Quiet:   QuietEffortLow,
+		Chat:    true,
+	},
+	{
+		ID:      "openrouter",
+		Name:    "OpenRouter",
+		BaseURL: "https://openrouter.ai/api/v1",
+		Auth:    AuthAPIKey,
+		Models:  []string{"openrouter/free", "z-ai/glm-5.3:free", "deepseek/deepseek-v4.1-flash-1214"},
+		Retired: map[string]string{
+			"deepseek/deepseek-chat-v3.1:free":       "openrouter/free",
+			"qwen/qwen3-235b-a22b:free":              "openrouter/free",
+			"meta-llama/llama-3.3-70b-instruct:free": "openrouter/free",
+		},
+		Free:   true,
+		Notes:  "一个 key 通吃几百个模型。openrouter/free 会自动挑一个免费模型，带 :free 后缀的也不计费（有速率限制）。",
+		KeyURL: "https://openrouter.ai/keys",
+		Quiet:  QuietEffortLow,
+		Chat:   true,
+	},
+	{
+		ID:          "groq",
+		Name:        "Groq",
+		BaseURL:     "https://api.groq.com/openai/v1",
+		Auth:        AuthAPIKey,
+		Models:      []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"},
+		VoiceModels: []string{"whisper-large-v3-turbo", "whisper-large-v3"},
+		Retired: map[string]string{
+			"llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+			"llama-3.1-8b-instant":    "openai/gpt-oss-20b",
+		},
+		Free:   true,
+		Notes:  "免费额度大、速度极快，语音转写首选。国内需要能访问 Groq 的网络。",
+		KeyURL: "https://console.groq.com/keys",
+		Quiet:  QuietEffortLow,
+		Chat:   true,
+		Voice:  true,
+	},
+	{
+		ID:      "volcengine",
+		Name:    "火山引擎",
+		BaseURL: "", // not OpenAI-compatible; handled by its own client
+		Auth:    AuthAPIKey,
+		Custom:  "volcengine",
+		Notes:   "字节跳动语音识别，中文准确率高。需要在控制台创建应用，填 AppID 和 Access Token。",
+		KeyURL:  "https://console.volcengine.com/speech/app",
+		Voice:   true,
+	},
+}
+
+// CurrentModel returns what to use for a saved chat model: the same, unless
+// the provider has retired it.
+func (p Provider) CurrentModel(model string) string {
+	if now, ok := p.Retired[model]; ok {
+		return now
+	}
+	return model
+}
+
+// CurrentVoiceModel does the same for a transcription model. Settings saved
+// by earlier versions may hold a chat model here, which cannot transcribe.
+func (p Provider) CurrentVoiceModel(model string) string {
+	_, retired := p.Retired[model]
+	if len(p.VoiceModels) > 0 && (retired || slices.Contains(p.Models, model)) {
+		return p.VoiceModels[0]
+	}
+	return model
 }
 
 func FindProvider(id string) (Provider, bool) {

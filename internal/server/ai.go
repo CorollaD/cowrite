@@ -142,6 +142,9 @@ func (s *Server) currentConfig() (aiConfig, error) {
 	if c.Model, err = s.db.GetSetting(settingModel); err != nil {
 		return c, err
 	}
+	if p, ok := ai.FindProvider(c.ProviderID); ok {
+		c.Model = p.CurrentModel(c.Model)
+	}
 	if c.ProviderID != "" {
 		key, err := s.secrets.Get(c.ProviderID)
 		if err != nil {
@@ -179,16 +182,25 @@ func (s *Server) handleSaveAIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.APIKey, req.Model = strings.TrimSpace(req.APIKey), strings.TrimSpace(req.Model)
+	if req.ProviderID != "" && req.Model == "" {
+		s.fail(w, http.StatusBadRequest, "还没有填写作模型的模型名", nil)
+		return
+	}
 	baseURL := req.BaseURL
 	if p, ok := ai.FindProvider(req.ProviderID); ok && baseURL == "" {
 		baseURL = p.BaseURL
 	}
 
-	for k, v := range map[string]string{
+	settings := map[string]string{
 		settingProviderID: req.ProviderID,
 		settingBaseURL:    baseURL,
 		settingModel:      req.Model,
-	} {
+	}
+	if req.ProviderID != "" {
+		settings[settingModelFor(req.ProviderID)] = req.Model
+	}
+	for k, v := range settings {
 		if err := s.db.SetSetting(k, v); err != nil {
 			s.fail(w, http.StatusInternalServerError, "save ai config", err)
 			return
@@ -217,27 +229,115 @@ func (s *Server) handleDetectAI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ai.DetectLocal(r.Context()))
 }
 
-func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.currentConfig()
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "read ai config", err)
+// settingModelFor names the setting that remembers a provider's model while
+// another provider is in use.
+func settingModelFor(providerID string) string { return "ai.model." + providerID }
+
+// handleSavedAI reports what is stored for one provider, for switching to it.
+func (s *Server) handleSavedAI(w http.ResponseWriter, r *http.Request) {
+	p, ok := ai.FindProvider(r.URL.Query().Get("provider"))
+	if !ok {
+		s.fail(w, http.StatusNotFound, "没有这个服务商", nil)
 		return
 	}
-	if cfg.BaseURL == "" {
-		s.fail(w, http.StatusBadRequest, "no provider configured", nil)
-		return
-	}
-	key, err := s.secrets.Get(cfg.ProviderID)
+	key, err := s.secrets.Get(p.ID)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read api key", err)
 		return
 	}
+	model, err := s.db.GetSetting(settingModelFor(p.ID))
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read ai config", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hasKey": key != "", "model": p.CurrentModel(model)})
+}
+
+// draftAI reads settings that are still being filled in, and answers the
+// request itself if they are not usable. A key that was not typed again is
+// the stored one. The address is never taken from the request: that would
+// let it send a stored key anywhere.
+func (s *Server) draftAI(w http.ResponseWriter, r *http.Request) (cfg aiConfig, key string, ok bool) {
+	var req saveAIConfigRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return cfg, "", false
+	}
+	cfg, err := s.currentConfig()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read ai config", err)
+		return cfg, "", false
+	}
+	p, known := ai.FindProvider(req.ProviderID)
+	if req.ProviderID != cfg.ProviderID || cfg.BaseURL == "" {
+		cfg.BaseURL = p.BaseURL
+	}
+	cfg.ProviderID, cfg.Model = req.ProviderID, strings.TrimSpace(req.Model)
+	if cfg.ProviderID == "" || cfg.BaseURL == "" {
+		s.fail(w, http.StatusBadRequest, "先选一个服务商", nil)
+		return cfg, "", false
+	}
+	if key = strings.TrimSpace(req.APIKey); key == "" {
+		if key, err = s.secrets.Get(cfg.ProviderID); err != nil {
+			s.fail(w, http.StatusInternalServerError, "read api key", err)
+			return cfg, "", false
+		}
+	}
+	if key == "" && known && p.Auth == ai.AuthAPIKey {
+		s.fail(w, http.StatusBadRequest, "先填 "+p.Name+" 的 API Key", nil)
+		return cfg, "", false
+	}
+	return cfg, key, true
+}
+
+func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
+	cfg, key, ok := s.draftAI(w, r)
+	if !ok {
+		return
+	}
 	models, err := ai.ListModels(r.Context(), cfg.BaseURL, key)
 	if err != nil {
-		s.fail(w, http.StatusBadGateway, "list models: "+err.Error(), err)
+		s.fail(w, http.StatusBadGateway, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, models)
+}
+
+// handleTestAI runs a tiny completion with settings that need not be saved:
+// the only honest check that key, address and model all work together.
+func (s *Server) handleTestAI(w http.ResponseWriter, r *http.Request) {
+	cfg, key, ok := s.draftAI(w, r)
+	if !ok {
+		return
+	}
+	if cfg.Model == "" {
+		s.fail(w, http.StatusBadRequest, "先填一个模型名", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+	deltas, err := ai.NewClient(cfg.BaseURL, key).Stream(ctx, ai.Request{
+		Model: cfg.Model, Prompt: "只回复一个字：好", Temperature: 0.3, NoThinking: true,
+	})
+	if err != nil {
+		s.fail(w, http.StatusBadGateway, err.Error(), err)
+		return
+	}
+	for d := range deltas {
+		switch {
+		case d.Err != nil:
+			s.fail(w, http.StatusBadGateway, d.Err.Error(), d.Err)
+			return
+		case strings.TrimSpace(d.Text) != "":
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		s.fail(w, http.StatusGatewayTimeout, "等了一分钟没有回答，换一个快一点的模型", ctx.Err())
+		return
+	}
+	s.fail(w, http.StatusBadGateway, "模型没有返回内容，换一个再试", nil)
 }
 
 type aiRunRequest struct {
