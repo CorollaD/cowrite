@@ -110,6 +110,9 @@ func (p *Post) EnsureIDs(now time.Time) {
 	p.Meta.Updated = now
 }
 
+// NoTitle is the title of an article with nothing to take one from.
+const NoTitle = "Untitled"
+
 // DeriveTitle picks a title from the body: the first ATX heading if there is
 // one, otherwise the first non-empty line.
 func DeriveTitle(body string) string {
@@ -128,7 +131,7 @@ func DeriveTitle(body string) string {
 			return t
 		}
 	}
-	return "Untitled"
+	return NoTitle
 }
 
 var (

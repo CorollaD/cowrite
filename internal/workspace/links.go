@@ -129,8 +129,8 @@ func (w *Workspace) Relink(moves ...Moved) ([]string, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
-			return nil // a link would be replaced by a file
+		if !strings.HasSuffix(d.Name(), ".md") {
+			return nil
 		}
 		was := moveTo(path, moves, true)
 		ok, err := w.rewriteBody(path, func(l *pageLink) bool {
@@ -173,6 +173,9 @@ func (w *Workspace) Retitle(path, target, from, to string) (bool, error) {
 
 // rewriteBody edits the links in a file, leaving every other byte alone.
 func (w *Workspace) rewriteBody(path string, fn func(l *pageLink) bool) (bool, error) {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return false, nil // a link would be replaced by a file
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, nil

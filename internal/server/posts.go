@@ -43,6 +43,8 @@ func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
+	// Before reading it: this may be one of those that link there.
+	s.updateLinkTitles(chi.URLParam(r, "id"))
 	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) {
 		s.fail(w, http.StatusNotFound, "post not found", err)
@@ -214,6 +216,8 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.history.Snapshot(p.ID, post.Body, store.KindAuto); err != nil {
 		s.log.Warn("snapshot failed", "post", p.ID, "err", err)
 	}
+
+	s.titleChanged(p.ID, p.Title, post.Meta.Title)
 
 	updated, err := s.db.GetPost(p.ID)
 	if err != nil {

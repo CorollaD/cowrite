@@ -235,3 +235,38 @@ func TestMovesRewriteLinks(t *testing.T) {
 	contains("posts/藏.md", "[书](归档/小%20说.md)")
 	contains("posts/归档/x.md", "[书](小%20说.md)")
 }
+
+func TestTitleChangeUpdatesLinks(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a.md", "# 三体\n")
+	e.write("posts/b.md", "# 乙\n\n[三体](a.md) [那本书](a.md) [三体](c.md)\n")
+	e.write("posts/c.md", "# 丙\n")
+	e.sync()
+	a, b := e.items()["三体"].ID, e.items()["乙"].ID
+	save := func(body string) {
+		t.Helper()
+		d := decode[postDetail](t, e.do("GET", "/api/posts/"+a, nil, nil))
+		e.must(200, "PUT", "/api/posts/"+a, map[string]string{"body": body, "baseHash": d.Hash})
+	}
+	was := e.read("posts/b.md")
+	save("")
+	e.must(200, "GET", "/api/posts/"+b, nil) // no title to show yet
+	save("# 那")
+	save("# 三体[全集]\n")
+	if e.read("posts/b.md") != was {
+		t.Error("links were changed while the title was being typed")
+	}
+	d := decode[postDetail](t, e.do("GET", "/api/posts/"+b, nil, nil))
+	if want := `[三体\[全集\]](a.md) [那本书](a.md) [三体](c.md)`; !strings.Contains(d.Body, want) {
+		t.Errorf("got %s", d.Body)
+	}
+	if d.Hash != workspace.HashContent([]byte(e.read("posts/b.md"))) {
+		t.Error("loaded from before the change")
+	}
+	// What is left is done when quitting.
+	save("# 四体\n")
+	e.srv.updateLinkTitles("")
+	if !strings.Contains(e.read("posts/b.md"), "[四体](a.md)") {
+		t.Error("not updated on quitting")
+	}
+}

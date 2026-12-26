@@ -47,8 +47,9 @@ type Server struct {
 	approvals approvals
 	skills    *skill.Store
 	github    skill.GitHub
-	skillMu   sync.Mutex // guards the list of enabled skills
-	fileMu    sync.Mutex // held while an article's file is written or moved
+	skillMu   sync.Mutex        // guards the list of enabled skills
+	fileMu    sync.Mutex        // held while an article's file is written or moved
+	oldTitles map[string]string // what links may still show, by article; under fileMu
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
@@ -267,5 +268,6 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
 	}
+	s.updateLinkTitles("")
 	return nil
 }

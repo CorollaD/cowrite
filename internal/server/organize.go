@@ -469,17 +469,13 @@ func (s *Server) afterMove(known map[string]store.Post, moves []workspace.Moved)
 			_ = s.db.RemoveFromSearch(p.ID)
 		}
 	}
-	// Whoever has one of them open has to load it again. In one event: many
-	// would overrun a browser's queue.
 	var ids []string
 	for _, path := range changed {
 		if p, ok := now[s.ws.Key(path)]; ok {
 			ids = append(ids, p.ID)
 		}
 	}
-	if len(ids) > 0 {
-		s.Publish("file", map[string]any{"kind": "updated", "postIds": ids})
-	}
+	s.publishEdited(ids)
 	return links, nil
 }
 
