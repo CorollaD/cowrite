@@ -11,6 +11,7 @@ import (
 
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
+	"github.com/fsnotify/fsnotify"
 )
 
 func setupWatcher(t *testing.T) (*Watcher, *workspace.Workspace, chan Change) {
@@ -248,5 +249,29 @@ func TestWatcherFollowsOpenedFiles(t *testing.T) {
 	put(added, "y")
 	if got := reported(); got != "" {
 		t.Errorf("reported %s after closing", got)
+	}
+}
+
+// macOS merges a write with the change of attributes that comes with it.
+func TestWatcherHandlesMergedEvents(t *testing.T) {
+	ix, ws, _ := setup(t)
+	w := NewWatcher(ix, ws, nil)
+	path := filepath.Join(ws.PostsDir(), "a.md")
+	scheduled := func(op fsnotify.Op) bool {
+		w.handle(nil, fsnotify.Event{Name: path, Op: op})
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		timer, ok := w.pending[path]
+		if ok {
+			timer.Stop()
+			delete(w.pending, path)
+		}
+		return ok
+	}
+	if scheduled(fsnotify.Chmod) {
+		t.Error("a change of attributes alone was taken for an edit")
+	}
+	if !scheduled(fsnotify.Write | fsnotify.Chmod) {
+		t.Error("a write reported together with a change of attributes was missed")
 	}
 }

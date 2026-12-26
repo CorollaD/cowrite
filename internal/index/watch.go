@@ -119,7 +119,8 @@ func addTree(fsw *fsnotify.Watcher, root string, want func(dir string) bool) err
 }
 
 func (w *Watcher) handle(fsw *fsnotify.Watcher, ev fsnotify.Event) {
-	if ev.Op&fsnotify.Chmod != 0 {
+	// Only that: macOS may report a write and a change of attributes as one.
+	if ev.Op == fsnotify.Chmod {
 		return
 	}
 	// Directories created later must be watched too.
