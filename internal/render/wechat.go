@@ -176,6 +176,10 @@ func cleanNode(n *html.Node) {
 			continue
 		}
 
+		if c.DataAtom == atom.Img {
+			widthToStyle(c)
+		}
+
 		c.Attr = filterAttrs(c.Attr)
 		cleanNode(c)
 	}

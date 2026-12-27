@@ -171,3 +171,23 @@ func TestRichTextRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Saving from rich text used to put an empty line before every nested list,
+// spacing the published list out.
+func TestNestedListsStayTight(t *testing.T) {
+	r := New()
+	for _, md := range []string{
+		"- 一\n  - 二\n    - 三\n- 四\n",
+		"1. 一\n   - 二\n   - 三\n2. 四\n",
+		"- [ ] 一\n  - [x] 二\n",
+		"- 一 **粗** `码`\n  1. 二\n  2. 三\n",
+	} {
+		res, err := r.Render(md, ProfileRich, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ToMarkdown(res.HTML); err != nil || got != md {
+			t.Errorf("got  %q (%v)\nwant %q", got, err, md)
+		}
+	}
+}

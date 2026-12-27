@@ -67,12 +67,12 @@ func New() *Renderer {
 
 func (r *Renderer) init() {
 	r.once.Do(func() {
-		r.markdown = newMarkdown(mathExt{r: r}, highlighter())
-		r.preview = newMarkdown(mathExt{r: r}, highlighter())
+		r.markdown = newMarkdown(mathExt{r: r}, highlighter(), imageExt{captions: true})
+		r.preview = newMarkdown(mathExt{r: r}, highlighter(), imageExt{captions: true})
 		r.preview.Parser().AddOptions(parser.WithASTTransformers(
 			util.Prioritized(sourceLines{}, 1000),
 		))
-		r.rich = newMarkdown(mathExt{r: r, keep: true})
+		r.rich = newMarkdown(mathExt{r: r, keep: true}, imageExt{})
 	})
 }
 

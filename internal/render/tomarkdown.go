@@ -58,6 +58,8 @@ func markdownConverter() *converter.Converter {
 		conv.Register.RendererFor("sup", converter.TagTypeInline, renderFootnoteRef, converter.PriorityEarly)
 		conv.Register.RendererFor("a", converter.TagTypeInline, renderFootnoteBackref, converter.PriorityEarly)
 		conv.Register.RendererFor("input", converter.TagTypeInline, renderCheckbox, converter.PriorityEarly)
+		conv.Register.RendererFor("li", converter.TagTypeBlock, renderTightItem, converter.PriorityEarly)
+		conv.Register.RendererFor("img", converter.TagTypeInline, renderSizedImage, converter.PriorityEarly)
 		conv.Register.RendererFor("u", converter.TagTypeInline, renderUnderline, converter.PriorityEarly)
 	})
 	return conv
@@ -166,6 +168,47 @@ func renderSource(_ converter.Context, w converter.Writer, n *html.Node) convert
 		md = "\n\n" + md + "\n\n"
 	}
 	w.WriteString(md)
+	return converter.RenderSuccess
+}
+
+// renderTightItem keeps a nested list right under its item. The converter
+// puts an empty line between, which makes the whole list a loose one, with
+// a paragraph's space around every item.
+func renderTightItem(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	nested := false
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		switch c.Data {
+		case "ul":
+			nested = true
+		case "ol":
+			// A list can only follow text directly if it starts at 1.
+			if dom.GetAttributeOr(c, "start", "1") != "1" {
+				return converter.RenderTryNext
+			}
+			nested = true
+		default:
+			if c.Type == html.ElementNode && (nested || cellBlocks[c.DataAtom] || c.Data == "table") {
+				return converter.RenderTryNext
+			}
+		}
+	}
+	if !nested {
+		return converter.RenderTryNext
+	}
+	var out bytes.Buffer
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		var part bytes.Buffer
+		ctx.RenderNodes(ctx, &part, c)
+		if c.Data != "ul" && c.Data != "ol" {
+			out.Write(part.Bytes())
+			continue
+		}
+		text := bytes.TrimSpace(out.Bytes())
+		out.Reset()
+		out.Write(append(bytes.Clone(text), '\n'))
+		out.Write(bytes.TrimSpace(part.Bytes()))
+	}
+	w.WriteString("\n\n" + out.String() + "\n\n")
 	return converter.RenderSuccess
 }
 
