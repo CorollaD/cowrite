@@ -43,8 +43,13 @@ func markdownConverter() *converter.Converter {
 			// Without these, tables and strikethrough written in rich
 			// text were flattened to plain text on save.
 			strikethrough.NewStrikethroughPlugin(),
-			table.NewTablePlugin(),
+			table.NewTablePlugin(
+				// The default gives up on the whole table, leaving its
+				// text run together, as soon as one cell has a line break.
+				table.WithNewlineBehavior(table.NewlineBehaviorPreserve),
+			),
 		))
+		conv.Register.RendererFor("br", converter.TagTypeInline, renderCellBreak, converter.PriorityEarly)
 		conv.Register.RendererFor("span", converter.TagTypeInline, renderStyledSpan, converter.PriorityEarly)
 		conv.Register.RendererFor("font", converter.TagTypeInline, renderFontTag, converter.PriorityEarly)
 		conv.Register.RendererFor("span", converter.TagTypeInline, renderSource, converter.PriorityEarly-1)
@@ -79,6 +84,7 @@ func ToMarkdown(htmlStr string) (string, error) {
 		}
 		n.AppendChild(&html.Node{Type: html.TextNode, Data: "x"})
 	}
+	prepareTables(doc)
 	out, err := markdownConverter().ConvertNode(doc)
 	if err != nil {
 		return "", fmt.Errorf("convert html to markdown: %w", err)

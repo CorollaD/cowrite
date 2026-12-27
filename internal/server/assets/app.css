@@ -522,10 +522,13 @@ body.rich #toggle, body.focus #toggle { display: none; }
 #rich pre code { background: none; padding: 0; }
 #rich a { color: var(--accent); text-underline-offset: 2px; }
 #rich table {
-  border-collapse: collapse; margin: 1.1em 0; width: 100%; font-size: .94em;
-  display: block; overflow-x: auto;
+  border-collapse: collapse; margin: 1.6em 0; width: 100%; font-size: .94em;
 }
-#rich th, #rich td { border: 1px solid var(--border); padding: .5em .75em; }
+/* The height, a minimum in a table, keeps a row of empty cells open. */
+#rich th, #rich td {
+  border: 1px solid color-mix(in srgb, var(--text) 18%, var(--bg)); padding: .5em .75em;
+  height: 2.9em; min-width: 3em; text-align: left; overflow-wrap: anywhere;
+}
 #rich th { background: var(--sunken); font-weight: 600; }
 #rich hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
 #rich img { max-width: 100%; border-radius: 8px; }
@@ -885,6 +888,30 @@ body.props.editing:not(.focus) #props:not(:empty) { display: flex; }
   color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
 }
 .palette { z-index: 45; }
+
+/* ---- Tables --------------------------------------------------------- */
+
+#tableBar {
+  position: fixed; z-index: 9; display: flex; align-items: center; padding: 2px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: var(--shadow-lg);
+}
+#tableBar[hidden], .table-add[hidden] { display: none; }
+#tableBar button { height: 24px; min-width: 26px; padding: 0 6px; gap: 5px; font-size: 12.5px; border-radius: 5px; }
+#tableBar .ico { width: 15px; height: 15px; }
+#tableBar [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
+#tableBar [data-remove]:hover { color: var(--red); }
+#tableBar .sep { height: 14px; margin: 0 3px; }
+.table-add {
+  position: fixed; z-index: 8; width: 16px; height: 16px; padding: 0; border-radius: 4px;
+  font-size: 13px; line-height: 1; color: var(--muted); background: var(--sunken); opacity: .7;
+}
+.table-add:hover { opacity: 1; background: var(--tint); color: var(--accent); }
+#palTable { grid-template-columns: repeat(8, 20px); gap: 3px; }
+#palTable button { width: 20px; height: 20px; border-radius: 3px; background: var(--panel); }
+#palTable button:hover { transform: none; }
+#palTable button.on { background: var(--tint); border-color: var(--accent); }
+#palTable .size { grid-column: 1 / -1; padding-top: 5px; text-align: center; font-size: 12px; color: var(--muted); }
 
 /* ---- Contents of the page ------------------------------------------- */
 

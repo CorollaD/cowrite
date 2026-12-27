@@ -115,7 +115,9 @@ func walkDocxTable(n *html.Node, out *strings.Builder) {
 				var cells []string
 				for td := c.FirstChild; td != nil; td = td.NextSibling {
 					if td.Type == html.ElementNode && (td.Data == "td" || td.Data == "th") {
-						cells = append(cells, collectText(td))
+						// One paragraph per row, so a line break in a cell
+						// is only a space.
+						cells = append(cells, strings.ReplaceAll(collectText(td), "\n", " "))
 					}
 				}
 				out.WriteString(docxPara(strings.Join(cells, "  |  "), runProps{}))
@@ -217,6 +219,9 @@ func collectText(n *html.Node) string {
 	walk = func(x *html.Node) {
 		if x.Type == html.TextNode {
 			sb.WriteString(x.Data)
+		}
+		if x.Type == html.ElementNode && x.Data == "br" {
+			sb.WriteString("\n")
 		}
 		for c := x.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)

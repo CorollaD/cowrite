@@ -3549,10 +3549,14 @@ const rich = {
     exec('insertHTML', `<code>${escapeHTML(text)}</code>`);
   },
   codeblock: () => exec('formatBlock', '<pre>'),
-  table: () => exec('insertHTML',
-    '<table><thead><tr><th>列 1</th><th>列 2</th><th>列 3</th></tr></thead>' +
-    '<tbody><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>' +
-    '<tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>'),
+  table: ({ rows = 3, cols = 3 } = {}) => {
+    const had = new Set(richEl.querySelectorAll('table'));
+    const row = tag => `<tr>${`<${tag}><br></${tag}>`.repeat(cols)}</tr>`;
+    exec('insertHTML', `<table><thead>${row('th')}</thead>` +
+      `<tbody>${row('td').repeat(rows - 1)}</tbody></table><p><br></p>`);
+    const made = [...richEl.querySelectorAll('table')].find(t => !had.has(t));
+    if (made) getSelection().collapse(made.rows[0].cells[0], 0);
+  },
   clear: () => {
     exec('removeFormat');
     exec('unlink');
@@ -3578,7 +3582,26 @@ const rich = {
 // Commands that need an address first.
 const RICH_ASKS = { link: '链接地址', image: '图片地址' };
 
+// A table cell in markdown is one line of text, so nothing that makes a
+// block of its own can go in one.
+const BLOCK_COMMANDS = new Set(['block', 'quote', 'ul', 'ol', 'hr', 'codeblock', 'table']);
+function inRichCell() {
+  const at = richRange?.startContainer;
+  return Boolean((at?.nodeType === Node.TEXT_NODE ? at.parentElement : at)?.closest?.('#rich :is(td, th)'));
+}
+
+// Tells the app that rich text was changed by moving nodes, not by typing.
+function richChanged() {
+  stylesBeforeEdit = null;
+  richEl.dispatchEvent(new Event('input'));
+}
+
 async function runRich(name, arg) {
+  if (BLOCK_COMMANDS.has(name) && inRichCell()) {
+    toast('单元格里只能放文字、链接和图片');
+    syncFormatState();
+    return;
+  }
   if (RICH_ASKS[name]) {
     // Closing the dialog can move the caret, so the selection is kept here.
     const post = current, range = richRange;
@@ -3757,7 +3780,11 @@ const md = {
     const body = st.sliceDoc(from, to) || '代码';
     mdBlock('```\n' + body + '\n```', 4, body.length, true);
   },
-  table: () => mdBlock('| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |', 2, 3),
+  table: ({ rows = 3, cols = 3 } = {}) => {
+    const row = cell => `|${Array.from({ length: cols }, (_, i) => ` ${cell(i)} |`).join('')}`;
+    mdBlock([row(i => `列 ${i + 1}`), row(() => '---'),
+      ...Array(rows - 1).fill(row(() => ''))].join('\n'), 2, 3);
+  },
   clear: () => mdClear(),
   color: c => mdStyle('color', c),
   hilite: c => mdStyle('background-color', c),
@@ -4105,7 +4132,7 @@ const setRichRange = range => { richRange = range; };
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
-  formatCommand, stripInline, exec, restoreRich, setRichRange, selectionScope, togglePalette, closePalettes,
+  formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock, setRichRange, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

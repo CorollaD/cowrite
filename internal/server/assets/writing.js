@@ -2,7 +2,8 @@
 // text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
-import { el, icon, isMod, place, showMenu, toggleSetting, widthHandle } from './ui.js';
+import { caretIn, changeRich } from './rich.js';
+import { el, icon, inFence, place, showMenu, toggleSetting, widthHandle } from './ui.js';
 
 const { $, api, hooks, editor, richEl, toast, formatCommand } = app;
 const view = editor.view;
@@ -57,7 +58,8 @@ const BLOCKS = [
 ];
 
 function slashItems(q) {
-  const items = BLOCKS.filter(b => b[4] !== 'md' || !isRich())
+  const inCell = isRich() && app.inRichCell();
+  const items = BLOCKS.filter(b => (b[4] !== 'md' || !isRich()) && (!inCell || ['image', 'link'].includes(b[1])))
     .map(([label, ic, keys, run]) => ({ group: '插入', label, icon: ic, keys, run }));
   if (aiReady()) {
     items.push(
@@ -88,9 +90,7 @@ function slashQuery() {
     const m = state.sliceDoc(line.from, main.head).match(SLASH);
     if (!m || main.head !== line.to) return null;
     // Inside a code block a slash is only a slash.
-    let fences = 0;
-    for (let n = 1; n < line.number; n++) if (/^\s*(```|~~~)/.test(state.doc.line(n).text)) fences++;
-    if (fences % 2) return null;
+    if (inFence(state.doc, line.number)) return null;
     return { q: m[1], length: m[1].length + 1, rect: view.coordsAtPos(main.head) };
   }
   const sel = getSelection();
@@ -548,9 +548,6 @@ syncPreview();
 
 const grip = $('#grip'), dropLine = $('#dropLine');
 let block = null, drag = null;
-// The order of blocks before the last move, to undo it: the browser's own
-// undo does not know of changes made this way.
-let before = null;
 
 function blockAt(y) {
   let best = null, gap = 24;
@@ -582,34 +579,12 @@ $('#panes').addEventListener('mouseleave', e => { if (!grip.contains(e.relatedTa
 richEl.addEventListener('scroll', hideGrip, { passive: true });
 richEl.addEventListener('input', hideGrip);
 hooks.addEventListener('mode', hideGrip);
-hooks.addEventListener('opened', () => { hideGrip(); before = null; });
+hooks.addEventListener('opened', hideGrip);
 
 // Runs a change to the list of blocks, so that it is saved and can be undone.
 function changeBlocks(fn) {
-  const nodes = [...richEl.childNodes];
-  fn();
+  changeRich(() => [richEl], fn);
   hideGrip();
-  richEl.dispatchEvent(new Event('input'));
-  before = { nodes, edits: app.edits };
-}
-
-richEl.addEventListener('keydown', e => {
-  if (!isMod(e) || e.shiftKey || e.key.toLowerCase() !== 'z' || before?.edits !== app.edits) return;
-  e.preventDefault();
-  richEl.replaceChildren(...before.nodes);
-  before = null;
-  richEl.dispatchEvent(new Event('input'));
-});
-
-function caretIn(node) {
-  richEl.focus();
-  const range = document.createRange();
-  range.selectNodeContents(node);
-  range.collapse(true);
-  const sel = getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
-  app.setRichRange(range.cloneRange());
 }
 
 grip.addEventListener('mousedown', e => e.preventDefault());
@@ -685,8 +660,10 @@ function blockMenu(node) {
     { label: '复制一份', icon: 'copy', run: () => changeBlocks(() => node.after(node.cloneNode(true))) },
     null,
     { label: '删除', icon: 'trash', danger: true, run: () => {
-      changeBlocks(() => node.remove());
-      if (!richEl.childNodes.length) richEl.append(el('p', {}, el('br')));
+      changeBlocks(() => {
+        node.remove();
+        if (!richEl.childNodes.length) richEl.append(el('p', {}, el('br')));
+      });
       richEl.focus();
       toast('已删除，⌘Z 可以撤销');
     } },

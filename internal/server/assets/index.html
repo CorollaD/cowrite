@@ -33,6 +33,11 @@
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
     <symbol id="i-codeblock" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m10 10-2 2 2 2M14 10l2 2-2 2"/></symbol>
     <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M3 15h18M10 4v16"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></symbol>
+    <symbol id="i-center" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M5.5 18h13"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 6h16M10 12h10M7 18h13"/></symbol>
+    <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.3h18M3 14.7h18"/></symbol>
+    <symbol id="i-cols" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15 4v16"/></symbol>
     <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/></symbol>
     <symbol id="i-brush" viewBox="0 0 24 24"><path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L12 15l-4-4z"/><path d="M7 14c-1.7 0-3 1.3-3 3 0 1.3-1.2 2-2 2 1 1.5 2.7 2 4 2a4 4 0 0 0 4-4c0-1.7-1.3-3-3-3z"/></symbol>
     <symbol id="i-width" viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3"/></symbol>
@@ -190,7 +195,7 @@
       <button class="icon" data-fmt="image" title="图片"><svg class="ico"><use href="#i-image"/></svg></button>
       <button class="icon" data-fmt="code" title="行内代码（⌘E）"><svg class="ico"><use href="#i-code"/></svg></button>
       <button class="icon" data-fmt="codeblock" title="代码块"><svg class="ico"><use href="#i-codeblock"/></svg></button>
-      <button class="icon" data-fmt="table" title="表格"><svg class="ico"><use href="#i-table"/></svg></button>
+      <button class="icon" data-fmt="table" data-pal title="插入表格"><svg class="ico"><use href="#i-table"/></svg></button>
       <span class="sep"></span>
       <button class="icon" id="fmtPaint" title="格式刷：单击用一次，双击连续使用，Esc 退出"><svg class="ico"><use href="#i-brush"/></svg></button>
       <button class="icon" data-fmt="clear" title="清除格式"><svg class="ico"><use href="#i-eraser"/></svg></button>
@@ -199,6 +204,7 @@
     <div class="palette" id="palHilite"></div>
     <div class="palette" id="palSize"></div>
     <div class="palette" id="palBlock"></div>
+    <div class="palette" id="palTable"></div>
     <div id="desk">
     <nav id="toc" aria-label="本页目录" hidden>
       <header>
@@ -582,6 +588,9 @@
     <button type="button" data-act="drag" title="拖动排序，点击更多操作">⠿</button>
   </div>
   <div id="dropLine" hidden></div>
+  <div id="tableBar" role="toolbar" aria-label="表格" hidden></div>
+  <button id="tableAddRow" class="table-add" type="button" title="在末尾添加一行" hidden>+</button>
+  <button id="tableAddCol" class="table-add" type="button" title="在末尾添加一列" hidden>+</button>
 
   <dialog id="askDialog">
     <div class="dlg-body">
@@ -596,6 +605,7 @@
 
 <script type="module" src="app.js"></script>
 <script type="module" src="writing.js"></script>
+<script type="module" src="table.js"></script>
 <script type="module" src="library.js"></script>
 </body>
 </html>

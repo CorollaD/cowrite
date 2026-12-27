@@ -13,6 +13,13 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Whether a line of markdown is inside a fenced code block.
+export function inFence(doc, lineNumber) {
+  let fences = 0;
+  for (let n = 1; n < lineNumber; n++) if (/^\s*(```|~~~)/.test(doc.line(n).text)) fences++;
+  return fences % 2 === 1;
+}
+
 // Puts a floating element beside a rectangle, inside the window.
 export function place(node, rect, { above = false, gap = 6 } = {}) {
   const w = node.offsetWidth, h = node.offsetHeight;
