@@ -577,3 +577,39 @@ func TestPasteImageRefusals(t *testing.T) {
 		}
 	}
 }
+
+// Posts of one title made at the same moment used to be given one file.
+func TestCreateSameTitleAtOnce(t *testing.T) {
+	e := newTestEnv(t)
+	const n = 12
+	type made struct {
+		body, path string
+		err        error
+	}
+	out := make(chan made, n)
+	for i := range n {
+		go func() {
+			d, err := e.srv.createPost("同名", fmt.Sprint("正文 ", i), nil)
+			if err != nil {
+				out <- made{err: err}
+				return
+			}
+			out <- made{body: fmt.Sprint("正文 ", i), path: d.Path}
+		}()
+	}
+	seen := map[string]bool{}
+	for range n {
+		m := <-out
+		if m.err != nil {
+			t.Fatalf("create: %v", m.err)
+		}
+		if seen[m.path] {
+			t.Errorf("%s was given out twice", m.path)
+		}
+		seen[m.path] = true
+		data, err := os.ReadFile(e.ws.Abs(m.path))
+		if err != nil || !strings.Contains(string(data), m.body) {
+			t.Errorf("%s does not hold %q (%v)", m.path, m.body, err)
+		}
+	}
+}

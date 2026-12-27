@@ -109,6 +109,11 @@ func (s *Server) createPost(title, body string, tags []string) (*postDetail, err
 // createIn writes a new post into a folder, or files it by date if none is
 // given.
 func (s *Server) createIn(folder string, post *workspace.Post) (*postDetail, error) {
+	// Finding a free name and taking it are two steps. Without the lock, two
+	// posts of the same title got the same file, and the second one's text
+	// replaced the first's.
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	now := time.Now()
 	post.EnsureIDs(now)
 	var e *workspace.Entry
