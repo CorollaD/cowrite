@@ -66,6 +66,7 @@ const markdownClasses = tagHighlighter([
 const $ = s => document.querySelector(s);
 
 // What other modules follow: 'opened' and 'left' for the current article,
+// 'leaving' while the article or mode about to change is still on screen,
 // 'content' and 'selection' while writing, 'mode', 'list', 'palette'.
 const hooks = new EventTarget();
 const emit = name => hooks.dispatchEvent(new Event(name));
@@ -77,12 +78,32 @@ const emit = name => hooks.dispatchEvent(new Event(name));
 //
 // onChange sees every change, with its CodeMirror ChangeSet; onInput only
 // those the person made, not text the app loaded.
+const EditorState = new EditorView().state.constructor;
+
+// CodeMirror's search panel speaks English unless told otherwise.
+const PHRASES = {
+  Find: '查找', Replace: '替换为', next: '下一个', previous: '上一个', all: '全部选中',
+  'match case': '区分大小写', 'by word': '全词匹配', regexp: '正则', replace: '替换', 'replace all': '全部替换',
+  close: '关闭', 'current match': '当前匹配', 'on line': '行', 'replaced $ matches': '已替换 $ 处',
+  'replaced match on line $': '已替换第 $ 行的匹配', 'Go to line': '跳到行', go: '跳转',
+  'Folded lines': '已折叠的行', 'Unfolded lines': '已展开的行', 'folded code': '已折叠', unfold: '展开',
+  'Fold line': '折叠', 'Unfold line': '展开',
+};
+// Chinese brackets and quotes close themselves too, before a space, the end
+// of the line or other punctuation, as the English ones do.
+const PAIRS = [{ closeBrackets: {
+  brackets: ['(', '[', '{', "'", '"', '（', '【', '《', '「', '『', '“', '‘'],
+  before: ')]}:;>，。、；：！？）】》」』”’',
+} }];
+
 function createEditor(mount, { onInput, onChange, onBlur, onSelection, onPaste }) {
   let loading = false;
   const extensions = [
     basicSetup,
     markdown(),
     syntaxHighlighting(markdownClasses),
+    EditorState.phrases.of(PHRASES),
+    EditorState.languageData.of(() => PAIRS),
     collapseDataUris,
     EditorView.lineWrapping,
     EditorView.updateListener.of(u => {
@@ -649,6 +670,7 @@ applyListView(listView);
 
 // Back to the empty page, dropping whatever is in the editor.
 function leaveArticle() {
+  emit('leaving');
   closeResult();
   current = null;
   dirty = richDirty = false;
@@ -707,6 +729,7 @@ async function open(id) {
     if (current?.id === id || !await flushOrDiscard() || seq !== openSeq) return;
   }
 
+  emit('leaving');
   // A result still on screen was made for the previous article.
   closeResult();
   current = { id: p.id, hash: p.hash, path: p.path, outside: Boolean(p.outside), title: p.title };
@@ -1028,6 +1051,13 @@ function handleEditorInput() {
   renderTimer = setTimeout(renderPreview, 250);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+// Everything is saved as it is typed, but the hand presses this anyway, and
+// a browser would offer to save the page.
+addEventListener('keydown', async e => {
+  if (e.key.toLowerCase() !== 's' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  e.preventDefault();
+  if (current && await flush()) toast('已保存');
+});
 addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault(); } });
 
 // dir is the folder to create it in, by default one for this month.
@@ -1845,10 +1875,10 @@ function textFor(scope) {
 async function insertIntoRich(range, md) {
   const { html } = await api('POST', '/render', { body: md, profile: 'rich', theme, linkFor: current?.id });
   const box = document.createElement('div');
-  box.append(sanitizeHTML(html));
+  box.append(prepareRich(html));
   const clean = box.innerHTML;
   const out = md.trim().includes('\n') ? clean : clean.trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
-  richEl.focus();
+  richEl.focus({ preventScroll: true });
   const sel = getSelection();
   sel.removeAllRanges();
   sel.addRange(range);
@@ -3048,7 +3078,38 @@ function richHTMLForSave() {
     if (src.startsWith(location.origin + '/')) src = src.slice(location.origin.length);
     if (src.startsWith(base)) img.setAttribute('src', src.slice(base.length));
   }
+  // See AFTER_CODE.
+  for (const code of copy.querySelectorAll('code')) {
+    const next = code.nextSibling;
+    if (next?.nodeType === Node.TEXT_NODE && next.data.startsWith(AFTER_CODE)) next.data = next.data.slice(1);
+  }
   return copy.innerHTML;
+}
+
+// Text typed at the end of inline code joins it. This character, which does
+// not show, gives the caret a place after the code; it is not saved.
+const AFTER_CODE = '\u200b';
+
+// Rendered markdown, made ready for editing.
+function prepareRich(html) {
+  const content = sanitizeHTML(html);
+  for (const box of content.querySelectorAll('input[type="checkbox"]')) {
+    box.disabled = false;
+    // The gap after the box is a margin, so that it is there in an empty item.
+    const next = box.nextSibling;
+    if (next?.nodeType === Node.TEXT_NODE) next.data = next.data.replace(/^ /, '');
+  }
+  content.querySelectorAll('p > img[title]').forEach(showCaption);
+  return content;
+}
+
+// An image's title is its caption when it has the paragraph to itself. An
+// image cannot hold text, so the paragraph shows it.
+function showCaption(img) {
+  const p = img.parentElement;
+  if (p?.tagName !== 'P') return;
+  if (img.title && p.children.length === 1 && !p.textContent.trim()) p.dataset.caption = img.title;
+  else delete p.dataset.caption;
 }
 
 // Converting is not free of side effects (it normalises the markdown), so
@@ -3120,7 +3181,7 @@ async function showRich() {
   const r = await api('POST', '/render',
     { body: editor.value, profile: 'rich', theme, linkFor: post?.id });
   if (current !== post) return;
-  richEl.replaceChildren(sanitizeHTML(r.html));
+  richEl.replaceChildren(prepareRich(r.html));
   richDirty = false;
   // Ranges into the old content no longer point anywhere.
   richRange = null;
@@ -3129,6 +3190,7 @@ async function showRich() {
 
 async function applyMode(next) {
   disarmPainter();
+  emit('leaving');
   // Carry pending edits across the switch in whichever direction.
   if (mode === 'rich' && next !== 'rich') {
     try {
@@ -3221,7 +3283,7 @@ async function insertImages(files) {
   }
 
   if (wasRich) {
-    richEl.focus();
+    richEl.focus({ preventScroll: true });
     sel.removeAllRanges();
     sel.addRange(range);
     exec('insertHTML', paths
@@ -3417,7 +3479,8 @@ document.addEventListener('selectionchange', () => {
 });
 
 function restoreRich() {
-  richEl.focus();
+  // With the caret elsewhere, focus alone would scroll back to the top.
+  richEl.focus({ preventScroll: true });
   if (!richRange) return;
   const sel = getSelection();
   sel.removeAllRanges();
@@ -3529,12 +3592,7 @@ const rich = {
     }
     exec('formatBlock', `<${tag}>`);
   },
-  quote: () => {
-    // formatBlock <p> nests a paragraph inside the quote; outdent is
-    // what takes the text back out of it.
-    if (inRichQuote()) exec('outdent');
-    else exec('formatBlock', '<blockquote>');
-  },
+  // quote and todo, which move whole blocks, are added by typing.js.
   ul: () => richList('insertUnorderedList'),
   ol: () => richList('insertOrderedList'),
   hr: () => exec('insertHorizontalRule'),
@@ -3546,7 +3604,7 @@ const rich = {
   image: url => exec('insertImage', url),
   code: () => {
     const text = getSelection().toString() || '代码';
-    exec('insertHTML', `<code>${escapeHTML(text)}</code>`);
+    exec('insertHTML', `<code>${escapeHTML(text)}</code>${AFTER_CODE}`);
   },
   codeblock: () => exec('formatBlock', '<pre>'),
   table: ({ rows = 3, cols = 3 } = {}) => {
@@ -3584,7 +3642,7 @@ const RICH_ASKS = { link: '链接地址', image: '图片地址' };
 
 // A table cell in markdown is one line of text, so nothing that makes a
 // block of its own can go in one.
-const BLOCK_COMMANDS = new Set(['block', 'quote', 'ul', 'ol', 'hr', 'codeblock', 'table']);
+const BLOCK_COMMANDS = new Set(['block', 'quote', 'ul', 'ol', 'todo', 'hr', 'codeblock', 'table']);
 function inRichCell() {
   const at = richRange?.startContainer;
   return Boolean((at?.nodeType === Node.TEXT_NODE ? at.parentElement : at)?.closest?.('#rich :is(td, th)'));
@@ -3763,6 +3821,7 @@ const md = {
   quote: () => mdLines(() => '> ', /^>\s?/),
   ul: () => mdLines(() => '- ', heading),
   ol: () => mdLines(i => `${i + 1}. `, heading),
+  todo: () => mdLines(() => '- [ ] ', heading),
   hr: () => mdBlock('---'),
   link: () => {
     const v = mdView(), st = v.state, { from, to } = st.selection.main;
@@ -4110,6 +4169,10 @@ function applyScale(px) {
 fmtScale.onchange = () => applyScale(fmtScale.value);
 applyScale(localStorage.getItem('cw.size') || '16');
 
+// New lines are paragraphs, as the rest of the text is, not <div>s, which
+// have no space between them.
+document.execCommand('defaultParagraphSeparator', false, 'p');
+
 // Shortcuts the browser does not provide for rich text on its own.
 richEl.addEventListener('keydown', e => {
   if (!(e.metaKey || e.ctrlKey)) return;
@@ -4132,7 +4195,8 @@ const setRichRange = range => { richRange = range; };
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
-  formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock, setRichRange, selectionScope, togglePalette, closePalettes,
+  formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
+  rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

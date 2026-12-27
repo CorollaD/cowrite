@@ -47,7 +47,7 @@ const BLOCKS = [
   ...LEVELS.map(n => [`标题 ${n}`, 'heading', `h${n} biaoti bt ${n}`, fmt('block', 'h' + n)]),
   ['无序列表', 'ul', 'ul list liebiao lb wuxu', fmt('ul')],
   ['有序列表', 'ol', 'ol list liebiao lb youxu', fmt('ol')],
-  ['待办列表', 'check', 'todo task daiban db', () => mdInsert('- [ ] ', 6, 0), 'md'],
+  ['待办列表', 'check', 'todo task daiban db', fmt('todo')],
   ['引用', 'quote', 'quote yinyong yy', fmt('quote')],
   ['代码块', 'codeblock', 'code daima dm', fmt('codeblock')],
   ['表格', 'table', 'table biaoge bg', fmt('table')],

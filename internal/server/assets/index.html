@@ -119,6 +119,7 @@
         </select></label>
       <button id="toggle" class="check"><svg class="ico"><use href="#i-columns"/></svg>分栏预览</button>
       <button id="fmtToggle" class="check"><svg class="ico"><use href="#i-brush"/></svg>格式工具栏</button>
+      <button id="typewriterToggle" class="check" title="正在写的一行保持在屏幕中间"><svg class="ico"><use href="#i-width"/></svg>打字机模式</button>
       <button id="outlineToggle" class="check"><svg class="ico"><use href="#i-toc"/></svg>本页目录</button>
       <button id="propsToggle" class="check"><svg class="ico"><use href="#i-tag"/></svg>文章属性</button>
       <hr>
@@ -189,6 +190,7 @@
       <button class="icon" data-fmt="quote" title="引用"><svg class="ico"><use href="#i-quote"/></svg></button>
       <button class="icon" data-fmt="ul" title="无序列表"><svg class="ico"><use href="#i-ul"/></svg></button>
       <button class="icon" data-fmt="ol" title="有序列表"><svg class="ico"><use href="#i-ol"/></svg></button>
+      <button class="icon" data-fmt="todo" title="待办列表"><svg class="ico"><use href="#i-check"/></svg></button>
       <button class="icon" data-fmt="hr" title="分割线"><svg class="ico"><use href="#i-hr"/></svg></button>
       <span class="sep"></span>
       <button class="icon" data-fmt="link" title="链接（⌘K）"><svg class="ico"><use href="#i-link"/></svg></button>
@@ -221,6 +223,7 @@
       <div id="rich" contenteditable="true" spellcheck="false"
            data-placeholder="开始写…" style="display:none"></div>
       <iframe id="preview" sandbox="allow-same-origin"></iframe>
+      <form id="findBar" role="search" hidden></form>
     </div>
     </div>
     </div>
@@ -588,6 +591,7 @@
     <button type="button" data-act="drag" title="拖动排序，点击更多操作">⠿</button>
   </div>
   <div id="dropLine" hidden></div>
+  <div id="objectBar" role="toolbar" hidden></div>
   <div id="tableBar" role="toolbar" aria-label="表格" hidden></div>
   <button id="tableAddRow" class="table-add" type="button" title="在末尾添加一行" hidden>+</button>
   <button id="tableAddCol" class="table-add" type="button" title="在末尾添加一列" hidden>+</button>
@@ -606,6 +610,10 @@
 <script type="module" src="app.js"></script>
 <script type="module" src="writing.js"></script>
 <script type="module" src="table.js"></script>
+<script type="module" src="typing.js"></script>
+<script type="module" src="media.js"></script>
+<script type="module" src="find.js"></script>
+<script type="module" src="place.js"></script>
 <script type="module" src="library.js"></script>
 </body>
 </html>

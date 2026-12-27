@@ -9,7 +9,7 @@ let done = [], undone = [], changing = false;
 
 // Puts the caret at the start of a node, or at its end.
 export function caretIn(node, atEnd = false) {
-  richEl.focus();
+  richEl.focus({ preventScroll: true });
   const range = document.createRange();
   range.selectNodeContents(node);
   // The break that keeps an empty line open is not text to stand after.
@@ -27,8 +27,8 @@ function capture(nodes) {
   const sel = getSelection();
   return {
     parts: [...nodes].map(node => ({
-      node, children: [...node.childNodes],
-      attrs: node === richEl ? null : [...node.attributes].map(a => [a.name, a.value]),
+      node, data: node.data, children: [...node.childNodes],
+      attrs: node === richEl || !node.attributes ? null : [...node.attributes].map(a => [a.name, a.value]),
     })),
     caret: sel.rangeCount ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null,
     html: richEl.innerHTML,
@@ -36,13 +36,16 @@ function capture(nodes) {
 }
 
 function restore({ parts, caret }) {
-  for (const { node, children, attrs } of parts) {
+  for (const { node, data, children, attrs } of parts) {
+    if (data !== undefined) { node.data = data; continue; }
     if (children.length !== node.childNodes.length || children.some((c, i) => c !== node.childNodes[i])) {
       node.replaceChildren(...children);
     }
     if (!attrs) continue;
     for (const { name } of [...node.attributes]) node.removeAttribute(name);
     for (const [name, value] of attrs) node.setAttribute(name, value);
+    // Once clicked, a box no longer follows its attribute.
+    if (node.type === 'checkbox') node.checked = node.hasAttribute('checked');
   }
   if (!caret || !richEl.contains(caret[0]) || !richEl.contains(caret[2])) return;
   const size = n => n.nodeType === Node.TEXT_NODE ? n.length : n.childNodes.length;
@@ -56,7 +59,7 @@ function changed() {
 }
 
 // Runs a change so that it is saved and can be undone. scope() lists every
-// node whose children or attributes the change may touch.
+// node whose children, attributes or text the change may touch.
 export function changeRich(scope, fn) {
   const nodes = new Set(scope()), before = capture(nodes);
   fn();

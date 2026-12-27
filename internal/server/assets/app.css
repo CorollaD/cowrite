@@ -442,7 +442,10 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-panels {
   background: var(--panel); color: var(--text); border-color: var(--border);
 }
-#editor .cm-panel.cm-search { padding: 8px 12px; font-size: 12.5px; }
+#editor .cm-panel.cm-search { padding: 8px 36px 8px 12px; font: 12.5px/1.6 var(--write-font); }
+#editor .cm-panel.cm-search :is(input, button, label) { margin: 2px 6px 2px 0; font-size: 12.5px; }
+#editor .cm-panel.cm-search label { display: inline-flex; align-items: center; gap: 4px; }
+#editor .cm-panel.cm-search input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
 #editor .cm-textfield {
   font: inherit; padding: 4px 8px; border-radius: 6px;
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
@@ -912,6 +915,50 @@ body.props.editing:not(.focus) #props:not(:empty) { display: flex; }
 #palTable button:hover { transform: none; }
 #palTable button.on { background: var(--tint); border-color: var(--accent); }
 #palTable .size { grid-column: 1 / -1; padding-top: 5px; text-align: center; font-size: 12px; color: var(--muted); }
+
+/* ---- Typing, links, images and finding in rich text ------------------ */
+
+#rich li:has(> input[type="checkbox"]:first-child), #rich li:has(> p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
+#rich li input[type="checkbox"] {
+  width: 1em; height: 1em; margin: 0 .5em 0 -1.5em; vertical-align: -.12em;
+  accent-color: var(--accent); cursor: pointer;
+}
+#rich li:has(> input[checked]) { color: var(--muted); }
+#rich p[data-caption] { text-align: center; }
+#rich p[data-caption]::after {
+  content: attr(data-caption); display: block;
+  font-size: .88em; line-height: 1.6; color: var(--muted);
+}
+#rich img { cursor: pointer; }
+
+#objectBar {
+  position: fixed; z-index: 10; display: flex; align-items: center; gap: 1px; padding: 3px; max-width: calc(100vw - 16px);
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg);
+}
+#objectBar[hidden], #findBar[hidden] { display: none; }
+#objectBar button { height: 26px; padding: 0 8px; font-size: 12.5px; border-radius: 5px; }
+#objectBar button[aria-pressed="true"] { background: var(--tint); color: var(--accent); }
+#objectBar .address {
+  max-width: 260px; padding: 0 8px; font-size: 12.5px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#objectBar .sep { height: 14px; margin: 0 3px; }
+
+#findBar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 7;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px;
+  background: var(--panel); border-top: 1px solid var(--border); font-size: 12.5px;
+}
+#findBar input[type="text"] {
+  width: 180px; height: 28px; padding: 0 8px; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+}
+#findBar button { height: 28px; padding: 0 10px; font-size: 12.5px; border-color: var(--border); }
+#findBar output { min-width: 58px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#findBar label { display: inline-flex; align-items: center; gap: 4px; }
+#findBar .close { margin-left: auto; border: 0; }
+::highlight(cw-find) { background-color: color-mix(in srgb, var(--accent) 24%, transparent); }
+::highlight(cw-find-now) { background-color: var(--accent); color: var(--on-accent); }
 
 /* ---- Contents of the page ------------------------------------------- */
 
