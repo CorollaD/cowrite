@@ -10,7 +10,8 @@ const GOARCH = { x64: 'amd64', arm64: 'arm64' };
 function build(platform, arch) {
   if (!GOOS[platform] || !GOARCH[arch]) throw new Error(`unsupported target ${platform}-${arch}`);
   let version = 'dev';
-  try {
+  if (process.env.VERSION) version = process.env.VERSION;
+  else try {
     version = execFileSync('git', ['describe', '--tags', '--always', '--dirty'], { cwd: root, encoding: 'utf8' }).trim();
   } catch { /* not a git checkout */ }
   const out = path.join(__dirname, '..', 'build', 'server', `${platform}-${arch}`,

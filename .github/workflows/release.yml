@@ -3,12 +3,20 @@
 #   git tag -a v1.2.3 --cleanup=verbatim -F notes.md && git push origin v1.2.3
 # Pushing a release/* branch builds and tries out the same packages without
 # publishing them.
+#
+# Run by hand with a tag, it adds the Windows and Linux desktop packages to
+# that release, for one published without them.
 name: release
 
 on:
   push:
     tags: ['v*']
     branches: ['release/**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release to add the Windows and Linux desktop packages to
+        required: true
 
 permissions:
   contents: read
@@ -17,6 +25,7 @@ concurrency: release-${{ github.ref }}
 
 jobs:
   cli:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +44,7 @@ jobs:
   desktop-mac:
     # Builds both architectures. The arm64 runners are often out of
     # capacity, and jobs waiting for one get cancelled.
+    if: github.event_name == 'push'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -61,8 +71,27 @@ jobs:
           path: dist/desktop/*.dmg
           if-no-files-found: error
 
+  same-code:
+    # What is added to a release has to be the program it was made from.
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          test "v$(node -p "require('./desktop/package.json').version")" = "$TAG"
+          git diff --exit-code --stat "refs/tags/$TAG" HEAD -- cmd internal skills extension go.mod go.sum \
+            desktop/main.js desktop/server.js desktop/settings.js desktop/package-lock.json
+
   desktop-windows:
+    needs: same-code
     runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.tag }}   # otherwise it comes from git describe
     defaults:
       run:
         shell: bash
@@ -103,7 +132,10 @@ jobs:
 
   desktop-linux:
     # Builds both architectures.
+    needs: same-code
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,7 +191,7 @@ jobs:
           path: '*.png'
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [cli, desktop-mac, desktop-windows, desktop-linux, try-linux]
     runs-on: ubuntu-latest
     permissions:
@@ -186,3 +218,29 @@ jobs:
           gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
             --title "cowrite $GITHUB_REF_NAME" --notes-from-tag
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+
+  add:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [desktop-windows, desktop-linux, try-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          pattern: desktop-*
+          merge-multiple: true
+      - name: add the packages and their checksums
+        run: |
+          cd files
+          gh release download "$TAG" --pattern SHA256SUMS --output ../published
+          # Fails if a package is already there: published files stay as they are.
+          gh release upload "$TAG" cowrite-*
+          sha256sum cowrite-* | cat ../published - > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          cat SHA256SUMS
