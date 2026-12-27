@@ -21,3 +21,6 @@ secrets.json
 # Desktop app
 desktop/node_modules/
 desktop/build/
+
+# macOS Finder metadata
+.DS*
