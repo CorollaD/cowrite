@@ -4,14 +4,14 @@
   font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 16px;
   line-height: 1.75;
-  color: #2c3e50;
+  color: #1a1f24;
   word-break: break-word;
 }
 .cw-root h1, .cw-root h2, .cw-root h3, .cw-root h4, .cw-root h5, .cw-root h6 {
   font-weight: 600;
   line-height: 1.35;
   margin: 1.6em 0 0.7em;
-  color: #1a202c;
+  color: #0f1419;
 }
 .cw-root h1 { font-size: 1.5em; text-align: center; }
 .cw-root h2 {
@@ -25,7 +25,7 @@
 .cw-root h6 { font-size: 1em; font-weight: 500; color: #52606d; }
 .cw-root p { margin: 1.1em 0; }
 .cw-root a { color: #c2410c; text-decoration: none; }
-.cw-root strong { font-weight: 600; color: #1a202c; }
+.cw-root strong { font-weight: 600; color: #0f1419; }
 .cw-root ul, .cw-root ol { margin: 1.1em 0; padding-left: 1.6em; }
 .cw-root li { margin: 0.45em 0; }
 .cw-root blockquote {
@@ -33,7 +33,7 @@
   padding: 0.8em 1em;
   border-left: 4px solid #c2410c;
   background: #fdf6f3;
-  color: #52525b;
+  color: #42424a;
 }
 .cw-root blockquote p { margin: 0.4em 0; }
 .cw-root code {

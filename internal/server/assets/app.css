@@ -1,24 +1,24 @@
 /* Writing backgrounds. Paper is the default; the rest are chosen for
-   long sessions, so contrast stays moderate rather than maximal. */
+   long sessions: near-black ink, tinted to match, on a soft ground. */
 :root, :root[data-skin="paper"] {
   --bg: #ffffff; --panel: #ffffff; --border: #dbe5de;
-  --text: #1b2a36; --muted: #5e6f69; --accent: #23734d; --on-accent: #fff;
+  --text: #10171d; --muted: #4c5b56; --accent: #23734d; --on-accent: #fff;
 }
 :root[data-skin="sepia"] {
   --bg: #f4ecd8; --panel: #faf4e4; --border: #e0d3b5;
-  --text: #3c2f1e; --muted: #6e5b39; --accent: #8a4b16; --on-accent: #fff;
+  --text: #291e11; --muted: #5d4b2d; --accent: #8a4b16; --on-accent: #fff;
 }
 :root[data-skin="mint"] {
   --bg: #eef4ef; --panel: #f8fbf9; --border: #d0dfd5;
-  --text: #1f2e24; --muted: #52675b; --accent: #1f7049; --on-accent: #fff;
+  --text: #121c16; --muted: #43564b; --accent: #1f7049; --on-accent: #fff;
 }
 :root[data-skin="sage"] {
   --bg: #e9f0e5; --panel: #f4f8f1; --border: #cbdbc4;
-  --text: #23301d; --muted: #55694d; --accent: #3f6c2a; --on-accent: #fff;
+  --text: #151f11; --muted: #45583e; --accent: #3f6c2a; --on-accent: #fff;
 }
 :root[data-skin="sky"] {
   --bg: #eef2f7; --panel: #f9fbfd; --border: #d4deea;
-  --text: #1e2836; --muted: #526379; --accent: #2563a8; --on-accent: #fff;
+  --text: #111925; --muted: #435267; --accent: #2563a8; --on-accent: #fff;
 }
 :root[data-skin="dark"] {
   --bg: #221d19; --panel: #2b2520; --border: #40382f;
@@ -59,8 +59,10 @@ body {
   background: var(--bg); color: var(--text);
   font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
         "Microsoft YaHei", "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
 }
+/* On macOS this thins every stroke. Light text on a dark ground needs that,
+   as it spreads; dark text on a light one turns grey and faint. */
+:root:is([data-skin="dark"], [data-skin="nord"], [data-skin="ink"]) body { -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--tint); }
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -398,7 +400,7 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-editor { height: 100%; background: transparent; color: var(--text); }
 #editor .cm-editor.cm-focused { outline: none; }
 #editor .cm-scroller {
-  font-family: var(--write-font); font-size: calc(15.5px * var(--scale)); line-height: 1.85;
+  font-family: var(--write-font); font-size: calc(16px * var(--scale)); line-height: 1.85;
   /* Room below the last line so it can be written at eye level. */
   padding: 22px 0 40vh;
 }
@@ -411,7 +413,7 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-lineNumbers .cm-gutterElement {
   padding: 0 6px 0 18px; min-width: 46px;
   /* Moves down with the middle of a line of text as that grows. */
-  line-height: calc(21.3px + 28.7px * (var(--scale) - 1));
+  line-height: calc(22.2px + 29.6px * (var(--scale) - 1));
 }
 #editor .cm-foldGutter .cm-gutterElement { opacity: 0; transition: opacity .15s; }
 #editor .cm-gutters:hover .cm-foldGutter .cm-gutterElement { opacity: 1; }

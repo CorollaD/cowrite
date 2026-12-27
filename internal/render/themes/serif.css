@@ -3,7 +3,7 @@
   font-family: Georgia, "Songti SC", "SimSun", serif;
   font-size: 17px;
   line-height: 1.85;
-  color: #33312e;
+  color: #1f1d1b;
   word-break: break-word;
 }
 .cw-root h1, .cw-root h2, .cw-root h3, .cw-root h4, .cw-root h5, .cw-root h6 {
@@ -27,7 +27,7 @@
   margin: 1.3em 0;
   padding: 0.3em 0 0.3em 1.1em;
   border-left: 3px solid #a8a29e;
-  color: #57534e;
+  color: #46423e;
   font-style: italic;
 }
 .cw-root code {
