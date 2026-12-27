@@ -1,11 +1,14 @@
 # Pushing a version tag builds everything and publishes the release. The
 # annotated tag's message becomes the release notes:
 #   git tag -a v1.2.3 --cleanup=verbatim -F notes.md && git push origin v1.2.3
+# Pushing a release/* branch builds and tries out the same packages without
+# publishing them.
 name: release
 
 on:
   push:
     tags: ['v*']
+    branches: ['release/**']
 
 permissions:
   contents: read
@@ -44,6 +47,7 @@ jobs:
         with:
           node-version: 24
       - name: check that the app's version matches the tag
+        if: github.ref_type == 'tag'
         run: test "v$(node -p "require('./desktop/package.json').version")" = "$GITHUB_REF_NAME"
       - run: make desktop-test GO=go
       - run: make desktop GO=go DESKTOP_ARGS="--mac --x64 --arm64"
@@ -57,8 +61,106 @@ jobs:
           path: dist/desktop/*.dmg
           if-no-files-found: error
 
+  desktop-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist -- --win --x64
+        working-directory: desktop
+      - name: install, run and uninstall it
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\cowrite"
+          $setup = (Get-ChildItem dist/desktop/cowrite-desktop-*-win-x64.exe).FullName
+          Start-Process $setup -ArgumentList "/S", "/D=$dir" -Wait
+          node desktop/scripts/smoke.js windows.png "$dir\cowrite.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process "$dir\Uninstall cowrite.exe" -ArgumentList "/S", "_?=$dir" -Wait
+          if (Test-Path "$dir\cowrite.exe") { throw "still installed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/desktop/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-windows
+          path: windows.png
+
+  desktop-linux:
+    # Builds both architectures.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: make desktop GO=go DESKTOP_ARGS="--linux --x64 --arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: |
+            dist/desktop/*.deb
+            dist/desktop/*.AppImage
+          if-no-files-found: error
+
+  try-linux:
+    needs: desktop-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, deb: amd64, appimage: x86_64 }
+          - { os: ubuntu-24.04-arm, deb: arm64, appimage: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux
+          path: files
+      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb fonts-noto-cjk
+      - name: install, run and remove the deb
+        run: |
+          sudo apt-get install -qy ./files/cowrite-desktop-*-linux-${{ matrix.deb }}.deb
+          xvfb-run -a node desktop/scripts/smoke.js deb.png cowrite-desktop
+          sudo apt-get remove -qy cowrite-desktop
+          test ! -e /opt/cowrite/cowrite-desktop
+      - name: run the AppImage
+        run: |
+          chmod +x files/*.AppImage
+          xvfb-run -a node desktop/scripts/smoke.js appimage.png ./files/cowrite-desktop-*-linux-${{ matrix.appimage }}.AppImage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-linux-${{ matrix.deb }}
+          path: '*.png'
+
   publish:
-    needs: [cli, desktop-mac]
+    if: github.ref_type == 'tag'
+    needs: [cli, desktop-mac, desktop-windows, desktop-linux, try-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -72,6 +174,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: files
+          pattern: '{cli,desktop-*}'
           merge-multiple: true
       - run: cd files && sha256sum cowrite-* > SHA256SUMS && cat SHA256SUMS
       - name: publish

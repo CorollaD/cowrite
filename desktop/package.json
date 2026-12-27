@@ -5,6 +5,7 @@
   "private": true,
   "description": "本地运行的写作台",
   "author": "CorollaD",
+  "homepage": "https://github.com/CorollaD/cowrite",
   "main": "main.js",
   "scripts": {
     "start": "node scripts/build-server.js && electron .",
