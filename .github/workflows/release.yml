@@ -181,7 +181,10 @@ jobs:
           sudo apt-get remove -qy cowrite-desktop
           test ! -e /opt/cowrite/cowrite-desktop
       - name: run the AppImage
+        # It mounts itself with FUSE 2, which Ubuntu no longer installs.
+        # INSTALL.md tells people to do the same.
         run: |
+          sudo apt-get install -qy libfuse2t64
           chmod +x files/*.AppImage
           xvfb-run -a node desktop/scripts/smoke.js appimage.png ./files/cowrite-desktop-*-linux-${{ matrix.appimage }}.AppImage
       - uses: actions/upload-artifact@v4

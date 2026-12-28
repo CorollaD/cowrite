@@ -176,6 +176,13 @@ sudo pacman -S gnome-keyring
 也可以自己用 `make desktop` 打包，结果在 `dist/desktop/`。默认按当前电脑的系统和芯片打包；给另一种 Mac 芯片打包用
 `make desktop DESKTOP_ARGS=--arm64`（或 `--x64`）。
 
+Linux 优先用 `.deb`。AppImage 需要系统里有 FUSE 2，报 `error loading libfuse.so.2` 就是缺它：
+
+```bash
+sudo apt install libfuse2t64   # Ubuntu 24.04 及以后；更早的版本叫 libfuse2
+chmod +x cowrite-desktop-*.AppImage
+```
+
 安装包没有开发者证书签名。macOS 上从网上下载的，拖进「应用程序」后先执行：
 
 ```bash
