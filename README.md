@@ -15,7 +15,7 @@
 
 ## 快速开始
 
-**直接下载**：[Releases](https://github.com/CorollaD/cowrite/releases) 里有 Mac 客户端（`.dmg`）和各系统的浏览器版。下面是从源码构建。
+**直接下载**：[Releases](https://github.com/CorollaD/cowrite/releases) 里有 Mac、Windows、Linux 的客户端和浏览器版。下面是从源码构建。
 
 **桌面客户端**
 
@@ -140,7 +140,7 @@ make build
 - 从图标启动读不到 `.zshrc` 里的环境变量，AI 密钥请在设置里填
 - 知乎等平台的发布仍然要用 Chrome 扩展，因为登录状态在你的浏览器里
 
-目前在 macOS（Intel）上实测过。Windows 和 Linux 的打包配置已写好，但安装包还没有实际验证。
+日常在 macOS（Intel）上使用。Windows 和 Linux 的安装包每次发布前会在 CI 里自动安装、启动、写一篇文章再退出，还没有人工长期用过。
 安装包没有开发者证书签名，首次打开的处理方法见 [INSTALL.md](INSTALL.md#桌面客户端)。
 
 ## 配置

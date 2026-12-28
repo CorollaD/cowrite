@@ -27,7 +27,7 @@ cowrite 是一个本地运行的写作程序。它只有一个可执行文件，
 
 ## 选择你的版本
 
-都在 [Releases](https://github.com/CorollaD/cowrite/releases) 页面。Mac 想要独立窗口的应用，见[桌面客户端](#桌面客户端)。
+都在 [Releases](https://github.com/CorollaD/cowrite/releases) 页面。想要独立窗口的应用，见[桌面客户端](#桌面客户端)。
 
 | 你的电脑 | 下载这个 |
 |---|---|
@@ -165,16 +165,15 @@ sudo pacman -S gnome-keyring
 
 ## 桌面客户端
 
-有独立窗口，不用开终端和浏览器。Mac 的安装包在 [Releases](https://github.com/CorollaD/cowrite/releases) 下载；
-Windows 和 Linux 的要自己用 `make desktop` 生成，在 `dist/desktop/`：
+有独立窗口，不用开终端和浏览器。在 [Releases](https://github.com/CorollaD/cowrite/releases) 下载：
 
 | 系统 | 文件 |
 |---|---|
 | Mac（M 系列 / Intel） | `cowrite-desktop-*-mac-arm64.dmg` / `*-mac-x64.dmg` |
 | Windows | `cowrite-desktop-*-win-x64.exe` |
-| Linux | `cowrite-desktop-*-linux-*.AppImage` |
+| Linux | `cowrite-desktop-*-linux-*.deb`（Debian / Ubuntu）或 `.AppImage` |
 
-默认按当前电脑的系统和芯片打包；给另一种 Mac 芯片打包用
+也可以自己用 `make desktop` 打包，结果在 `dist/desktop/`。默认按当前电脑的系统和芯片打包；给另一种 Mac 芯片打包用
 `make desktop DESKTOP_ARGS=--arm64`（或 `--x64`）。
 
 安装包没有开发者证书签名。macOS 上从网上下载的，拖进「应用程序」后先执行：
