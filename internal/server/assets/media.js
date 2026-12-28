@@ -1,4 +1,5 @@
-// A bar over the link or image that was clicked in rich text.
+// The link or image that was clicked in rich text: a bar over it, and
+// images as something that can be selected.
 
 import * as app from './app.js';
 import { changeRich } from './rich.js';
@@ -108,6 +109,57 @@ function showImage(img) {
     }), line(), remove);
 }
 
+// ---- 选中图片 -------------------------------------------------------------
+
+// The browser does not select an image that is clicked, so that Delete,
+// copy and typing would go to wherever the caret was before.
+function pick(img) {
+  const at = [...img.parentNode.childNodes].indexOf(img);
+  richEl.focus({ preventScroll: true });
+  getSelection().setBaseAndExtent(img.parentNode, at, img.parentNode, at + 1);
+}
+
+// The image that is all there is to the selection.
+function picked() {
+  const sel = getSelection();
+  if (!sel.rangeCount || !richEl.contains(sel.anchorNode)) return null;
+  const { startContainer: box, startOffset: from, endContainer, endOffset: to } = sel.getRangeAt(0);
+  const node = box === endContainer && to === from + 1 ? box.childNodes[from] : null;
+  return node?.nodeName === 'IMG' ? node : null;
+}
+
+// Selected images are framed by a style rule that names their place. A class
+// on them would be part of the article, and end up in the file and in undo.
+const frames = new CSSStyleSheet();
+document.adoptedStyleSheets.push(frames);
+const placeOf = node => {
+  const steps = [];
+  for (; node !== richEl; node = node.parentElement) {
+    steps.unshift(`:nth-child(${[...node.parentElement.children].indexOf(node) + 1})`);
+  }
+  return ['#rich', ...steps].join(' > ');
+};
+let framed = '';
+function frame() {
+  const sel = getSelection();
+  const range = app.mode === 'rich' && sel.rangeCount && !sel.isCollapsed && richEl.contains(sel.anchorNode)
+    ? sel.getRangeAt(0) : null;
+  const places = range ? [...richEl.querySelectorAll('img')].filter(img => sel.containsNode(img)).map(placeOf) : [];
+  const css = places.length
+    ? `:is(${places.join(', ')}) { outline: 3px solid var(--accent); outline-offset: 2px; }` : '';
+  if (css !== framed) frames.replaceSync(framed = css);
+}
+for (const name of ['selection', 'opened', 'left', 'mode']) hooks.addEventListener(name, frame);
+
+// Enter goes on below the image, where the browser would put the new
+// paragraph in its place.
+richEl.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !picked()) return;
+  e.preventDefault();
+  getSelection().collapseToEnd();
+  app.exec('insertParagraph');
+});
+
 // ---- 出现与消失 -----------------------------------------------------------
 
 richEl.addEventListener('click', e => {
@@ -116,12 +168,19 @@ richEl.addEventListener('click', e => {
     const href = a.getAttribute('href');
     if (isMod(e) || a.matches('.footnote-ref, .footnote-backref')) { e.preventDefault(); follow(href); }
     else if (getSelection().isCollapsed) showLink(a);
-  } else if (img) showImage(img);
+  } else if (img) {
+    if (!e.shiftKey) pick(img);
+    showImage(img);
+  }
 });
 bar.addEventListener('mousedown', e => e.preventDefault());   // keep the caret
 document.addEventListener('mousedown', e => { if (!bar.contains(e.target)) hide(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
-richEl.addEventListener('input', () => { if (target && !target.isConnected) hide(); });
+richEl.addEventListener('input', () => {
+  if (target && !target.isConnected) hide();
+  // A paragraph split from the image's, or left by it, is not its caption's.
+  for (const p of richEl.querySelectorAll('p[data-caption]:not(:has(> img))')) delete p.dataset.caption;
+});
 richEl.addEventListener('keydown', hide);
 richEl.addEventListener('scroll', hide, { passive: true });
 addEventListener('resize', hide);

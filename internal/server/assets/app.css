@@ -404,7 +404,10 @@ body.painting #rich, body.painting #editor .cm-content {
   /* Room below the last line so it can be written at eye level. */
   padding: 22px 0 40vh;
 }
-#editor .cm-content { padding: 0 40px 0 14px; max-width: calc(var(--measure) + 54px); caret-color: var(--accent); }
+#editor .cm-content { padding: 0; max-width: calc(var(--measure) + 54px); caret-color: var(--accent); }
+/* On the lines, which is where CodeMirror looks for it when it draws the
+   selection: on the content, the selection would stick out beside the text. */
+#editor .cm-line { padding: 0 42px 0 20px; }
 #editor .cm-gutters {
   background: transparent; border: 0;
   color: color-mix(in srgb, var(--muted) 65%, transparent);
@@ -420,8 +423,9 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-activeLine { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
 #editor .cm-activeLineGutter { background: transparent; color: var(--text); }
 #editor .cm-cursor { border-left: 2px solid var(--accent); }
-#editor .cm-selectionBackground,
-#editor .cm-content ::selection {
+/* CodeMirror draws the selection itself and hides the browser's, which
+   would lie over it a little off. */
+#editor .cm-selectionBackground {
   background: color-mix(in srgb, var(--accent) 22%, transparent) !important;
 }
 #editor .cm-matchingBracket { background: var(--tint); outline: 0; }
@@ -547,7 +551,7 @@ body.focus #bar, body.focus #foot {
 body.focus #bar:is(:hover, :focus-within), body.focus #foot:is(:hover, :focus-within) { opacity: 1; }
 body.focus #editor, body.focus #rich { width: 100%; max-width: calc(var(--measure) + 56px); margin: 0 auto; }
 body.focus #editor .cm-scroller { font-size: calc(17px * var(--scale)); line-height: 1.95; padding-top: 7vh; }
-body.focus #editor .cm-content { padding: 0 28px; }
+body.focus #editor .cm-line { padding: 0 30px 0 34px; }
 body.focus #rich { padding: 7vh 28px 40vh; font-size: 17px; line-height: 1.95; }
 
 #empty { flex: 1; display: grid; place-items: center; padding: 24px; overflow: auto; }
@@ -930,6 +934,11 @@ body.props.editing:not(.focus) #props:not(:empty) { display: flex; }
   font-size: .88em; line-height: 1.6; color: var(--muted);
 }
 #rich img { cursor: pointer; }
+#rich ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+/* A selected image gets a frame instead, from media.js. */
+#rich img::selection { background: transparent; }
+/* What the box for AI instructions is about, while it has the focus. */
+::highlight(cw-held) { background-color: color-mix(in srgb, var(--accent) 22%, transparent); }
 
 #objectBar {
   position: fixed; z-index: 10; display: flex; align-items: center; gap: 1px; padding: 3px; max-width: calc(100vw - 16px);

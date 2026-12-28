@@ -295,8 +295,10 @@ function updateBubble() {
   if (bubbleDismissed || rect.bottom < pane.top || rect.top > pane.bottom) { hideBubble(); return; }
   showStyle();
   bubble.hidden = false;
-  place(bubble, { left: rect.left, top: Math.max(rect.top, pane.top + 40), bottom: rect.bottom }, { above: true, gap: 8 });
+  placeBubble(rect, pane);
 }
+const placeBubble = (rect, pane) =>
+  place(bubble, { left: rect.left, top: Math.max(rect.top, pane.top + 40), bottom: rect.bottom }, { above: true, gap: 8 });
 
 document.addEventListener('mousedown', e => {
   if (bubble.contains(e.target)) {
@@ -320,7 +322,7 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || bubble.hidden) return;
   bubbleDismissed = true;
   hideBubble();
-  if (!isRich()) view.focus();
+  if (isRich()) app.restoreRich(); else view.focus();
 });
 
 bubble.addEventListener('click', e => {
@@ -336,10 +338,20 @@ bubble.addEventListener('click', e => {
     hideBubble();
     $('#aiSettings').click();
   } else if ('ai' in b.dataset) {
+    const rect = selectionRect();
     aiPart.hidden = !aiPart.hidden;
+    // Taller or shorter now, and it should not cover what is selected.
+    if (rect) placeBubble(rect, (isRich() ? richEl : view.scrollDOM).getBoundingClientRect());
     if (!aiPart.hidden) aiInput.focus();
   }
 });
+// With the focus in the box, the browser no longer shows what is selected in
+// rich text. CodeMirror does.
+aiInput.addEventListener('focus', () => {
+  const range = app.selectionScope()?.range;
+  if (range) CSS.highlights?.set('cw-held', new Highlight(range));
+});
+aiInput.addEventListener('blur', () => CSS.highlights?.delete('cw-held'));
 aiInput.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.isComposing || !aiInput.value.trim()) return;
   e.preventDefault();

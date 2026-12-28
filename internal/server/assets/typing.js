@@ -498,6 +498,38 @@ richEl.addEventListener('keydown', e => {
   e.stopPropagation();
 }, true);
 
+// ---- 三击选段 -------------------------------------------------------------
+
+// A third click selects up to the start of the next block, and what is then
+// done to the selection would be done to that block too.
+richEl.addEventListener('click', e => {
+  if (e.detail < 3) return;
+  const sel = getSelection(), range = caret();
+  if (!range || range.collapsed) return;
+  const { startContainer, endContainer, endOffset } = range;
+  let next = around(endContainer, BLOCKS);
+  if (!next || next.contains(startContainer)) {
+    // Before a table or a rule the end is between blocks, not in the next.
+    next = endContainer.nodeType === Node.ELEMENT_NODE && endContainer.childNodes[endOffset];
+    if (!next) return;
+  } else {
+    const before = document.createRange();
+    before.setStart(next, 0);
+    before.setEnd(endContainer, endOffset);
+    if (before.toString().trim() || before.cloneContents().querySelector('img')) return;
+  }
+  // Back to the last thing before it that shows.
+  const leaves = document.createTreeWalker(richEl, NodeFilter.SHOW_ALL);
+  leaves.currentNode = next;
+  let last = leaves.previousNode();
+  while (last && !(last.data?.trim() || /^(IMG|BR|INPUT)$/.test(last.nodeName))) last = leaves.previousNode();
+  if (!last || !range.intersectsNode(last)) return;
+  const end = document.createRange();
+  if (last.nodeType === Node.TEXT_NODE) end.setStart(last, last.length);
+  else end.setStartAfter(last);
+  sel.setBaseAndExtent(startContainer, range.startOffset, end.startContainer, end.startOffset);
+});
+
 // ---- 粘贴 ----------------------------------------------------------------
 
 const ADDRESS = /^https?:\/\/[^\s<>]+$/;
