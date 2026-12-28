@@ -120,8 +120,7 @@ function go(by) {
 
 function replace(which) {
   if (!which.length) return;
-  const nodes = which.flat().map(part => part.node);
-  changeRich(() => nodes, () => {
+  changeRich(() => {
     // From the end, so that places earlier in the same text still hold.
     for (const match of [...which].reverse()) {
       [...match].reverse().forEach(({ node, from, to: end }, i) => {

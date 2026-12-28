@@ -583,7 +583,7 @@ hooks.addEventListener('opened', hideGrip);
 
 // Runs a change to the list of blocks, so that it is saved and can be undone.
 function changeBlocks(fn) {
-  changeRich(() => [richEl], fn);
+  changeRich(fn);
   hideGrip();
 }
 

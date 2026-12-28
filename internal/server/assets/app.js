@@ -67,7 +67,9 @@ const $ = s => document.querySelector(s);
 
 // What other modules follow: 'opened' and 'left' for the current article,
 // 'leaving' while the article or mode about to change is still on screen,
-// 'content' and 'selection' while writing, 'mode', 'list', 'palette'.
+// 'content' and 'selection' while writing, 'history' when there is something
+// else to undo in rich text, 'replaced' when an edit drew all of it anew,
+// 'mode', 'list', 'palette'.
 const hooks = new EventTarget();
 const emit = name => hooks.dispatchEvent(new Event(name));
 
@@ -1994,7 +1996,7 @@ $('#resultInsert').onclick = async () => {
     markEdited(800);
     updateWords();
     renderPreview();
-    if (mode === 'rich') await showRich();
+    if (mode === 'rich') { await showRich(); emit('replaced'); }
   }
   save();
 };
@@ -4191,12 +4193,18 @@ loadFolders().finally(refreshList);   // the tree needs to know the folders
 
 const setSummaryAccept = accept => { summaryAccept = accept; };
 const setRichRange = range => { richRange = range; };
+// Nodes are about to be replaced: a pending result aimed into them has lost
+// its place.
+const loseScopeIn = nodes => {
+  const range = lastScope?.range;
+  if (range && nodes.some(n => range.intersectsNode(n))) lastScope.stale = true;
+};
 
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
-  rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, selectionScope, togglePalette, closePalettes,
+  rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

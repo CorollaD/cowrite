@@ -178,16 +178,13 @@ function richPlace(table, first, last = first) {
 function applyRich(at, op, args) {
   const { table } = at;
   let next = null, gap = null;
-  changeRich(
-    () => [table.parentNode, table, ...table.children, ...table.rows, ...[...table.rows].flatMap(tr => [...tr.cells])]
-      .filter(Boolean),
-    () => {
-      const t = readRich(table);
-      next = op(t, at, ...args);
-      if (t.rows.length && t.aligns.length) { writeRich(table, t); return; }
-      gap = el('p', {}, el('br'));
-      table.replaceWith(gap);
-    });
+  changeRich(() => {
+    const t = readRich(table);
+    next = op(t, at, ...args);
+    if (t.rows.length && t.aligns.length) { writeRich(table, t); return; }
+    gap = el('p', {}, el('br'));
+    table.replaceWith(gap);
+  });
   if (gap) { caretIn(gap); return; }
   const cell = table.rows[next[0]].cells[next[1]];
   caretIn(cell, true);
@@ -328,7 +325,7 @@ function leaveRich(at, down) {
   // Still lines of this cell to go through first.
   if ([...rest.cloneContents().querySelectorAll('br')].some(br => br.nextSibling)) return false;
   const p = el('p', {}, el('br'));
-  changeRich(() => [richEl], () => { if (down) outer.after(p); else outer.before(p); });
+  changeRich(() => { if (down) outer.after(p); else outer.before(p); });
   caretIn(p);
   return true;
 }

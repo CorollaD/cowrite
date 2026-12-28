@@ -193,6 +193,15 @@ async function click(selector) {
     true).catch(() => {});
 }
 
+// The article keeps its own history (undo.js in the page). Anywhere else,
+// such as a title or a search box, the browser's undo does.
+async function undo(which) {
+  const contents = win?.webContents;
+  const left = await contents?.executeJavaScript(
+    `dispatchEvent(new CustomEvent('cowrite-undo', { detail: '${which}', cancelable: true }))`).catch(() => false);
+  if (left) contents[which]();
+}
+
 function restart() {
   relaunch = true;
   app.quit();
@@ -303,7 +312,9 @@ function buildMenu() {
     {
       label: '编辑',
       submenu: [
-        { role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' }, { type: 'separator' },
+        { label: '撤销', accelerator: 'CmdOrCtrl+Z', click: () => undo('undo') },
+        { label: '重做', accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y', click: () => undo('redo') },
+        { type: 'separator' },
         { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
         { role: 'pasteAndMatchStyle', label: '粘贴为纯文本' }, { role: 'selectAll', label: '全选' },
       ],

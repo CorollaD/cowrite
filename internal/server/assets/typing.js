@@ -64,7 +64,7 @@ const newBox = () => el('input', { type: 'checkbox' });
 richCommands.todo = () => {
   if (!selectedItems().length) richCommands.ul();
   const items = selectedItems(), on = items.length > 0 && items.every(boxOf);
-  changeRich(() => items.flatMap(li => [li, ...li.children]), () => {
+  changeRich(() => {
     for (const li of items) {
       if (on) boxOf(li).remove();
       else if (!boxOf(li)) (li.firstElementChild?.tagName === 'P' ? li.firstElementChild : li).prepend(newBox());
@@ -77,7 +77,7 @@ richEl.addEventListener('click', e => {
   if (e.target.type === 'checkbox') tick(e.target, e.target.checked);
 });
 function tick(box, on) {
-  changeRich(() => [box], () => { box.checked = on; box.toggleAttribute('checked', on); });
+  changeRich(() => { box.checked = on; box.toggleAttribute('checked', on); });
 }
 
 // Puts items under the one before them.
@@ -85,7 +85,7 @@ function indentItems(items) {
   const list = items[0].parentElement, into = items[0].previousElementSibling;
   if (into?.tagName !== 'LI') return;
   let sub = isList(into.lastElementChild) ? into.lastElementChild : null;
-  keepCaret(() => changeRich(() => [list, into, ...(sub ? [sub] : [])], () => {
+  keepCaret(() => changeRich(() => {
     if (!sub) into.append(sub = el(list.tagName));
     sub.append(...items);
   }));
@@ -99,39 +99,36 @@ function outdentItems(items, leave = false) {
   const rest = [];
   for (let n = last.nextElementSibling; n; n = n.nextElementSibling) rest.push(n);
   const made = [];
-  keepCaret(() => changeRich(
-    () => [outer.parentElement, outer, list, ...items, ...items.flatMap(li => [...li.children]), ...made].filter(Boolean),
-    () => {
-      if (outer.tagName === 'LI') {
-        if (rest.length) {
-          let sub = isList(last.lastElementChild) ? last.lastElementChild : null;
-          if (!sub) { last.append(sub = el(list.tagName)); made.push(sub); }
-          sub.append(...rest);
-        }
-        outer.after(...items);
-      } else {
-        const out = [];
-        for (const li of items) {
-          boxOf(li)?.remove();
-          const p = el('p');
-          for (const n of [...li.childNodes]) {
-            if (isList(n) || n.nodeName === 'P') out.push(n);
-            else p.append(n);
-          }
-          if (!p.hasChildNodes()) p.append(el('br'));
-          if (!isBlank(p) || !out.some(n => n.nodeName === 'P')) { out.unshift(p); made.push(p); }
-        }
-        if (rest.length) {
-          const tail = el(list.tagName);
-          tail.append(...rest);
-          made.push(tail);
-          out.push(tail);
-        }
-        list.after(...out);
-        for (const li of items) li.remove();
+  keepCaret(() => changeRich(() => {
+    if (outer.tagName === 'LI') {
+      if (rest.length) {
+        let sub = isList(last.lastElementChild) ? last.lastElementChild : null;
+        if (!sub) last.append(sub = el(list.tagName));
+        sub.append(...rest);
       }
-      if (!list.children.length) list.remove();
-    }));
+      outer.after(...items);
+    } else {
+      const out = [];
+      for (const li of items) {
+        boxOf(li)?.remove();
+        const p = el('p');
+        for (const n of [...li.childNodes]) {
+          if (isList(n) || n.nodeName === 'P') out.push(n);
+          else p.append(n);
+        }
+        if (!p.hasChildNodes()) p.append(el('br'));
+        if (!isBlank(p) || !out.some(n => n.nodeName === 'P')) { out.unshift(p); made.push(p); }
+      }
+      if (rest.length) {
+        const tail = el(list.tagName);
+        tail.append(...rest);
+        out.push(tail);
+      }
+      list.after(...out);
+      for (const li of items) li.remove();
+    }
+    if (!list.children.length) list.remove();
+  }));
   if (leave && made[0]?.tagName === 'P' && isBlank(made[0])) caretIn(made[0]);
 }
 
@@ -154,22 +151,19 @@ const childUnder = (parent, node) => {
 };
 
 function unquote(quote, first, last) {
-  const made = [], into = quote.parentElement;
   const kids = [...quote.childNodes], a = kids.indexOf(first), z = kids.indexOf(last);
-  keepCaret(() => changeRich(() => [into, quote, ...made], () => {
+  keepCaret(() => changeRich(() => {
     // Text straight in the quote needs a paragraph to be in.
     const bare = kids.some(n => (n.nodeType === Node.TEXT_NODE && n.data.trim()) || /^(BR|SPAN|A|B|I|EM|STRONG|CODE)$/.test(n.nodeName));
     if (bare) {
       const p = el('p');
       p.append(...kids);
-      made.push(p);
       quote.replaceWith(p);
       return;
     }
     const rest = el('blockquote');
     rest.append(...kids.slice(z + 1));
     quote.after(...kids.slice(a, z + 1), ...(rest.textContent.trim() ? [rest] : []));
-    made.push(rest);
     if (!quote.children.length) quote.remove();
   }));
 }
@@ -188,7 +182,7 @@ richCommands.quote = () => {
   const now = caret(), first = childUnder(richEl, now.startContainer), last = childUnder(richEl, now.endContainer) || first;
   const box = el('blockquote'), blocks = [first];
   while (blocks.at(-1) !== last && blocks.at(-1).nextElementSibling) blocks.push(blocks.at(-1).nextElementSibling);
-  keepCaret(() => changeRich(() => [richEl, box], () => { first.before(box); box.append(...blocks); }));
+  keepCaret(() => changeRich(() => { first.before(box); box.append(...blocks); }));
 };
 
 // ---- 输入 Markdown 直接生效 ------------------------------------------------
@@ -267,7 +261,7 @@ function ruleLine(at) {
   const block = around(at.startContainer, 'p, div');
   if (!block || block.parentElement !== richEl || block.textContent !== '---') return;
   const next = newParagraph();
-  changeRich(() => [richEl], () => block.replaceWith(el('hr'), next));
+  changeRich(() => block.replaceWith(el('hr'), next));
   caretIn(next);
 }
 
@@ -288,8 +282,8 @@ richEl.addEventListener('input', e => {
 
 // Goes on in a new paragraph after a block.
 function continueAfter(block) {
-  const p = newParagraph(), into = block.parentElement;
-  changeRich(() => [into], () => block.after(p));
+  const p = newParagraph();
+  changeRich(() => block.after(p));
   caretIn(p);
 }
 
@@ -324,8 +318,8 @@ function onEnter(at) {
   const fence = block && /^(P|DIV)$/.test(block.tagName) && block.textContent.match(/^(?:```|···)([\w+#-]*)$/);
   if (fence) {
     const code = el('code', fence[1] ? { className: 'language-' + fence[1] } : {}, el('br'));
-    const box = el('pre', {}, code), into = block.parentElement;
-    changeRich(() => [into], () => block.replaceWith(box));
+    const box = el('pre', {}, code);
+    changeRich(() => block.replaceWith(box));
     caretIn(code);
     return true;
   }
@@ -340,15 +334,15 @@ function onBackspace(at) {
   const li = around(block, 'li');
   if (li && boxOf(li) && (block === li || block === li.firstElementChild)) {
     const box = boxOf(li);
-    keepCaret(() => changeRich(() => [li, box.parentElement], () => box.remove()));
+    keepCaret(() => changeRich(() => box.remove()));
     if (isBlank(li)) caretIn(li, true);
     return true;
   }
   if (li) return false;
   if (/^H[1-6]$/.test(block.tagName)) { exec('formatBlock', '<p>'); return true; }
   if (block.tagName === 'PRE' && isBlank(block)) {
-    const p = newParagraph(), into = block.parentElement;
-    changeRich(() => [into], () => block.replaceWith(p));
+    const p = newParagraph();
+    changeRich(() => block.replaceWith(p));
     caretIn(p);
     return true;
   }

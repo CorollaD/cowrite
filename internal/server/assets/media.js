@@ -59,16 +59,15 @@ function showLink(a) {
       hide();
       const next = await askInput('链接地址', href);
       if (!next || app.current !== post || !a.isConnected) return;
-      changeRich(() => [a], () => a.setAttribute('href', next));
+      changeRich(() => a.setAttribute('href', next));
     }),
     button('复制', async () => {
       hide();
       try { await navigator.clipboard.writeText(href); toast('已复制链接'); } catch { toast('复制失败'); }
     }),
     button('取消链接', () => {
-      const parent = a.parentNode;
       hide();
-      changeRich(() => [parent, a], () => a.replaceWith(...a.childNodes));
+      changeRich(() => a.replaceWith(...a.childNodes));
     }));
 }
 
@@ -78,10 +77,10 @@ const SIZES = ['25%', '50%', '75%', ''];
 
 function showImage(img) {
   const p = img.parentElement, now = img.getAttribute('width') || '';
-  const change = fn => { changeRich(() => [p, img], fn); if (img.isConnected) showImage(img); };
+  const change = fn => { changeRich(fn); if (img.isConnected) showImage(img); };
   const remove = button('', () => {
     hide();
-    changeRich(() => [p], () => { img.remove(); if (!p.childNodes.length) p.append(el('br')); });
+    changeRich(() => { img.remove(); if (!p.childNodes.length) p.append(el('br')); });
     toast('已删除图片，⌘Z 可以撤销');
   }, { title: '删除图片' });
   remove.innerHTML = icon('trash');
@@ -100,7 +99,7 @@ function showImage(img) {
       hide();
       const title = await askInput('图注（显示在图片下方，发布时也有；留空则去掉）', img.title);
       if (title === null || app.current !== post || !img.isConnected) return;
-      changeRich(() => [p, img], () => {
+      changeRich(() => {
         if (title) img.title = title;
         else img.removeAttribute('title');
         app.showCaption(img);

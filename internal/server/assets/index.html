@@ -18,6 +18,8 @@
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9.5l-4.7 1.9L12 16l-1.8-4.6L5.5 9.5l4.7-1.9z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M18.5 10.5v.5a6.5 6.5 0 0 1-13 0v-.5M12 17.5v4"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3.5V8h4.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 4.5 3.5 9 8 13.5"/><path d="M3.5 9H14a6 6 0 0 1 0 12h-4"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M16 4.5 20.5 9 16 13.5"/><path d="M20.5 9H10a6 6 0 0 0 0 12h4"/></symbol>
     <symbol id="i-sound" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.8a4.5 4.5 0 0 1 0 6.4M18.6 5.8a8.7 8.7 0 0 1 0 12.4"/></symbol>
     <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/></symbol>
@@ -97,6 +99,8 @@
         <span id="status">选择或新建一篇文章</span>
       </div>
       <div class="bar-right">
+        <button id="undo" class="icon" title="撤销" disabled><svg class="ico"><use href="#i-undo"/></svg></button>
+        <button id="redo" class="icon" title="重做" disabled><svg class="ico"><use href="#i-redo"/></svg></button>
         <button id="aiBtn" popovertarget="ai" title="AI 写作"><svg class="ico"><use href="#i-spark"/></svg>AI</button>
         <button id="mic" class="icon" title="按住 F2 说话，或点击开始/停止。选中文字后说指令可直接修改，例如「改短一点」"><svg class="ico"><use href="#i-mic"/></svg></button>
         <button id="more" class="icon" popovertarget="moreMenu" title="更多"><svg class="ico"><use href="#i-more"/></svg></button>
@@ -608,6 +612,7 @@
   </main>
 
 <script type="module" src="app.js"></script>
+<script type="module" src="undo.js"></script>
 <script type="module" src="writing.js"></script>
 <script type="module" src="table.js"></script>
 <script type="module" src="typing.js"></script>
