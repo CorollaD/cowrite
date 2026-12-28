@@ -46,19 +46,23 @@ release:
 
 # The desktop app (Electron, needs Node 22+). The Go server is built by
 # desktop/scripts/build-server.js, which reads GO from the environment.
-desktop/node_modules: desktop/package.json desktop/package-lock.json
+#
+# npm writes node_modules/.package-lock.json only once an install finishes, so
+# an interrupted `npm ci` is run again rather than taken for a complete one.
+DESKTOP_DEPS := desktop/node_modules/.package-lock.json
+$(DESKTOP_DEPS): desktop/package.json desktop/package-lock.json
 	cd desktop && npm ci
 	@touch $@
 
-desktop-dev: desktop/node_modules
+desktop-dev: $(DESKTOP_DEPS)
 	cd desktop && GO="$(GO)" npm start
 
-desktop-test: desktop/node_modules
+desktop-test: $(DESKTOP_DEPS)
 	cd desktop && GO="$(GO)" node scripts/build-server.js && npm test
 
 # Installers for this platform, in dist/desktop. For another architecture:
 # make desktop DESKTOP_ARGS=--arm64
-desktop: desktop/node_modules
+desktop: $(DESKTOP_DEPS)
 	cd desktop && GO="$(GO)" npm run dist -- $(DESKTOP_ARGS)
 
 clean:
