@@ -70,7 +70,10 @@ async function main() {
 
     await run(`fetch('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: '安装包检查', body: '能写中文。' }) }).then(r => { if (!r.ok) throw new Error(r.status); })`);
-    await until('the article in the list', 15, () => run(`document.body.innerText.includes('安装包检查')`));
+    // The list follows what the page itself does and files changed on disk,
+    // not a request made behind its back.
+    await send('Page.reload');
+    await until('the article in the list', 30, () => run(`document.body.innerText.includes('安装包检查')`));
     const files = fs.readdirSync(path.join(workspace, 'posts'), { recursive: true });
     assert.ok(files.some(f => String(f).endsWith('.md')), 'the article is not on disk');
 
