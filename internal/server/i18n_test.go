@@ -108,7 +108,7 @@ func scriptTexts(t *testing.T, use func(key, where string)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := string(data)
+		src := strings.ReplaceAll(string(data), "\r\n", "\n") // as JavaScript reads it
 		for _, m := range plain.FindAllStringSubmatch(src, -1) {
 			use(unescapeJS(m[1]), f)
 		}

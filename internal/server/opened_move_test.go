@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestMoveOpenedFile(t *testing.T) {
 	if got := readFile(t, dir, "b.md"); !strings.Contains(got, "[甲](part/a.md#x) [外](https://x.y/a.md)") || !strings.HasPrefix(got, "---\nk: [\n---\n") {
 		t.Errorf("linking file: %q", got)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "b.md")); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(filepath.Join(dir, "b.md")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 { // which has no such modes
 		t.Errorf("mode of the linking file changed: %v", info.Mode())
 	}
 	if readFile(t, dir, "part", "notes.txt") != "[甲](../a.md)" {
@@ -134,7 +135,7 @@ func TestMoveOpenedFolderAndSubpages(t *testing.T) {
 		"server/main.go":    "package main",
 		"deep/in/leaf.md":   "# 叶\n",
 		"deep/in/.env":      "x",
-		"odd name?/file.md": "# 怪\n",
+		"odd #name/file.md": "# 怪\n",
 	})
 	other := e.openFolder(map[string]string{"x.md": "# 别\n"})
 	items := e.items()
@@ -160,7 +161,7 @@ func TestMoveOpenedFolderAndSubpages(t *testing.T) {
 	if got := decode[[]string](t, e.do("GET", "/api/folders", nil, nil)); !slices.Contains(got, filepath.ToSlash(filepath.Join(dir, "空"))) {
 		t.Errorf("empty folders: %v", got)
 	}
-	for _, name := range []string{"deep", "odd name?"} {
+	for _, name := range []string{"deep", "odd #name"} {
 		e.must(200, "POST", "/api/folders/move", map[string]string{"path": filepath.Join(dir, name), "parent": filepath.Join(dir, "空"), "name": name})
 	}
 	if got := e.items()["叶"].Path; got != filepath.Join(dir, "空", "deep", "in", "leaf.md") || !isThere(dir, "空/deep/in/.env") {
@@ -168,9 +169,9 @@ func TestMoveOpenedFolderAndSubpages(t *testing.T) {
 	}
 
 	// The order made by hand is kept, and the opened folder left as it is.
-	e.must(204, "PUT", "/api/order", map[string]any{"dir": filepath.ToSlash(filepath.Join(dir, "空")), "names": []string{"odd name?", "deep"}})
+	e.must(204, "PUT", "/api/order", map[string]any{"dir": filepath.ToSlash(filepath.Join(dir, "空")), "names": []string{"odd #name", "deep"}})
 	e.must(200, "POST", "/api/folders/move", map[string]string{"path": filepath.Join(dir, "空"), "parent": dir, "name": "满"})
-	if got := e.order()[filepath.ToSlash(filepath.Join(dir, "满"))]; !slices.Equal(got, []string{"odd name?", "deep"}) {
+	if got := e.order()[filepath.ToSlash(filepath.Join(dir, "满"))]; !slices.Equal(got, []string{"odd #name", "deep"}) {
 		t.Errorf("order: %v", e.order())
 	}
 	if len(e.list()) != 6 {

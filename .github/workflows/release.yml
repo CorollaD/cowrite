@@ -85,7 +85,7 @@ jobs:
         run: |
           test "v$(node -p "require('./desktop/package.json').version")" = "$TAG"
           git diff --exit-code --stat "refs/tags/$TAG" HEAD -- cmd internal skills extension go.mod go.sum \
-            desktop/main.js desktop/server.js desktop/settings.js desktop/package-lock.json
+            desktop/main.js desktop/server.js desktop/settings.js desktop/i18n.js desktop/package-lock.json
 
   desktop-windows:
     needs: same-code
