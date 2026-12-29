@@ -1,41 +1,41 @@
 /* Writing backgrounds. Paper is the default; the rest are chosen for
    long sessions: near-black ink, tinted to match, on a soft ground. */
-:root, :root[data-skin="paper"] {
+:root, [data-skin="paper"] {
   --bg: #ffffff; --panel: #ffffff; --border: #dbe5de;
   --text: #10171d; --muted: #4c5b56; --accent: #23734d; --on-accent: #fff;
 }
-:root[data-skin="sepia"] {
+[data-skin="sepia"] {
   --bg: #f4ecd8; --panel: #faf4e4; --border: #e0d3b5;
   --text: #291e11; --muted: #5d4b2d; --accent: #8a4b16; --on-accent: #fff;
 }
-:root[data-skin="mint"] {
+[data-skin="mint"] {
   --bg: #eef4ef; --panel: #f8fbf9; --border: #d0dfd5;
   --text: #121c16; --muted: #43564b; --accent: #1f7049; --on-accent: #fff;
 }
-:root[data-skin="sage"] {
+[data-skin="sage"] {
   --bg: #e9f0e5; --panel: #f4f8f1; --border: #cbdbc4;
   --text: #151f11; --muted: #45583e; --accent: #3f6c2a; --on-accent: #fff;
 }
-:root[data-skin="sky"] {
+[data-skin="sky"] {
   --bg: #eef2f7; --panel: #f9fbfd; --border: #d4deea;
   --text: #111925; --muted: #435267; --accent: #2563a8; --on-accent: #fff;
 }
-:root[data-skin="dark"] {
+[data-skin="dark"] {
   --bg: #221d19; --panel: #2b2520; --border: #40382f;
   --text: #ece5db; --muted: #a89b8b; --accent: #d3ad74; --on-accent: #251a0b;
 }
-:root[data-skin="nord"] {
+[data-skin="nord"] {
   --bg: #2e3440; --panel: #353c4a; --border: #465063;
   --text: #e5e9f0; --muted: #a3adbf; --accent: #88c0d0; --on-accent: #1f2530;
 }
-:root[data-skin="ink"] {
+[data-skin="ink"] {
   --bg: #14161a; --panel: #1a1d22; --border: #2a2f38;
   --text: #dfe3ea; --muted: #8b93a3; --accent: #7aa2f7; --on-accent: #0f1320;
 }
 /* The red pen: what the AI proposes, recording, warnings, deletion. The
    accent is for the writer's own actions. */
 :root { --red: #bf3326; }
-:root[data-skin="dark"], :root[data-skin="nord"], :root[data-skin="ink"] { --red: #f2917f; }
+[data-skin="dark"], [data-skin="nord"], [data-skin="ink"] { --red: #f2917f; }
 /* Derived tones. These resolve against whichever skin is active, so
    every surface stays in key with the chosen background. */
 :root {
@@ -50,6 +50,9 @@
   --kai: "Kaiti SC", STKaiti, KaiTi, "LXGW WenKai", "AR PL UKai CN", serif;
   --write-font: "PingFang SC", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB",
                 "Microsoft YaHei", "Segoe UI", sans-serif;
+  --ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+             "Microsoft YaHei", "Segoe UI", sans-serif;
+  --leading: 1.85;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -57,8 +60,7 @@
 body {
   margin: 0; height: 100vh; display: flex; overflow: hidden;
   background: var(--bg); color: var(--text);
-  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-        "Microsoft YaHei", "Segoe UI", sans-serif;
+  font: 14px/1.6 var(--ui-font);
 }
 /* On macOS this thins every stroke. Light text on a dark ground needs that,
    as it spreads; dark text on a light one turns grey and faint. */
@@ -413,7 +415,7 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-editor { height: 100%; background: transparent; color: var(--text); }
 #editor .cm-editor.cm-focused { outline: none; }
 #editor .cm-scroller {
-  font-family: var(--write-font); font-size: calc(16px * var(--scale)); line-height: 1.85;
+  font-family: var(--write-font); font-size: calc(16px * var(--scale)); line-height: var(--leading);
   /* Room below the last line so it can be written at eye level. */
   padding: 22px 0 40vh;
 }
@@ -429,7 +431,7 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-lineNumbers .cm-gutterElement {
   padding: 0 6px 0 18px; min-width: 46px;
   /* Moves down with the middle of a line of text as that grows. */
-  line-height: calc(22.2px + 29.6px * (var(--scale) - 1));
+  line-height: calc(16px * var(--leading) * var(--scale) - 7.4px);
 }
 #editor .cm-foldGutter .cm-gutterElement { opacity: 0; transition: opacity .15s; }
 #editor .cm-gutters:hover .cm-foldGutter .cm-gutterElement { opacity: 1; }
@@ -459,7 +461,7 @@ body.painting #rich, body.painting #editor .cm-content {
 #editor .cm-panels {
   background: var(--panel); color: var(--text); border-color: var(--border);
 }
-#editor .cm-panel.cm-search { padding: 8px 36px 8px 12px; font: 12.5px/1.6 var(--write-font); }
+#editor .cm-panel.cm-search { padding: 8px 36px 8px 12px; font: 12.5px/1.6 var(--ui-font); }
 #editor .cm-panel.cm-search :is(input, button, label) { margin: 2px 6px 2px 0; font-size: 12.5px; }
 #editor .cm-panel.cm-search label { display: inline-flex; align-items: center; gap: 4px; }
 #editor .cm-panel.cm-search input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
@@ -514,7 +516,7 @@ body.rich #toggle, body.focus #toggle { display: none; }
   flex: 1 1 50%; min-width: 0; border: 0; outline: 0; overflow-y: auto;
   padding: 22px 40px 40vh;
   background: var(--bg); color: var(--text);
-  font: 16px/1.85 var(--write-font);
+  font: 16px/var(--leading) var(--write-font);
 }
 /* Zoomed rather than given a larger font, so that text with a size of its own
    grows along, and computed sizes, which richHTMLForSave compares, do not
@@ -563,9 +565,9 @@ body.focus #bar, body.focus #foot {
 }
 body.focus #bar:is(:hover, :focus-within), body.focus #foot:is(:hover, :focus-within) { opacity: 1; }
 body.focus #editor, body.focus #rich { width: 100%; max-width: calc(var(--measure) + 56px); margin: 0 auto; }
-body.focus #editor .cm-scroller { font-size: calc(17px * var(--scale)); line-height: 1.95; padding-top: 7vh; }
+body.focus #editor .cm-scroller { font-size: calc(17px * var(--scale)); line-height: calc(var(--leading) + .1); padding-top: 7vh; }
 body.focus #editor .cm-line { padding: 0 30px 0 34px; }
-body.focus #rich { padding: 7vh 28px 40vh; font-size: 17px; line-height: 1.95; }
+body.focus #rich { padding: 7vh 28px 40vh; font-size: 17px; line-height: calc(var(--leading) + .1); }
 
 #empty { flex: 1; display: grid; place-items: center; padding: 24px; overflow: auto; }
 .empty-card { --cell: clamp(26px, calc((var(--paper) - 80px) / 10), 52px); padding-bottom: 6vh; }
@@ -667,7 +669,7 @@ button.pcard {
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field .row { display: flex; gap: 6px; }
 .field .row input { flex: 1; min-width: 0; }
-.dlg-body h2 .lang { margin: 0 0 0 auto; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
+.dlg-body h2 .lang { margin: 0 0 0 auto; display: flex; white-space: nowrap; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
 .pill {
   font-size: 11.5px; padding: 3px 10px; border-radius: 999px;
   background: var(--sunken); color: var(--muted); font-weight: 500;
@@ -686,6 +688,31 @@ button.pcard {
   box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
 }
 .tabpane { display: flex; flex-direction: column; gap: 14px; }
+/* Appearance takes effect at once: there is nothing to save or to cancel. */
+#lookReset, #lookDone { display: none; }
+.dlg-body:has(> [data-pane="look"]:not([hidden])) {
+  #lookReset, #lookDone { display: inline-flex; }
+  #aiSave, #aiCancel { display: none; }
+}
+#lookSample {
+  height: 128px; overflow: hidden; padding: 14px 20px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border);
+  font: 16px/var(--leading) var(--write-font);
+}
+#lookSample > * { zoom: var(--scale); margin: 0; }
+#lookSample h3 { font-size: 1.12em; }
+.look-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: 6px; }
+.look-cards .look-card {
+  flex-direction: column; gap: 2px; height: 58px; padding: 0 2px;
+  background: var(--bg); color: var(--text); border-color: var(--border);
+}
+.look-cards .look-card:hover { background: var(--panel); }
+.look-card b { font-size: 19px; line-height: 1.3; font-weight: 500; color: var(--accent); }
+.look-card span { font-size: 11.5px; line-height: 1.3; }
+.look-card[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.look-row { display: flex; gap: 10px; }
+.look-row .field { flex: 1; min-width: 0; }
+.look-row [hidden], .look-row .dlg-note:empty { display: none; }
 .tabpane[hidden], .field[hidden], .dlg-actions button[hidden] { display: none; }
 .dlg-body textarea.code { font: 12px/1.55 var(--mono); white-space: pre; overflow: auto; }
 

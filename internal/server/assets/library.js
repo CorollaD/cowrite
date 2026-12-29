@@ -73,6 +73,7 @@ const COMMANDS = [
   [T('收起 / 展开本页目录'), 'toc', 'outline toc mulu dagang', press('#outlineToggle')],
   [T('格式工具栏'), 'brush', 'format geshi', press('#fmtToggle')],
   [T('分栏预览'), 'columns', 'preview yulan', press('#toggle')],
+  [T('外观：字体和风格'), 'brush', 'appearance font theme waiguan ziti fengge peise', () => app.openSettings('look')],
   [T('设置…'), 'sliders', 'settings shezhi ai skill mcp 语音 yuyin language yuyan', press('#aiSettings')],
 ];
 const HERE = [

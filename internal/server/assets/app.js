@@ -1873,6 +1873,7 @@ async function openSettings(tab) {
   } catch (err) { toast(T('读取设置失败：') + err.message); return; }
   editSkill(null);
   if (!dlg.open) dlg.showModal();
+  $('.dlg-tabs .on').focus();
   detectLocal();
 }
 $('#aiSettings').onclick = () => openSettings();
@@ -3164,32 +3165,10 @@ $('#export').onclick = async () => {
 
 $('#exportClose').onclick = () => exportDlg.close();
 
-// ---- 写作模式与配色 ------------------------------------------------------
+// ---- 写作模式 ------------------------------------------------------------
 
-const richEl = $('#rich'), modeSel = $('#mode'), skinSel = $('#skin');
+const richEl = $('#rich'), modeSel = $('#mode');
 let mode = localStorage.getItem('cw.mode') || 'markdown';
-
-const SKINS = [
-  ['paper', T('纸白')], ['sepia', T('米黄')], ['mint', T('薄荷')],
-  ['sage', T('淡绿')], ['sky', T('天青')],
-  ['dark', T('深褐')], ['nord', T('极夜')], ['ink', T('墨蓝')],
-];
-
-function applySkin(id) {
-  document.documentElement.dataset.skin = id;
-  localStorage.setItem('cw.skin', id);
-  // The preview renders in its own document, so it has to be told too.
-  renderPreview();
-}
-
-for (const [id, name] of SKINS) {
-  const o = document.createElement('option');
-  o.value = id; o.textContent = name;
-  skinSel.append(o);
-}
-skinSel.value = localStorage.getItem('cw.skin') || 'paper';
-applySkin(skinSel.value);
-skinSel.onchange = () => applySkin(skinSel.value);
 
 // Rich text edits are converted back to markdown before saving, so the
 // file on disk is markdown no matter which mode wrote it.
@@ -3198,25 +3177,32 @@ skinSel.onchange = () => applySkin(skinSel.value);
 // heading's 1.6em) to keep it looking the same. Saved, they would pin that
 // look onto the text for good, so any declaration that changes nothing on
 // screen is dropped, as is any relative size: the toolbar only sets pixels.
+function dropStyles(el, from) {
+  const s = from.style, parent = getComputedStyle(el.parentElement);
+  let bgEl = el.parentElement;
+  while (bgEl !== richEl && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(bgEl).backgroundColor)) {
+    bgEl = bgEl.parentElement;
+  }
+  if (s.color === parent.color) s.removeProperty('color');
+  if (s.fontFamily === parent.fontFamily) s.removeProperty('font-family');
+  if (/(r?em|%)$/.test(s.fontSize) || s.fontSize === parent.fontSize) s.removeProperty('font-size');
+  if (s.backgroundColor === getComputedStyle(bgEl).backgroundColor) s.removeProperty('background-color');
+  if (!s.length) from.removeAttribute('style');
+}
+
+// The same in the article on screen, for when the stylesheet's values are
+// about to change and could not be told from chosen ones any more.
+function dropInherited() {
+  for (const el of richEl.querySelectorAll('[style]')) dropStyles(el, el);
+}
+
 function richHTMLForSave() {
   // Copied into a document that loads nothing: giving an image back its
   // relative path would otherwise make the page try to fetch it.
   const copy = document.implementation.createHTMLDocument('').importNode(richEl, true);
   const live = richEl.querySelectorAll('[style]');
   const copies = copy.querySelectorAll('[style]');
-  live.forEach((el, i) => {
-    const c = copies[i], parent = getComputedStyle(el.parentElement);
-    let bgEl = el.parentElement;
-    while (bgEl !== richEl && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(bgEl).backgroundColor)) {
-      bgEl = bgEl.parentElement;
-    }
-    const s = c.style;
-    if (s.color === parent.color) s.removeProperty('color');
-    if (s.fontFamily === parent.fontFamily) s.removeProperty('font-family');
-    if (/(r?em|%)$/.test(s.fontSize) || s.fontSize === parent.fontSize) s.removeProperty('font-size');
-    if (s.backgroundColor === getComputedStyle(bgEl).backgroundColor) s.removeProperty('background-color');
-    if (!s.length) c.removeAttribute('style');
-  });
+  live.forEach((el, i) => dropStyles(el, copies[i]));
   // Images beside the post are shown through the server; the file keeps
   // their relative path. Copying within the page makes addresses absolute.
   const bases = [current?.id, ...(current?.formerIds || [])].map(filesOf);
@@ -4291,32 +4277,6 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && painter) disarmPainter();
 });
 
-// ---- line width ----
-
-const fmtWidth = $('#fmtWidth');
-function applyWidth(w) {
-  document.body.style.setProperty('--measure', w);
-  fmtWidth.value = w;
-  localStorage.setItem('cw.width', w);
-}
-fmtWidth.onchange = () => applyWidth(fmtWidth.value);
-applyWidth(localStorage.getItem('cw.width') || '760px');
-
-// ---- text size ----
-
-// How large the text is while writing. Only the display changes: neither the
-// file nor the preview, which shows what will be published.
-const fmtScale = $('#fmtScale');
-function applyScale(px) {
-  if (![...fmtScale.options].some(o => o.value === px)) px = '16';
-  document.body.style.setProperty('--scale', px / 16);
-  fmtScale.value = px;
-  localStorage.setItem('cw.size', px);
-  editor.view.requestMeasure();
-}
-fmtScale.onchange = () => applyScale(fmtScale.value);
-applyScale(localStorage.getItem('cw.size') || '16');
-
 // New lines are paragraphs, as the rest of the text is, not <div>s, which
 // have no space between them.
 document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -4348,7 +4308,7 @@ const loseScopeIn = nodes => {
 
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
-  open, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
+  open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
