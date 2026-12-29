@@ -379,12 +379,10 @@ async function refreshList() {
   if (searchEl.value !== q) return;
   if (listView === 'tree') {
     renderTree(posts);
-    $('#postCount').textContent = posts.length || '';
     return;
   }
   const shown = folder ? posts.filter(p => inFolder(p, folder)) : posts;
   listEl.replaceChildren(...shown.map(postItem));
-  $('#postCount').textContent = shown.length || '';
 }
 
 function postItem(p) {

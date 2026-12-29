@@ -138,9 +138,10 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 #new { color: var(--accent); }
 #new:hover { background: var(--tint); color: var(--accent); }
 
-#searchBox { position: relative; padding: 0 12px 8px; flex: none; }
+.list-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; }
+#searchBox { position: relative; flex: 1; min-width: 0; }
 #searchBox .ico {
-  position: absolute; left: 23px; top: 8.5px; width: 15px; height: 15px;
+  position: absolute; left: 11px; top: 8.5px; width: 15px; height: 15px;
   color: var(--muted); pointer-events: none;
 }
 #search {
@@ -150,17 +151,14 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
   transition: border-color .12s, box-shadow .12s, background .12s;
 }
 #search::placeholder { color: var(--muted); }
+#search:placeholder-shown { padding-right: 52px; text-overflow: ellipsis; } /* clear of the shortcut */
 #search:focus {
   outline: none; background: var(--panel);
   border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint);
 }
 
-.list-head {
-  flex: none; display: flex; justify-content: space-between; align-items: center;
-  padding: 8px 12px 4px 20px; font-size: 12px; color: var(--muted);
-}
-#postCount { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
-#listView { display: flex; gap: 2px; }
+#newFolder { display: none; }
+#listView { flex: none; display: flex; gap: 2px; }
 #listView button { width: 26px; height: 24px; border-radius: 6px; }
 #listView .ico { width: 14px; height: 14px; }
 #listView [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
@@ -890,7 +888,7 @@ button.pcard {
 /* ---- Sidebar extras ----------------------------------------------- */
 
 #openPalette {
-  position: absolute; right: 20px; top: 7px; padding: 0 5px; cursor: pointer;
+  position: absolute; right: 8px; top: 7px; padding: 0 5px; cursor: pointer;
   font: 11px/18px var(--mono); color: var(--muted);
   border: 1px solid var(--border); border-radius: 5px; background: var(--panel);
 }
