@@ -179,6 +179,12 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) remem
 hooks.addEventListener('opened', restore);
 hooks.addEventListener('mode', restore);
 hooks.addEventListener('left', () => { shown = null; });
+hooks.addEventListener('moved', ({ ids }) => {
+  for (const [from, to] of Object.entries(ids)) {
+    if (places[from]) { places[to] = places[from]; delete places[from]; }
+    if (shown?.id === from) shown.id = to;
+  }
+});
 
 // ---- 打字机模式 ----------------------------------------------------------
 

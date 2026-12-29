@@ -53,7 +53,7 @@ func (w *Workspace) Order() Order {
 
 // SetOrder arranges one folder. No names puts it back to the default.
 func (w *Workspace) SetOrder(key string, names []string) error {
-	dir, err := w.Folder(key)
+	dir, err := w.Dir(key)
 	if err != nil {
 		return err
 	}

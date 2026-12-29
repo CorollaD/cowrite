@@ -69,9 +69,10 @@ const $ = s => document.querySelector(s);
 // 'leaving' while the article or mode about to change is still on screen,
 // 'content' and 'selection' while writing, 'history' when there is something
 // else to undo in rich text, 'replaced' when an edit drew all of it anew,
-// 'mode', 'list', 'palette'.
+// 'mode', 'list', 'palette'. 'moved' has in ids the new IDs, by the old ones,
+// of articles that go by another now.
 const hooks = new EventTarget();
-const emit = name => hooks.dispatchEvent(new Event(name));
+const emit = (name, more) => hooks.dispatchEvent(Object.assign(new Event(name), more));
 
 // CodeMirror replaces the textarea, but the rest of the app was written
 // against `value`, `selectionStart` and `selectionEnd`. Exposing those on
@@ -330,8 +331,8 @@ const scrollSync = (() => {
 const pendingPastes = new Set();
 
 let allPosts = [];     // every article in the list, latest edit first
-let emptyFolders = []; // folders in posts/ with no articles, by path
-let current = null;   // { id, hash, path, outside, title }
+let emptyFolders = []; // folders with no articles, by path
+let current = null;   // { id, hash, path, outside, title, formerIds }
 let folder = null;    // path of the opened folder the list is narrowed to
 let saveTimer = null;
 let dirty = false;    // there are edits the server does not have
@@ -365,6 +366,9 @@ async function refreshList() {
     api('GET', '/posts'), api('GET', '/folders').catch(() => []), api('GET', '/order').catch(() => ({})),
   ]);
   allPosts = posts;
+  // Moved, it is somewhere else now, which links in it go by.
+  const here = posts.find(p => p.id === current?.id);
+  if (here) current.path = here.path;
   emptyFolders = folders;
   order = arranged;
   pageOfDir = new Map(posts.map(p => [subDir(p), p]));
@@ -464,7 +468,8 @@ function buildTree(posts) {
   nodeIn(roots, { path: POSTS_ROOT, name: '我的文章' });
   for (const path of emptyFolders) {
     let siblings = roots;
-    for (const dir of treePath({ path: path + '/x' })) siblings = nodeIn(siblings, dir).dirs;
+    const outside = path !== POSTS_ROOT && !path.startsWith(POSTS_ROOT + '/');
+    for (const dir of treePath({ path: path + '/x', outside })) siblings = nodeIn(siblings, dir).dirs;
   }
   for (const f of openedFolders) nodeIn(roots, f).opened = f;
   for (const p of posts) {
@@ -595,7 +600,7 @@ function pageRow({ name, path, post }, depth, dir, under, expanded) {
   const el = postItem(post);
   el.style.setProperty('--depth', depth);
   Object.assign(el.dataset, { dir, name, key: path });
-  el.draggable = !post.outside;
+  el.draggable = true;
   el.tabIndex = 0;
   el.title = `${post.path}\n${el.querySelector('.m').textContent}`;
   el.onclick = e => { if (!e.target.closest('button')) open(post.id); };
@@ -636,7 +641,7 @@ function dirRow(node, depth, expanded) {
   };
   // Handled in library.js.
   if (node.path !== LOOSE_ROOT) {
-    el.draggable = !node.opened && node.path.startsWith(POSTS_ROOT + '/');
+    el.draggable = !node.opened && node.path !== POSTS_ROOT;
     el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
       <button type="button" data-act="menu" title="更多操作">⋯</button>
       <button type="button" data-act="new" title="在这里新建文章">+</button></span>`);
@@ -859,6 +864,39 @@ async function changeFile(fn) {
     return null;
   }
 }
+
+// Moves files by a request to the server, once what was typed is saved and
+// with no save running meanwhile: it would go to where the file was.
+async function moveFiles(request) {
+  if (!await flush()) return null;
+  const work = saveQueue.then(async () => {
+    const moved = await request();
+    idsChanged(moved.ids);
+    return moved;
+  });
+  saveQueue = work.then(() => true, () => true);
+  return work;
+}
+
+// Files opened from elsewhere go by their path, so moving one changes its ID.
+function idsChanged(ids) {
+  if (!ids) return;
+  const from = current?.id, to = ids[from];
+  if (to) {
+    current.id = to;
+    (current.formerIds ||= []).push(from);
+    const old = filesOf(from);
+    for (const img of richEl.querySelectorAll('img[src]')) {
+      const src = img.getAttribute('src');
+      if (src.startsWith(old)) img.setAttribute('src', filesOf(to) + src.slice(old.length));
+    }
+    renderPreview();
+  }
+  emit('moved', { ids });
+}
+
+// Where the server shows the images beside an article.
+const filesOf = id => `/api/posts/${id}/files/`;
 
 // For leaving the article: a save that cannot succeed, say because the
 // file is gone, must not trap the person here.
@@ -2555,7 +2593,7 @@ addEventListener('cowrite-opened', async e => {
 });
 
 function inFolder(p, dir) {
-  return p.path.startsWith(dir) && /^[\\/]/.test(p.path.slice(dir.length));
+  return p.path.replaceAll('\\', '/').startsWith(dir + '/');
 }
 
 async function loadFolders() {
@@ -2778,6 +2816,12 @@ events.addEventListener('change', async e => {
   if (msg.kind !== 'file' || !msg.data) return;
 
   const c = msg.data;
+  if (c.kind === 'moved') {
+    idsChanged(c.ids);
+    await loadFolders();   // one of them may be in what was moved
+    refreshList();
+    return;
+  }
   refreshList();
   if (!current || !(c.postIds || [c.postId]).includes(current.id)) return;
 
@@ -3074,11 +3118,12 @@ function richHTMLForSave() {
   });
   // Images beside the post are shown through the server; the file keeps
   // their relative path. Copying within the page makes addresses absolute.
-  const base = `/api/posts/${current?.id}/files/`;
+  const bases = [current?.id, ...(current?.formerIds || [])].map(filesOf);
   for (const img of copy.querySelectorAll('img[src]')) {
     let src = img.getAttribute('src');
     if (src.startsWith(location.origin + '/')) src = src.slice(location.origin.length);
-    if (src.startsWith(base)) img.setAttribute('src', src.slice(base.length));
+    const base = bases.find(b => src.startsWith(b));
+    if (base) img.setAttribute('src', src.slice(base.length));
   }
   // See AFTER_CODE.
   for (const code of copy.querySelectorAll('code')) {
@@ -4202,7 +4247,7 @@ const loseScopeIn = nodes => {
 
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
-  open, newPost, flush, changeFile, refreshList, leaveArticle, deletePost, closeFolder,
+  open, newPost, flush, changeFile, moveFiles, refreshList, leaveArticle, deletePost, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,

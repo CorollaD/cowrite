@@ -27,7 +27,7 @@ func (s *Server) handleListOpened(w http.ResponseWriter, r *http.Request) {
 	out := []openedFolder{}
 	for _, o := range s.ws.Opened() {
 		if o.Dir {
-			out = append(out, openedFolder{o.Path, filepath.Base(o.Path)})
+			out = append(out, openedFolder{filepath.ToSlash(o.Path), filepath.Base(o.Path)})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -63,7 +63,7 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "打开失败："+err.Error(), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": o.Path, "dir": o.Dir, "postId": id})
+	writeJSON(w, http.StatusOK, map[string]any{"path": filepath.ToSlash(o.Path), "dir": o.Dir, "postId": id})
 }
 
 // handleCloseOpened takes an opened folder off the list, leaving its files.
@@ -73,7 +73,7 @@ func (s *Server) handleCloseOpened(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
-	if err := s.ix.Close(req.Path); err != nil {
+	if err := s.ix.Close(filepath.FromSlash(req.Path)); err != nil {
 		s.fail(w, http.StatusInternalServerError, "关闭文件夹失败", err)
 		return
 	}

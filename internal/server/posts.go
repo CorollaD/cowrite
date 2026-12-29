@@ -122,7 +122,7 @@ func (s *Server) createIn(folder string, post *workspace.Post) (*postDetail, err
 		e, err = s.ws.Save(s.ws.NewPostPath(post.Meta.Title, now), post, "")
 	} else {
 		var dir string
-		if dir, err = s.ws.CreateDir(folder); err == nil {
+		if dir, err = s.ws.Dir(folder); err == nil {
 			e, err = s.ws.CreateIn(dir, post)
 		}
 	}

@@ -54,6 +54,10 @@ hooks.addEventListener('opened', () => {
   recent = [app.current.id, ...recent.filter(id => id !== app.current.id)].slice(0, 12);
   localStorage.setItem('cw.recent', JSON.stringify(recent));
 });
+hooks.addEventListener('moved', ({ ids }) => {
+  recent = recent.map(id => ids[id] || id);
+  localStorage.setItem('cw.recent', JSON.stringify(recent));
+});
 
 const press = sel => () => $(sel).click();
 const COMMANDS = [
@@ -127,14 +131,20 @@ addEventListener('keydown', e => {
 
 // ---- 整理目录 -----------------------------------------------------------
 
-const inPosts = path => path === POSTS_ROOT || path.startsWith(POSTS_ROOT + '/');
+const isIn = (path, dir) => path === dir || path.startsWith(dir + '/');
+const inPosts = path => isIn(path, POSTS_ROOT);
+// The opened folder a path is shown in, the innermost if there are several.
+const openedAt = path => app.openedFolders.filter(f => isIn(path, f.path))
+  .sort((a, b) => b.path.length - a.path.length)[0];
+const canHold = path => inPosts(path) || Boolean(openedAt(path));
 
-// Every place in the posts tree something can be put: folders, and pages,
-// which take it as a subpage.
-function places() {
-  const all = new Set([POSTS_ROOT, ...app.emptyFolders]);
+// Every place something can be put: folders, and pages, which take it as a
+// subpage. Those in the posts tree, or those in opened folders.
+function places(outside) {
+  const all = new Set([...(outside ? app.openedFolders.map(f => f.path) : [POSTS_ROOT]),
+    ...app.emptyFolders.filter(f => inPosts(f) !== outside)]);
   for (const p of app.allPosts) {
-    if (p.outside) continue;
+    if (Boolean(p.outside) !== outside || !canHold(app.subDir(p))) continue;
     all.add(app.subDir(p));
     for (const d of app.treePath(p)) all.add(d.path);
   }
@@ -143,17 +153,18 @@ function places() {
 }
 function folderLabel(path) {
   if (path === POSTS_ROOT) return '最上层';
-  let at = POSTS_ROOT;
-  return path.slice(POSTS_ROOT.length + 1).split('/').map(name => {
+  const root = inPosts(path) ? null : openedAt(path);
+  let at = root ? root.path : POSTS_ROOT;
+  const names = path.slice(at.length + 1).split('/').filter(Boolean).map(name => {
     at += '/' + name;
     return app.dirTitle({ path: at, name });
-  }).join(' / ');
+  });
+  return [...(root ? [root.name] : []), ...names].join(' / ');
 }
 const lastLabel = path => folderLabel(path).split(' / ').pop();
-const isIn = (path, dir) => path === dir || path.startsWith(dir + '/');
 
-function choosePlace(placeholder, leaveOut, run) {
-  const all = places().filter(p => !leaveOut(p.path));
+function choosePlace(placeholder, outside, leaveOut, run) {
+  const all = places(outside).filter(p => !leaveOut(p.path));
   choose(placeholder, q => all.filter(p => p.label.toLowerCase().includes(q.toLowerCase()))
     .map(p => ({ title: p.label, icon: app.pageAt(p.path) ? 'file' : 'folder', run: () => run(p.path) })));
 }
@@ -170,12 +181,10 @@ async function put(what, dir, spot) {
   let moved;
   const was = app.namesIn(dir), names = from === dir ? was.filter(n => n !== name) : [...was];
   if (from !== dir) {
-    // What was typed is saved first, to the file where it is now.
-    if (!await app.flush()) return;
     if (!await attempt(async () => {
-      moved = what.post ? await api('POST', `/posts/${what.post.id}/move`, { dir })
-        : await api('POST', '/folders/move', { path: what.folder, parent: dir, name });
-    })) return;
+      moved = await app.moveFiles(() => what.post ? api('POST', `/posts/${what.post.id}/move`, { dir })
+        : api('POST', '/folders/move', { path: what.folder, parent: dir, name }));
+    }) || !moved) return;
     name = nameOf(moved.path);
     app.moveExpanded(what.post ? app.subDir(what.post) : what.folder, `${dir}/${what.post ? stem(name) : name}`);
   } else if (!spot) return;
@@ -197,8 +206,8 @@ const resetItem = dir => app.order[dir]
 
 function moveTo(p) {
   if (!p) return;
-  if (p.outside) { toast('从别处打开的文件不能在这里移动'); return; }
-  choosePlace(`把「${titleOf(p)}」移动到…`,
+  if (p.outside && !app.openedFolders.length) { toast('先打开一个文件夹，才有地方可以移动'); return; }
+  choosePlace(`把「${titleOf(p)}」移动到…`, Boolean(p.outside),
     f => f === slashed(parentOf(p.path)) || isIn(f, app.subDir(p)), f => put({ post: p }, f));
 }
 function newSubpage(p) {
@@ -208,12 +217,12 @@ function newSubpage(p) {
 }
 
 async function renamePost(p) {
-  const old = nameOf(p.path).replace(/\.md$/, '');
+  const old = stem(nameOf(p.path));
   const name = await askInput('重命名文件（标题在正文里改）', old);
   if (!name || name === old) return;
-  if (!await app.flush()) return;   // a page under it may be open
   if (!await attempt(async () => {
-    const moved = await api('POST', `/posts/${p.id}/move`, { name });
+    const moved = await app.moveFiles(() => api('POST', `/posts/${p.id}/move`, { name }));
+    if (!moved) return;
     app.moveExpanded(app.subDir(p), `${slashed(parentOf(p.path))}/${stem(nameOf(moved.path))}`);
     if (linkNote(moved)) toast('已重命名' + linkNote(moved));
   })) return;
@@ -231,9 +240,10 @@ async function makeFolder(parent) {
 
 async function renameFolder(path) {
   const name = await askInput('重命名文件夹', nameOf(path));
-  if (!name || name === nameOf(path) || !await app.flush()) return;
+  if (!name || name === nameOf(path)) return;
   if (!await attempt(async () => {
-    const moved = await api('POST', '/folders/move', { path, parent: parentOf(path), name });
+    const moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
+    if (!moved) return;
     app.moveExpanded(path, moved.path);
     if (linkNote(moved)) toast('已重命名' + linkNote(moved));
   })) return;
@@ -254,32 +264,30 @@ function postMenu(p, rect) {
   showMenu(rect, [
     { label: '打开', icon: 'file', run: () => app.open(p.id) },
     { label: p.favorite ? '取消收藏' : '收藏', icon: 'star', run: () => favorite(p) },
-    ...(p.outside ? [] : [
-      null,
-      { label: '新建子页面', icon: 'plus', run: () => newSubpage(p) },
-      ...resetItem(app.subDir(p)),
-      { label: '重命名文件…', icon: 'pen', run: () => renamePost(p) },
-      { label: '移动到…', icon: 'folder', run: () => moveTo(p) },
-    ]),
+    null,
+    ...(p.outside ? [] : [{ label: '新建子页面', icon: 'plus', run: () => newSubpage(p) }]),
+    ...resetItem(app.subDir(p)),
+    { label: '重命名文件…', icon: 'pen', run: () => renamePost(p) },
+    { label: '移动到…', icon: 'folder', run: () => moveTo(p) },
     null,
     { label: p.outside ? '从列表移除…' : '删除…', icon: 'trash', danger: true, run: () => app.deletePost(p) },
   ]);
 }
 
 function dirMenu(path, rect) {
-  const top = path === POSTS_ROOT, ours = inPosts(path);
   const opened = app.openedFolders.find(f => f.path === path);
+  const top = path === POSTS_ROOT || Boolean(opened);
   showMenu(rect, [
     { label: '新建文章', icon: 'plus', run: () => app.newPost(path) },
     { label: '从模板新建…', icon: 'file', run: () => chooseTemplate(path) },
-    ...(ours ? [{ label: '新建文件夹…', icon: 'folder', run: () => makeFolder(path) }] : []),
-    ...(ours && !top ? [
+    { label: '新建文件夹…', icon: 'folder', run: () => makeFolder(path) },
+    ...(!top ? [
       null,
       { label: '重命名…', icon: 'pen', run: () => renameFolder(path) },
-      { label: '移动到…', icon: 'folder', run: () => choosePlace(`把「${nameOf(path)}」移动到…`,
+      { label: '移动到…', icon: 'folder', run: () => choosePlace(`把「${nameOf(path)}」移动到…`, !inPosts(path),
         f => isIn(f, path) || f === parentOf(path), f => put({ folder: path }, f)) },
     ] : []),
-    ...(ours ? resetItem(path) : []),
+    ...resetItem(path),
     ...(app.emptyFolders.includes(path)
       ? [null, { label: '删除空文件夹', icon: 'trash', danger: true, run: () => removeFolder(path) }] : []),
     ...(opened ? [null, { label: '关闭文件夹', icon: 'folder', run: () => app.closeFolder(opened) }] : []),
@@ -316,14 +324,16 @@ listEl.addEventListener('dragstart', e => {
   const row = e.target.closest?.('.item[data-key], .dir');
   if (!row) { dragged = null; return; }
   const { key, dir, name } = row.dataset;
-  dragged = { key, dir, name, ...(row.dataset.id ? { post: post(row.dataset.id) } : { folder: row.dataset.path }) };
+  dragged = { key, dir, name, outside: !inPosts(dir), ...(row.dataset.id ? { post: post(row.dataset.id) } : { folder: row.dataset.path }) };
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', '');
 });
 function dropAt(e) {
   if (!dragged) return null;
   const row = e.target.closest('.dir, .item[data-key]');
-  if (!row) return e.target === listEl && dragged.dir !== POSTS_ROOT ? { dir: POSTS_ROOT } : null;
+  if (!row) {
+    return e.target === listEl && !dragged.outside && dragged.dir !== POSTS_ROOT ? { dir: POSTS_ROOT } : null;
+  }
   const { key, dir, name } = row.dataset, r = row.getBoundingClientRect();
   const y = (e.clientY - r.top) / r.height;
   let to = { row, edge: 'into', dir: key };
@@ -335,7 +345,8 @@ function dropAt(e) {
       ? { row, edge: 'after', deeper: 1, dir: key, spot: { name: first, after: false } }
       : { row, edge: after ? 'after' : 'before', dir, spot: { name, after } };
   }
-  if (!inPosts(to.dir) || isIn(to.dir, dragged.key)) return null;
+  if (!canHold(to.dir) || isIn(to.dir, dragged.key)) return null;
+  if (inPosts(to.dir) === dragged.outside) return { apart: true };
   if (to.dir === dragged.dir && (!to.spot || to.spot.name === dragged.name)) return null;
   return to;
 }
@@ -349,7 +360,7 @@ function markDrop(to) {
 }
 listEl.addEventListener('dragover', e => {
   const to = dropAt(e);
-  markDrop(to);
+  markDrop(to?.apart ? null : to);
   if (to) e.preventDefault();
 });
 listEl.addEventListener('dragleave', e => { if (!listEl.contains(e.relatedTarget)) markDrop(null); });
@@ -358,7 +369,8 @@ listEl.addEventListener('drop', e => {
   markDrop(null);
   if (!to) return;
   e.preventDefault();
-  put(what, to.dir, to.spot);
+  if (to.apart) toast('「我的文章」和打开的文件夹之间不能直接移动');
+  else put(what, to.dir, to.spot);
 });
 listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
 

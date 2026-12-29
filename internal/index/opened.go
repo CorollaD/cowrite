@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
 )
 
@@ -84,6 +85,37 @@ func (ix *Index) Open(path string) (o workspace.Opened, postID string, err error
 		}
 	}
 	return o, "", ix.Sync()
+}
+
+// Moved follows opened files to where they were moved. An opened file goes by
+// its path, so what is recorded about it is brought to its new ID; the IDs
+// that changed are returned, new by old.
+func (ix *Index) Moved(moves []workspace.Moved) (map[string]string, error) {
+	ix.openMu.Lock()
+	defer ix.openMu.Unlock()
+	list := ix.ws.Opened()
+	if next := workspace.MoveOpened(list, moves); !slices.Equal(list, next) {
+		if err := ix.saveOpened(next); err != nil {
+			return nil, err
+		}
+	}
+	known, err := ix.db.AllPaths()
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]string{}
+	var changes []store.NewID
+	for key, p := range known {
+		if !workspace.IsOutside(key) {
+			continue
+		}
+		if to := workspace.MovedPath(key, moves); to != key {
+			id := workspace.OutsideID(to)
+			ids[p.ID] = id
+			changes = append(changes, store.NewID{Old: p.ID, New: id, Path: to})
+		}
+	}
+	return ids, ix.db.ChangeIDs(changes)
 }
 
 // Close takes an opened file or folder off the list. The files stay as

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Pages link to each other as [title](../folder/page.md): plain relative
@@ -24,8 +26,8 @@ var pageLinkRe = regexp.MustCompile(
 
 var fenceRe = regexp.MustCompile("^(?:`{3,}|~{3,})")
 
-// pageDest reads a link's destination as the relative path of a page.
-func pageDest(dest string) (path, fragment string, ok bool) {
+// localDest reads a link's destination as the relative path of a file.
+func localDest(dest string) (path, fragment string, ok bool) {
 	dest = strings.TrimSuffix(strings.TrimPrefix(dest, "<"), ">")
 	dest = html.UnescapeString(dest)
 	if i := strings.IndexByte(dest, '#'); i >= 0 {
@@ -37,7 +39,7 @@ func pageDest(dest string) (path, fragment string, ok bool) {
 	if dec, err := url.PathUnescape(dest); err == nil {
 		dest = dec
 	}
-	if strings.HasPrefix(dest, "/") || !isMarkdown(dest) {
+	if dest == "" || strings.HasPrefix(dest, "/") {
 		return "", "", false
 	}
 	return filepath.FromSlash(dest), fragment, true
@@ -50,10 +52,18 @@ var destEscaper = strings.NewReplacer("%", "%25", " ", "%20", "(", "%28", ")", "
 // what markdown needs so that it stays readable.
 func LinkDest(rel string) string { return destEscaper.Replace(filepath.ToSlash(rel)) }
 
-type pageLink struct{ text, path, fragment string }
+type pageLink struct {
+	text, path, fragment string
+	page                 bool // not an image or some other file
+}
 
 // editLinks passes each link to a page to fn, which may change it.
 func editLinks(body string, fn func(l *pageLink) bool) string {
+	return editAllLinks(body, func(l *pageLink) bool { return l.page && fn(l) })
+}
+
+// editAllLinks is editLinks for images and links to other files as well.
+func editAllLinks(body string, fn func(l *pageLink) bool) string {
 	var out strings.Builder
 	fence := "" // what opened the code block we are in
 	for line := range strings.Lines(body) {
@@ -68,15 +78,15 @@ func editLinks(body string, fn func(l *pageLink) bool) string {
 		} else if strings.Contains(line, "](") {
 			line = pageLinkRe.ReplaceAllStringFunc(line, func(m string) string {
 				sub := pageLinkRe.FindStringSubmatch(m)
-				path, fragment, ok := pageDest(sub[3])
-				if sub[1] != "" || !ok {
+				path, fragment, ok := localDest(sub[3])
+				if !ok {
 					return m
 				}
-				l := pageLink{sub[2], path, fragment}
+				l := pageLink{sub[2], path, fragment, sub[1] == "" && isMarkdown(path)}
 				if !fn(&l) {
 					return m
 				}
-				return "[" + l.text + "](" + LinkDest(l.path) + l.fragment + sub[4] + ")"
+				return sub[1] + "[" + l.text + "](" + LinkDest(l.path) + l.fragment + sub[4] + ")"
 			})
 		}
 		out.WriteString(line)
@@ -100,6 +110,9 @@ func (w *Workspace) PageLinks(e Entry) []string {
 // Moved is a file or folder that is now somewhere else.
 type Moved struct{ From, To string }
 
+// MovedPath is where a path is after moves.
+func MovedPath(path string, moves []Moved) string { return moveTo(path, moves, false) }
+
 func moveTo(path string, moves []Moved, back bool) string {
 	for _, m := range moves {
 		from, to := m.From, m.To
@@ -113,32 +126,32 @@ func moveTo(path string, moves []Moved, back bool) string {
 	return path
 }
 
-// Relink rewrites links between pages after files were moved, and returns
-// the files it changed. A file that cannot be written does not keep the
-// others from being updated.
+// Relink rewrites links after files were moved, and returns the files it
+// changed. A file that cannot be written does not keep the others from
+// being updated. Moves in the posts tree concern the posts, and moves of
+// opened files what is opened.
 func (w *Workspace) Relink(moves ...Moved) ([]string, error) {
 	var changed []string
 	var failed []error
-	err := filepath.WalkDir(w.PostsDir(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	seen := map[string]bool{} // opened folders may contain each other
+	visit := func(path string, _ fs.DirEntry) error {
+		if seen[path] || !isMarkdown(path) || !w.Includes(path) {
 			return nil
 		}
-		if d.IsDir() {
-			if path != w.PostsDir() && skipDir(d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
+		seen[path] = true
 		was := moveTo(path, moves, true)
 		ok, err := w.rewriteBody(path, func(l *pageLink) bool {
 			target := filepath.Join(filepath.Dir(was), l.path)
 			now := moveTo(target, moves, false)
+			if was == path && now == target {
+				return false
+			}
 			rel, err := filepath.Rel(filepath.Dir(path), now)
 			if err != nil || rel == filepath.Clean(l.path) || !exists(now) {
 				return false
+			}
+			if !l.page && sameContent(filepath.Join(filepath.Dir(path), l.path), now) {
+				return false // an image that came along
 			}
 			l.path = rel
 			return true
@@ -150,8 +163,39 @@ func (w *Workspace) Relink(moves ...Moved) ([]string, error) {
 			failed = append(failed, err)
 		}
 		return nil
-	})
-	return changed, errors.Join(append(failed, err)...)
+	}
+	posts := Opened{Path: w.PostsDir(), Dir: true}
+	roots := []Opened{posts}
+	if len(moves) > 0 && IsOutside(w.Key(moves[0].To)) {
+		roots = w.Opened()
+	}
+	for _, root := range roots {
+		if err := root.walk(visit, nil); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return changed, errors.Join(failed...)
+}
+
+// sameContent reports whether two paths have files that are alike.
+func sameContent(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil || !x.Mode().IsRegular() {
+		return false
+	}
+	y, err := os.Stat(b)
+	if err != nil || !y.Mode().IsRegular() || x.Size() != y.Size() {
+		return false
+	}
+	if os.SameFile(x, y) {
+		return true
+	}
+	p, err := os.ReadFile(a)
+	if err != nil {
+		return false
+	}
+	q, err := os.ReadFile(b)
+	return err == nil && bytes.Equal(p, q)
 }
 
 // linkText is a title written as the text of a link.
@@ -173,24 +217,36 @@ func (w *Workspace) Retitle(path, target, from, to string) (bool, error) {
 
 // rewriteBody edits the links in a file, leaving every other byte alone.
 func (w *Workspace) rewriteBody(path string, fn func(l *pageLink) bool) (bool, error) {
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return false, nil // a link would be replaced by a file
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, nil
 	}
-	post, err := ParsePost(data)
-	if err != nil {
-		return false, nil // not readable as an article, so not one we link up
+	var old string
+	mode := fs.FileMode(0o644)
+	if IsOutside(w.Key(path)) {
+		if len(data) > maxOpenedFile || !utf8.Valid(data) {
+			return false, nil
+		}
+		_, body := splitOutside(data)
+		old, mode = string(body), info.Mode().Perm()
+	} else {
+		post, err := ParsePost(data)
+		if err != nil {
+			return false, nil // not readable as an article, so not one we link up
+		}
+		old = post.Body
 	}
-	body := editLinks(post.Body, fn)
-	if body == post.Body {
+	body := editAllLinks(old, fn)
+	if body == old {
 		return false, nil
 	}
-	out := append(data[:len(data)-len(post.Body):len(data)-len(post.Body)], body...)
+	out := append(data[:len(data)-len(old):len(data)-len(old)], body...)
 	w.markSelfWritten(path, HashContent(out))
-	if err := WriteAtomic(path, out, 0o644); err != nil {
+	if err := WriteAtomic(path, out, mode); err != nil {
 		return false, fmt.Errorf("update links in %s: %w", filepath.Base(path), err)
 	}
 	return true, nil
@@ -200,28 +256,45 @@ func (w *Workspace) rewriteBody(path string, fn func(l *pageLink) bool) (bool, e
 // same name beside it. A database stands on its own.
 func SubpagesDir(page string) string { return strings.TrimSuffix(page, filepath.Ext(page)) }
 
-func hasSubpages(page string) bool {
-	info, err := os.Lstat(SubpagesDir(page))
-	return err == nil && info.IsDir() && !isDatabase(SubpagesDir(page))
+// hasSubpages reports whether a page has a folder that goes where it goes.
+// In an opened folder that takes an article in it: beside server.md, server
+// may well be a program.
+func (w *Workspace) hasSubpages(page string) bool {
+	dir := SubpagesDir(page)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if !IsOutside(w.Key(page)) {
+		return !isDatabase(dir)
+	}
+	if w.openedRoot(dir) == "" {
+		return false
+	}
+	found := errors.New("found")
+	return Opened{Path: dir, Dir: true}.walk(func(string, fs.DirEntry) error { return found }, nil) != nil
 }
 
 // MovePage is MovePost for a page together with the pages under it.
 func (w *Workspace) MovePage(from, dir, name string, images []string) (string, []Moved, error) {
-	if IsOutside(w.Key(from)) {
-		return "", nil, Invalid("从别处打开的文件不能在这里移动")
+	if err := w.sameSide(from, dir); err != nil {
+		return "", nil, err
 	}
-	name, err := CleanName(strings.TrimSuffix(name, ".md"))
+	name, err := pageName(from, name)
 	if err != nil {
 		return "", nil, err
 	}
-	sub, withSub := SubpagesDir(from), hasSubpages(from)
+	sub, withSub := SubpagesDir(from), w.hasSubpages(from)
 	if withSub && within(sub, dir) {
 		return "", nil, Invalid("不能把页面移动到它自己里面")
+	}
+	if info, err := os.Lstat(from); err == nil && !info.Mode().IsRegular() {
+		return "", nil, Invalid("「%s」是指向别处的链接，不能在这里移动", filepath.Base(from))
 	}
 	// A folder of that name counts too: what is in it would end up under
 	// this page.
 	taken := func(base string) bool {
-		page, folder := filepath.Join(dir, base+".md"), filepath.Join(dir, base)
+		page, folder := filepath.Join(dir, base+filepath.Ext(from)), filepath.Join(dir, base)
 		return exists(page) && !sameFile(page, from) || exists(folder) && !sameFile(folder, sub)
 	}
 	base := name

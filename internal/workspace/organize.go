@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // ErrInvalid marks errors about what the user asked for, whose text is
@@ -53,23 +55,39 @@ func (w *Workspace) Folder(key string) (string, error) {
 	return path, nil
 }
 
-// CreateDir resolves the directory a new article may be made in: one in the
-// posts tree, or in a folder the user has opened.
-func (w *Workspace) CreateDir(key string) (string, error) {
+// Dir resolves a directory articles may be put in: one in the posts tree,
+// or in a folder the user has opened.
+func (w *Workspace) Dir(key string) (string, error) {
 	if !IsOutside(key) {
 		return w.Folder(key)
 	}
 	dir := filepath.Clean(key)
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil || real != dir {
+	if w.openedRoot(dir) == "" {
+		return "", Invalid("这个文件夹没有打开")
+	}
+	there := dir
+	if !exists(dir) && (exists(dir+".md") || exists(dir+".markdown")) {
+		there = filepath.Dir(dir) // for the first page under that one
+	}
+	// A link could lead out of the opened folder.
+	real, err := filepath.EvalSymlinks(there)
+	if err != nil || real != there {
 		return "", Invalid("找不到文件夹 %s", key)
 	}
-	for _, o := range w.Opened() {
-		if o.Dir && o.reaches(dir) {
-			return dir, nil
-		}
+	if info, err := os.Stat(there); err != nil || !info.IsDir() {
+		return "", Invalid("「%s」不是文件夹", filepath.Base(there))
 	}
-	return "", Invalid("这个文件夹没有打开")
+	return dir, nil
+}
+
+// sameSide refuses a move between the posts tree and an opened folder. The
+// files of the two are kept differently: a post carries its ID and more in
+// its front matter, an opened file is left as other tools made it.
+func (w *Workspace) sameSide(from, dir string) error {
+	if IsOutside(w.Key(from)) != IsOutside(w.Key(dir)) {
+		return Invalid("「我的文章」和打开的文件夹之间不能直接移动")
+	}
+	return nil
 }
 
 // freePath returns dir/base+ext, numbered if that name is taken.
@@ -94,13 +112,13 @@ func freePage(dir, base string) string {
 // besidePage refuses to put a folder where it would become the pages under
 // a page that is there already.
 func besidePage(folder string) error {
-	if exists(folder + ".md") {
+	if exists(folder+".md") || exists(folder+".markdown") {
 		return Invalid("已经有叫「%s」的页面", filepath.Base(folder))
 	}
 	return nil
 }
 
-// CreateIn writes a new article into a directory from CreateDir. Outside
+// CreateIn writes a new article into a directory from Dir. Outside
 // the posts tree the file is the body alone, as for any opened file.
 func (w *Workspace) CreateIn(dir string, post *Post) (*Entry, error) {
 	path := freePage(dir, Slugify(post.Meta.Title))
@@ -127,7 +145,7 @@ func CleanName(name string) (string, error) {
 
 // MakeFolder creates a folder inside another.
 func (w *Workspace) MakeFolder(parentKey, name string) (string, error) {
-	parent, err := w.Folder(parentKey)
+	parent, err := w.Dir(parentKey)
 	if err != nil {
 		return "", err
 	}
@@ -152,45 +170,72 @@ func (w *Workspace) MakeFolder(parentKey, name string) (string, error) {
 
 const finderFile = ".DS_Store"
 
-// EmptyFolders lists the folders in the posts tree that hold no files at
-// any depth, which the index, knowing only articles, cannot tell of.
+// This is asked for with every look at the list, and an opened folder may
+// have a lot in it besides articles.
+const maxEmptyScan = 10000
+
+// ignorable reports whether a file does not count as something in a folder.
+func (w *Workspace) ignorable(path string) bool {
+	name := filepath.Base(path)
+	return name == finderFile || name == databaseFile && !IsOutside(w.Key(path))
+}
+
+// EmptyFolders lists the folders in the posts tree and in opened folders
+// that hold no files at any depth, which the index, knowing only articles,
+// cannot tell of.
 func (w *Workspace) EmptyFolders() []string {
 	out := []string{}
+	var root string
+	left := 0
 	var visit func(dir string) bool
 	visit = func(dir string) bool {
 		entries, err := os.ReadDir(dir)
-		if err != nil {
+		if left -= len(entries); err != nil || root != w.PostsDir() && left < 0 {
 			return false
 		}
 		mark, empty := len(out), true
-		if dir != w.PostsDir() {
+		if dir != root {
 			out = append(out, filepath.ToSlash(w.Key(dir)))
 		}
 		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
 			switch {
 			case e.IsDir() && !skipDir(e.Name()):
-				empty = visit(filepath.Join(dir, e.Name())) && empty
-			case e.Name() != finderFile && e.Name() != databaseFile:
+				empty = visit(path) && empty
+			case !w.ignorable(path):
 				empty = false
 			}
 		}
-		if !empty && dir != w.PostsDir() {
+		if !empty && dir != root {
 			out = append(out[:mark], out[mark+1:]...)
 		}
 		return empty
 	}
-	visit(w.PostsDir())
+	root = w.PostsDir()
+	visit(root)
+	for _, o := range w.Opened() {
+		if o.Dir && w.openedRoot(o.Path) == o.Path { // others are seen with the one they are in
+			root, left = o.Path, maxEmptyScan
+			visit(root)
+		}
+	}
 	return out
+}
+
+// isRoot reports whether a directory is one of those the tree starts from.
+func (w *Workspace) isRoot(dir string) bool {
+	return dir == w.PostsDir() ||
+		slices.ContainsFunc(w.Opened(), func(o Opened) bool { return o.Path == dir })
 }
 
 // RemoveFolder deletes a folder that holds no files.
 func (w *Workspace) RemoveFolder(key string) error {
-	path, err := w.Folder(key)
+	path, err := w.Dir(key)
 	if err != nil {
 		return err
 	}
-	if path == w.PostsDir() {
-		return Invalid("不能删除文章目录本身")
+	if w.isRoot(path) {
+		return Invalid("不能删除最上层的目录")
 	}
 	var dirs, junk []string
 	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
@@ -199,7 +244,7 @@ func (w *Workspace) RemoveFolder(key string) error {
 			return err
 		case d.IsDir():
 			dirs = append(dirs, p)
-		case d.Name() == finderFile || d.Name() == databaseFile:
+		case w.ignorable(p):
 			junk = append(junk, p)
 		default:
 			return Invalid("文件夹里还有文件，先移走或删除它们")
@@ -223,18 +268,26 @@ func (w *Workspace) RemoveFolder(key string) error {
 // MoveFolder renames a folder or puts it into another one, with all that
 // is in it. It returns the new key.
 func (w *Workspace) MoveFolder(key, parentKey, name string) (string, error) {
-	from, err := w.Folder(key)
+	from, err := w.Dir(key)
 	if err != nil {
 		return "", err
 	}
-	parent, err := w.Folder(parentKey)
+	parent, err := w.Dir(parentKey)
 	if err != nil {
 		return "", err
 	}
-	if name, err = CleanName(name); err != nil {
+	if err := w.sameSide(from, parent); err != nil {
 		return "", err
 	}
-	if from == w.PostsDir() || within(from, parent) {
+	if name != filepath.Base(from) { // the name it has is good enough to keep
+		if name, err = CleanName(name); err != nil {
+			return "", err
+		}
+	}
+	if w.isRoot(from) {
+		return "", Invalid("不能移动最上层的目录")
+	}
+	if within(from, parent) {
 		return "", Invalid("不能把文件夹移动到它自己里面")
 	}
 	if info, err := os.Stat(from); err != nil || !info.IsDir() {
@@ -266,7 +319,7 @@ func (w *Workspace) renameDir(from, to string) error {
 	}
 	// So that the watcher does not report the articles as edited elsewhere.
 	_ = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+		if err != nil || d.IsDir() || !isMarkdown(p) {
 			return nil
 		}
 		if data, err := os.ReadFile(p); err == nil {
@@ -277,9 +330,19 @@ func (w *Workspace) renameDir(from, to string) error {
 		return nil
 	})
 	if err := os.Rename(from, to); err != nil {
-		return fmt.Errorf("move folder: %w", err)
+		return renameError("move folder", err)
 	}
 	return nil
+}
+
+// renameError says so when the reason is that opened folders are on
+// different disks, which a rename cannot cross.
+func renameError(what string, err error) error {
+	const notSameDevice = syscall.Errno(17) // as Windows numbers it
+	if errors.Is(err, syscall.EXDEV) || runtime.GOOS == "windows" && errors.Is(err, notSameDevice) {
+		return Invalid("两个文件夹不在同一个磁盘上，不能直接移动")
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 func sameFile(a, b string) bool {
@@ -294,10 +357,14 @@ func sameFile(a, b string) bool {
 // imagesUsedAbove refuses to move a folder holding images that articles
 // above it, other than except, show: their links would break.
 func (w *Workspace) imagesUsedAbove(folder string, except ...string) error {
-	for dir := filepath.Dir(folder); within(w.PostsDir(), dir); dir = filepath.Dir(dir) {
+	root := w.PostsDir()
+	if !within(root, folder) {
+		root = w.openedRoot(filepath.Dir(folder))
+	}
+	for dir := filepath.Dir(folder); root != "" && within(root, dir); dir = filepath.Dir(dir) {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			if e.IsDir() || !isMarkdown(e.Name()) {
 				continue
 			}
 			path := filepath.Join(dir, e.Name())
@@ -318,19 +385,36 @@ func (w *Workspace) imagesUsedAbove(folder string, except ...string) error {
 	return nil
 }
 
+// pageName is the name to give a page's file, without its extension. One
+// typed by the user is checked; the one it has is good enough to keep.
+func pageName(page, name string) (string, error) {
+	name = strings.TrimSuffix(name, filepath.Ext(page))
+	if name == filepath.Base(SubpagesDir(page)) {
+		return name, nil
+	}
+	return CleanName(name)
+}
+
 // MovePost puts an article into another folder, under the given file name,
 // together with the images it shows. images are their paths relative to the
 // article. Its content stays as it is.
+//
+// From an opened folder the images are copied, and the originals stay:
+// something else there that we know nothing of may use them.
 func (w *Workspace) MovePost(from, dir, name string, images []string) (string, error) {
-	if IsOutside(w.Key(from)) || !within(w.PostsDir(), dir) {
-		return "", Invalid("从别处打开的文件不能在这里移动")
+	if err := w.sameSide(from, dir); err != nil {
+		return "", err
 	}
-	name, err := CleanName(strings.TrimSuffix(name, ".md"))
+	outside, ext := IsOutside(w.Key(from)), filepath.Ext(from)
+	name, err := pageName(from, name)
 	if err != nil {
 		return "", err
 	}
+	if info, err := os.Lstat(from); err == nil && !info.Mode().IsRegular() {
+		return "", Invalid("「%s」是指向别处的链接，不能在这里移动", filepath.Base(from))
+	}
 	oldDir := filepath.Dir(from)
-	to := filepath.Join(dir, name+".md")
+	to := filepath.Join(dir, name+ext)
 	if to == from {
 		return from, nil
 	}
@@ -338,7 +422,7 @@ func (w *Workspace) MovePost(from, dir, name string, images []string) (string, e
 		if dir == oldDir {
 			return "", Invalid("已经有叫「%s」的文件", name)
 		}
-		to = freePath(dir, name, ".md")
+		to = freePath(dir, name, ext)
 	}
 	data, err := os.ReadFile(from)
 	if err != nil {
@@ -388,10 +472,10 @@ func (w *Workspace) MovePost(from, dir, name string, images []string) (string, e
 	}
 	w.markSelfWritten(to, HashContent(data))
 	if err := os.Rename(from, to); err != nil {
-		return "", fmt.Errorf("move post: %w", err)
+		return "", renameError("move post", err)
 	}
 	for _, c := range moved {
-		if c.from == c.to || w.mentioned(filepath.Base(c.from)) {
+		if outside || c.from == c.to || w.mentioned(filepath.Base(c.from)) {
 			continue
 		}
 		if os.Remove(c.from) == nil {

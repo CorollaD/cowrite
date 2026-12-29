@@ -136,6 +136,35 @@ func (o Opened) reaches(dir string) bool {
 	return rel == "." || !slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), skipDir)
 }
 
+// openedRoot is the outermost opened folder a directory is in, or "".
+func (w *Workspace) openedRoot(dir string) string {
+	root := ""
+	for _, o := range w.Opened() {
+		if o.Dir && o.reaches(dir) && (root == "" || len(o.Path) < len(root)) {
+			root = o.Path
+		}
+	}
+	return root
+}
+
+// MoveOpened brings a list of opened files and folders in line with moves.
+// A file now in an opened folder is there with it, and needs no entry.
+func MoveOpened(list []Opened, moves []Moved) []Opened {
+	var out []Opened
+	for _, o := range list {
+		to := moveTo(o.Path, moves, false)
+		inFolder := func(f Opened) bool {
+			return f.Dir && f.reaches(filepath.Dir(to)) && isMarkdown(to)
+		}
+		if !o.Dir && to != o.Path && slices.ContainsFunc(list, inFolder) {
+			continue
+		}
+		o.Path = to
+		out = append(out, o)
+	}
+	return out
+}
+
 // Resolve checks that the user may open path in place, and returns it in
 // the form it is remembered by. A path in the posts tree comes back as the
 // post it is.
@@ -216,10 +245,11 @@ func (o Opened) walk(visit func(path string, d fs.DirEntry) error, step func() e
 	})
 }
 
-// outsideID gives a file opened from elsewhere a stable identity without
+// OutsideID gives a file opened from elsewhere a stable identity without
 // writing one into it. An ID already in the file is not used: it may be a
-// copy of a post, which has that ID too.
-func outsideID(path string) string {
+// copy of a post, which has that ID too. Going by the path, it changes when
+// the file is moved.
+func OutsideID(path string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("cowrite-file:"+filepath.ToSlash(path))).String()
 }
 
@@ -238,7 +268,7 @@ func parseOutside(path string, data []byte, info fs.FileInfo) (*Post, error) {
 			post.Meta = p.Meta
 		}
 	}
-	post.Meta.ID = outsideID(path)
+	post.Meta.ID = OutsideID(path)
 	if post.Meta.Title == "" {
 		post.Meta.Title = DeriveTitle(post.Body)
 		if strings.TrimSpace(post.Body) == "" {
