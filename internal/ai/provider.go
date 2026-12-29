@@ -26,8 +26,31 @@ type Delta struct {
 	// Reset means the text so far led up to a tool call ("let me look that
 	// up") and is not part of the answer, which starts over after it.
 	Reset bool
-	Done  bool
-	Err   error
+	// Part is set when work on that part of a long text starts, from 1.
+	Part int
+	Done bool
+	Err  error
+}
+
+// Incomplete is the error for an answer that broke off: the request worked,
+// but the text so far is not all of it.
+type Incomplete string
+
+func (e Incomplete) Error() string { return string(e) }
+
+// brokenOff tells from a finish reason whether the answer is unfinished.
+// Reasons that are not known count as finished: providers have their own
+// names for that, and some give none.
+func brokenOff(reason string) error {
+	switch reason {
+	case "length", "max_tokens", "model_context_window_exceeded":
+		return Incomplete("模型写到长度上限就停了，后面的没有写完。选短一点的文字，或换一个模型再试")
+	case "content_filter", "sensitive":
+		return Incomplete("服务商的内容审核中断了输出，后面的没有写完")
+	case "network_error", "insufficient_system_resource":
+		return Incomplete("服务商中途出错，后面的没有写完，过一会儿再试")
+	}
+	return nil
 }
 
 // Request is a single-turn completion.
@@ -283,7 +306,11 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 				return // the user's doing, not a failure
 			}
 			if err != nil {
-				send(Delta{Err: explain(err)})
+				var cut Incomplete
+				if !errors.As(err, &cut) {
+					err = explain(err)
+				}
+				send(Delta{Err: err})
 				return
 			}
 			if len(calls) == 0 || req.CallTool == nil || round >= maxToolRounds {
@@ -332,11 +359,13 @@ func (c *Client) streamOnce(ctx context.Context, params openai.ChatCompletionNew
 
 	var text strings.Builder
 	calls := map[int64]*toolCall{}
+	finish := ""
 	for stream.Next() {
 		chunk := stream.Current()
 		if len(chunk.Choices) == 0 {
 			continue
 		}
+		finish = cmp.Or(chunk.Choices[0].FinishReason, finish)
 		delta := chunk.Choices[0].Delta
 		// A call arrives in pieces: its id and name first, then its
 		// arguments a few characters at a time.
@@ -362,6 +391,9 @@ func (c *Client) streamOnce(ctx context.Context, params openai.ChatCompletionNew
 		}
 	}
 	if err := stream.Err(); err != nil {
+		return "", nil, err
+	}
+	if err := brokenOff(finish); err != nil {
 		return "", nil, err
 	}
 

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -27,7 +28,8 @@ const (
 // and a whole document does not belong in a query string.
 type aiJob struct {
 	req    ai.Request
-	tools  bool // offer the user's MCP tools
+	parts  []ai.Part // the prompts, where a command made them; else req has it
+	tools  bool      // offer the user's MCP tools
 	client *ai.Client
 	cancel context.CancelFunc
 	added  time.Time
@@ -379,7 +381,7 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "没有说要怎么改", nil)
 		return
 	}
-	prompt, err := cmd.RenderWith(req.Text, req.Instruction)
+	parts, err := cmd.Parts(req.Text, req.Instruction)
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err.Error(), err)
 		return
@@ -423,9 +425,9 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 	s.jobs.add(id, &aiJob{
 		client: ai.NewClient(cfg.BaseURL, key),
 		tools:  !req.Plain && s.toolsAllowed() && s.tools.Active(),
+		parts:  parts,
 		req: ai.Request{
 			System:      system,
-			Prompt:      prompt,
 			Model:       cfg.Model,
 			Temperature: cmd.Temperature,
 			// Polishing and continuing are rewriting, not problem
@@ -478,7 +480,7 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 		if job.tools {
 			s.addTools(ctx, &job.req, notify)
 		}
-		deltas, err := job.client.Stream(ctx, job.req)
+		deltas, err := job.client.StreamParts(ctx, job.req, job.parts)
 		start <- started{deltas, err}
 	}()
 
@@ -508,13 +510,17 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case d.Err != nil:
 			msg := d.Err.Error()
-			if len(job.req.Tools) > 0 {
+			var cut ai.Incomplete
+			if len(job.req.Tools) > 0 && !errors.As(d.Err, &cut) {
 				msg += "\n如果提示不支持 tools，换一个支持工具调用的模型，或在设置里停用 MCP 服务器。"
 			}
 			writeSSE(w, rc, "error", msg)
 			return
 		case d.Reset:
 			writeSSE(w, rc, "reset", "")
+		case d.Part > 0:
+			payload, _ := json.Marshal(fmt.Sprintf("文字较长，正在处理第 %d / %d 部分…", d.Part, len(job.parts)))
+			writeSSE(w, rc, "status", string(payload))
 		case d.Done:
 			writeSSE(w, rc, "done", "")
 			return

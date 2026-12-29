@@ -3,6 +3,7 @@ package ai
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Scope says what text a command operates on.
@@ -24,9 +25,10 @@ type Command struct {
 	Template    string  `json:"-"`
 }
 
-// maxContext bounds how much of a document is sent upstream. Long posts are
-// trimmed from the middle so the beginning and end, which carry the most
-// signal about voice and topic, both survive.
+// maxContext bounds how much of a document is sent upstream at once. For
+// commands that only read it, long posts are trimmed from the middle so the
+// beginning and end, which carry the most signal about voice and topic, both
+// survive. Commands that rewrite it work in parts; see Command.Parts.
 const maxContext = 6000
 
 // Commands are the actions the editor exposes.
@@ -147,18 +149,39 @@ func FindCommand(id string) (Command, bool) {
 	return Command{}, false
 }
 
-// Render fills a command's template with the text it operates on.
-func (c Command) Render(text string) (string, error) { return c.RenderWith(text, "") }
-
-// RenderWith also fills in what the person asked for.
-func (c Command) RenderWith(text, instruction string) (string, error) {
+// Parts fills in the command's template, with instruction for what the
+// person asked for.
+//
+// The result of a selection command takes the place of the text, so a long
+// text is worked on in several parts: leaving any of it out would delete it
+// from the article. The other commands only read the text, and make do with
+// its beginning and end.
+func (c Command) Parts(text, instruction string) ([]Part, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return "", fmt.Errorf("没有选中或可用的文字")
+		return nil, fmt.Errorf("没有选中或可用的文字")
 	}
-	return strings.NewReplacer("{{.Text}}", Truncate(text),
-		"{{.Instruction}}", strings.TrimSpace(instruction)).Replace(c.Template), nil
+	fill := func(text string) string {
+		return strings.NewReplacer("{{.Text}}", text,
+			"{{.Instruction}}", strings.TrimSpace(instruction)).Replace(c.Template)
+	}
+	if c.Scope != ScopeSelection {
+		return []Part{{Prompt: fill(Truncate(text))}}, nil
+	}
+	if utf8.RuneCountInString(text) <= maxContext {
+		return []Part{{Prompt: fill(text)}}, nil
+	}
+	pieces := split(text)
+	parts := make([]Part, len(pieces))
+	for i, p := range pieces {
+		parts[i] = Part{Before: p.before, Prompt: fmt.Sprintf(partNote, len(pieces), i+1) + fill(p.text)}
+	}
+	return parts, nil
 }
+
+// partNote keeps the model from rounding off each part as if it were a
+// whole article.
+const partNote = "这是一篇长文，分成 %d 部分处理，下面是第 %d 部分。只处理这一部分，不要补开头、结尾或总结。\n\n"
 
 // Truncate keeps a long document within the context budget, cutting from
 // the middle and saying so rather than silently losing the ending.

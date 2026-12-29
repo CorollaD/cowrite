@@ -108,10 +108,11 @@ func TestCommandRenderSubstitutesText(t *testing.T) {
 	if !ok {
 		t.Fatal("polish command missing")
 	}
-	out, err := cmd.Render("这是原文")
-	if err != nil {
-		t.Fatalf("Render: %v", err)
+	parts, err := cmd.Parts("这是原文", "")
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("Parts: %v, %v", parts, err)
 	}
+	out := parts[0].Prompt
 	if !strings.Contains(out, "这是原文") {
 		t.Errorf("text not substituted: %s", out)
 	}
@@ -122,7 +123,7 @@ func TestCommandRenderSubstitutesText(t *testing.T) {
 
 func TestCommandRejectsEmptyText(t *testing.T) {
 	cmd, _ := FindCommand("polish")
-	if _, err := cmd.Render("   \n  "); err == nil {
+	if _, err := cmd.Parts("   \n  ", ""); err == nil {
 		t.Error("expected an error for blank input")
 	}
 }

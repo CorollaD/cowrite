@@ -1306,6 +1306,7 @@ let providers = [], commands = [], aiCfg = null, voiceCfg = null;
 let pickedProvider = '', pickedVoiceProvider = '';
 let running = {};           // local providers found running, with their models
 let activeStream = null, activeJob = null, lastScope = null;
+let unfinished = false;     // the result shown is still being written, or broke off
 let summaryAccept = null;   // set by library.js
 
 for (const b of document.querySelectorAll('.dlg-tabs button')) {
@@ -2015,6 +2016,24 @@ async function insertIntoRich(range, md) {
   exec('insertHTML', out);
 }
 
+// Whether taking the result puts it in place of text in the article.
+const replaces = scope => Boolean(scope) && !scope.append && !scope.readonly && !scope.accept;
+
+// state is 'running', 'done', or 'partial' for a result that broke off. One
+// that is not whole may be added to the article but never replaces part of
+// it, or what the model did not get to would be deleted.
+function setResult(state, note = '') {
+  const insert = $('#resultInsert'), swap = replaces(lastScope);
+  unfinished = state !== 'done';
+  insert.disabled = state === 'running' && swap;
+  const copies = lastScope?.readonly || (state === 'partial' && swap);
+  insert.textContent = lastScope?.accept?.label || (copies ? T('复制') : T('采用'));
+  if (state === 'partial' && swap && resultText.textContent) {
+    note = [note, T('结果不完整，不会替换原文，只能复制。')].filter(Boolean).join('\n');
+  }
+  $('#resultNote').textContent = note;
+}
+
 // opts: instruction for the edit command, a skill to apply, and accept,
 // { label, run }, for what taking the result does instead of the usual.
 async function runCommand(id, opts = {}) {
@@ -2031,8 +2050,8 @@ async function runCommand(id, opts = {}) {
   scope.accept = opts.accept || (id === 'summary' && current && !current.outside ? summaryAccept : null);
 
   resultTitle.textContent = cmd.label + T(' 生成中…');
-  $('#resultInsert').textContent = scope.accept?.label || (scope.readonly ? T('复制') : T('采用'));
   resultText.textContent = '';
+  setResult('running');
   resultEl.classList.add('show');
 
   try {
@@ -2053,16 +2072,17 @@ async function runCommand(id, opts = {}) {
     es.addEventListener('approve', e => approveTool(JSON.parse(e.data)));
     es.addEventListener('done', () => {
       resultTitle.textContent = cmd.label;
+      setResult('done');
       es.close(); activeStream = null; activeJob = null;
     });
     es.addEventListener('error', e => {
-      resultTitle.textContent = cmd.label + T(' 失败');
-      if (e.data) resultText.textContent += '\n\n[' + fromServer(e.data) + ']';
+      resultTitle.textContent = cmd.label + (resultText.textContent ? T(' 没写完') : T(' 失败'));
+      setResult('partial', e.data ? fromServer(e.data) : T('连接断开'));
       es.close(); activeStream = null; activeJob = null;
     });
   } catch (err) {
     resultTitle.textContent = cmd.label + T(' 失败');
-    resultText.textContent = err.message;
+    setResult('partial', err.message);
   }
 }
 
@@ -2075,7 +2095,13 @@ function stopStream() {
   if (activeJob) { api('DELETE', `/ai/stream/${activeJob}`).catch(() => {}); activeJob = null; }
 }
 
-$('#resultStop').onclick = () => { stopStream(); resultTitle.textContent = T('已停止'); };
+$('#resultStop').onclick = () => {
+  if (!activeStream) return;
+  stopStream();
+  resultTitle.textContent = T('已停止');
+  resultText.style.opacity = '';
+  setResult('partial');
+};
 $('#resultDismiss').onclick = closeResult;
 
 function closeResult() {
@@ -2090,6 +2116,7 @@ $('#resultInsert').onclick = async () => {
   stopStream();
   const out = resultText.textContent;
   if (!out || !lastScope) return;
+  const partial = unfinished && replaces(lastScope);
   if (lastScope.accept) {
     const { accept } = lastScope;
     closeResult();
@@ -2099,12 +2126,19 @@ $('#resultInsert').onclick = async () => {
 
   // Titles and summaries describe the article; replacing the body with
   // them would destroy the post. A rich-text range is only good while the
-  // text it points into is still on the page.
-  const lost = lastScope.range && (mode !== 'rich' || lastScope.stale);
-  if (lastScope.readonly || lost) {
+  // text it points into is still on the page. A long article takes minutes,
+  // and what was written in it meanwhile must not be replaced either.
+  let lost = lastScope.range && (mode !== 'rich' || lastScope.stale);
+  if (!lastScope.range && replaces(lastScope)) {
+    const scope = lastScope;
+    await syncRichToEditor();
+    if (lastScope !== scope) return;
+    lost = editor.value.slice(scope.start, scope.end) !== scope.text;
+  }
+  if (lastScope.readonly || partial || lost) {
     try {
       await navigator.clipboard.writeText(out);
-      toast(lost ? T('原来的位置已经变了，结果已复制到剪贴板') : T('已复制到剪贴板'));
+      toast(partial ? T('已复制到剪贴板') : lost ? T('原来的位置已经变了，结果已复制到剪贴板') : T('已复制到剪贴板'));
     } catch {
       toast(T('请手动复制上面的内容'));
       return;
@@ -2225,9 +2259,10 @@ async function startRecording() {
     micBtn.classList.add('rec');
     setStatus(T('录音中…'));
 
+    closeResult();
     resultTitle.textContent = T('听写中…');
-    $('#resultInsert').textContent = T('采用');
     resultText.textContent = '';
+    setResult('running');
     resultText.style.opacity = '.55';
     rawToggle.style.display = 'none';
     rawText.classList.remove('show');
@@ -2303,6 +2338,7 @@ async function finishRecording() {
   const picked = selectionScope();
   const sel = picked?.text || '';
   lastScope = picked || cursorScope();
+  setResult('running');
 
   const fd = new FormData();
   fd.append('transcript', transcript);
@@ -2317,6 +2353,7 @@ async function finishRecording() {
     resultTitle.textContent = T('整理失败，已保留原始转写');
     resultText.textContent = transcript;
     resultText.style.opacity = '';
+    setResult('partial', err.message);
     return;
   }
 
@@ -2324,6 +2361,7 @@ async function finishRecording() {
     resultTitle.textContent = T('转写结果（未整理）');
     resultText.textContent = r.raw || transcript;
     resultText.style.opacity = '';
+    setResult('done');
     return;
   }
 
@@ -2356,13 +2394,22 @@ function streamCleanup(r, transcript) {
   es.addEventListener('done', () => {
     resultText.style.opacity = '';
     resultTitle.textContent = r.instruction ? T('语音指令结果') : T('语音整理');
+    setResult('done');
     es.close(); activeStream = null; activeJob = null;
   });
-  es.addEventListener('error', () => {
-    // Cleanup failed, but the transcript is good: show it rather than
-    // losing what was just said.
-    resultTitle.textContent = T('整理失败，已保留原始转写');
-    if (!resultText.textContent) resultText.textContent = transcript;
+  es.addEventListener('error', e => {
+    const why = e.data ? fromServer(e.data) : T('连接断开');
+    if (r.instruction) {
+      resultTitle.textContent = T('语音指令结果') + (first ? T(' 失败') : T(' 没写完'));
+      if (first) resultText.textContent = '';
+      setResult('partial', why);
+    } else {
+      // Cleanup failed, but the transcript is good: show it rather than
+      // losing what was just said.
+      resultTitle.textContent = T('整理失败，已保留原始转写');
+      resultText.textContent = transcript;
+      setResult('done', why);
+    }
     resultText.style.opacity = '';
     es.close(); activeStream = null; activeJob = null;
   });
@@ -2380,13 +2427,13 @@ async function sendAudio(blob) {
   if (sel) fd.append('selection', sel);
 
   resultTitle.textContent = T('转写中…');
-  $('#resultInsert').textContent = T('采用');
   resultText.textContent = '';
   rawText.textContent = '';
   rawText.classList.remove('show');
   rawToggle.style.display = 'none';
   resultEl.classList.add('show');
   lastScope = picked || cursorScope();
+  setResult('running');
 
   let r;
   try {
@@ -2395,7 +2442,7 @@ async function sendAudio(blob) {
     if (!res.ok) throw new Error(fromServer(r.error) || res.statusText);
   } catch (err) {
     resultTitle.textContent = T('转写失败');
-    resultText.textContent = err.message;
+    setResult('partial', err.message);
     setStatus(T('转写失败'), true);
     return;
   }
@@ -2416,6 +2463,7 @@ async function sendAudio(blob) {
   if (!r.jobId) {
     resultTitle.textContent = T('转写结果（未整理）');
     resultText.textContent = r.raw;
+    setResult('done');
     return;
   }
 
