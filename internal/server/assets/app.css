@@ -159,9 +159,8 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 }
 #postCount { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
 #listView { display: flex; gap: 2px; }
-#newFolder { margin-left: auto; margin-right: 2px; }
-:is(#listView button, #newFolder) { width: 26px; height: 24px; border-radius: 6px; }
-:is(#listView, #newFolder) .ico { width: 14px; height: 14px; }
+#listView button { width: 26px; height: 24px; border-radius: 6px; }
+#listView .ico { width: 14px; height: 14px; }
 #listView [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
 #folders { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 16px 8px; }
 #folders[hidden], body.tree #folders { display: none; }
@@ -209,17 +208,27 @@ body.dropping::after {
 .item:hover .item-del { opacity: 1; }
 .item-del:hover { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
 
-/* Tree view: one line per directory or article, indented by depth. */
+/* Tree view: one line per folder or article, indented by depth. The arrow
+   to expand a row takes the place of its icon under the pointer. */
 .dir { position: relative; }
-.dir-name {
-  width: 100%; height: 30px; gap: 6px; justify-content: flex-start;
-  padding: 0 10px 0 calc(6px + var(--depth) * 14px);
-}
-.dir-name .ico { width: 15px; height: 15px; color: var(--muted); }
-.dir-name .chev { width: 12px; height: 12px; stroke-width: 2.2; transition: transform .12s; }
-.dir-name[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.dir-name { position: relative; width: 100%; height: 30px; justify-content: flex-start; padding: 0 10px 0 calc(32px + var(--depth) * 14px); }
 .dir-name .n { overflow: hidden; text-overflow: ellipsis; }
-.dir-name .c { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#list .fold {
+  position: absolute; left: calc(7px + var(--depth) * 14px); top: 50%; translate: 0 -50%;
+  width: 22px; height: 22px; padding: 0; border-radius: 4px; display: grid; place-items: center; color: var(--muted);
+}
+#list .fold .ico { grid-area: 1 / 1; width: 15px; height: 15px; }
+#list .chev { width: 12px; height: 12px; stroke-width: 2.2; transition: transform .12s; }
+#list [aria-expanded="true"] .chev { transform: rotate(90deg); }
+#list .fold .chev { opacity: 0; }
+#list .fold .kind { transform: none; }
+#list :is(.dir, .item):is(:hover, :focus-visible, :focus-within) .fold.can .chev { opacity: 1; }
+#list :is(.dir, .item):is(:hover, :focus-visible, :focus-within) .fold.can .kind { opacity: 0; }
+#list :is(button.fold:hover, .dir-name:hover .fold) { background: var(--hover); }
+@media (hover: none) {
+  #list .fold.can .chev, .dir-acts { opacity: 1; }
+  #list .fold.can .kind { opacity: 0; }
+}
 .item-del:focus-visible { opacity: 1; }
 .dir-acts {
   position: absolute; right: 6px; top: 3px; display: flex; opacity: 0;
@@ -227,27 +236,28 @@ body.dropping::after {
 }
 .dir-acts button { width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--muted); font-size: 15px; }
 .dir-acts button:hover { color: var(--text); }
-:is(.dir, .item):hover .dir-acts, .dir-acts:focus-within { opacity: 1; }
-.dir:hover .c, .dir:focus-within .c { visibility: hidden; }
+.dir-acts .ico { width: 14px; height: 14px; }
+:is(.dir, .item):hover .dir-acts, .dir-acts:focus-within, .sect.own .dir-acts { opacity: 1; }
+.dir:is(:hover, :focus-within):not(.sect) .dir-name { padding-right: 60px; }
+.sect:not(:first-child) { margin-top: 12px; }
+.sect .dir-name { height: 28px; gap: 5px; padding: 0 86px 0 12px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.sect .dir-acts { top: 2px; }
+#list .sect .chev { flex: none; opacity: 0; }
+#list .sect:is(:hover, :focus-within) .chev, #list .sect [aria-expanded="false"] .chev { opacity: 1; }
+.tree-hint { height: 28px; line-height: 28px; padding-left: calc(33px + var(--depth) * 14px); font-size: 12.5px; color: var(--muted); }
+.tree-new { width: 100%; height: 30px; margin-top: 12px; font-size: 12.5px; justify-content: flex-start; gap: 9px; padding: 0 10px; color: var(--muted); }
+.tree-new .ico { width: 15px; height: 15px; }
+.sect:is(.drop-before, .drop-after)::after { left: 8px; }
 #list.drop, .drop-into { background: var(--tint); border-radius: 8px; }
 /* Where a dragged row will land, indented to the level it will be at. */
 .drop-before::after, .drop-after::after {
   content: ''; position: absolute; z-index: 2; right: 6px; height: 2px; border-radius: 2px;
-  left: calc(24px + (var(--depth) + var(--deeper, 0)) * 14px); background: var(--accent); pointer-events: none;
+  left: calc(10px + (var(--depth) + var(--deeper, 0)) * 14px); background: var(--accent); pointer-events: none;
 }
 .drop-before::after { top: -1px; }
 .drop-after::after { bottom: -1px; }
-.tree-head { padding: 10px 12px 4px; font-size: 12px; color: var(--muted); }
-.item[style*="--depth"] { padding: 4px 32px 4px calc(45px + var(--depth) * 14px); margin: 0; }
+.item[style*="--depth"] { padding: 4px 32px 4px calc(32px + var(--depth) * 14px); margin: 0; }
 .item[style*="--depth"]:not(.active) .t { font-weight: 400; }
-.item[data-key] > .ico {
-  position: absolute; left: calc(24px + var(--depth) * 14px); top: 50%; translate: 0 -50%;
-  width: 15px; height: 15px; color: var(--muted);
-}
-.item[data-key] > .fold {
-  position: absolute; left: calc(3px + var(--depth) * 14px); top: 50%; translate: 0 -50%;
-  width: 18px; height: 22px; padding: 0; border-radius: 4px; color: var(--text);
-}
 .item[data-key]:is(:hover, :focus-within) { padding-right: 60px; }
 .item[style*="--depth"] .m { display: none; }
 
@@ -800,6 +810,13 @@ button.pcard {
   transition: opacity .2s, transform .2s;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+#toast.show.acts { pointer-events: auto; }
+#toast button { height: 24px; margin: -4px -8px -4px 10px; padding: 0 8px; border-radius: 4px; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; background: none; }
+#nameBox { padding: 4px; }
+#nameBox input {
+  display: block; width: 100%; height: 30px; padding: 0 9px; border: 0; border-radius: 5px;
+  background: var(--sunken); color: inherit; font: inherit; font-size: 13.5px; outline: none;
+}
 .warn { color: var(--red); }
 
 /* ---- Menus -------------------------------------------------------- */
@@ -1041,6 +1058,8 @@ body:not(.editing) #desk { display: none; }
 
 #trashList { max-height: 50vh; overflow-y: auto; }
 .trash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.trash-row > .ico { width: 16px; height: 16px; flex: none; color: var(--muted); }
+#trashSearch { width: 100%; }
 .trash-row .txt { flex: 1; min-width: 0; }
 .trash-row .txt div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash-row .d { font-size: 12px; color: var(--muted); }

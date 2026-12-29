@@ -152,14 +152,13 @@ func TestFolders(t *testing.T) {
 		{"POST", "/api/folders/move", map[string]string{"path": "posts/专栏/空", "parent": "posts/专栏", "name": "改名"}},
 		{"POST", "/api/folders", map[string]string{"parent": "posts", "name": "专栏"}},
 		{"POST", "/api/folders", map[string]string{"parent": ".cowrite", "name": "x"}},
-		{"DELETE", "/api/folders", map[string]string{"path": "posts/专栏"}},
 		{"DELETE", "/api/folders", map[string]string{"path": "posts"}},
 	} {
 		if rec := e.do(c.method, c.path, c.body, nil); rec.Code != 400 {
 			t.Errorf("%s %s %v: %d", c.method, c.path, c.body, rec.Code)
 		}
 	}
-	e.must(204, "DELETE", "/api/folders", map[string]string{"path": "posts/专栏/空"})
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": "posts/专栏/空"})
 	if e.has("posts/专栏/空") || !e.has("posts/专栏/改名/a.md") {
 		t.Error("removed the wrong folder")
 	}

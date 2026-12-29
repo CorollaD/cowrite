@@ -110,15 +110,201 @@ func TestPagesDoNotAdoptFolders(t *testing.T) {
 	}
 }
 
-func TestDeletePageKeepsSubpages(t *testing.T) {
+func (e *testEnv) trash() []workspace.Trashed {
+	e.t.Helper()
+	return decode[[]workspace.Trashed](e.t, e.do("GET", "/api/trash", nil, nil))
+}
+
+func (e *testEnv) restore(id string) string {
+	e.t.Helper()
+	return decode[map[string]string](e.t, e.do("POST", "/api/trash/"+id+"/restore", nil, nil))["path"]
+}
+
+func TestDeletePageWithSubpages(t *testing.T) {
 	e := newTestEnv(t)
-	e.write("posts/a.md", "# 甲\n")
-	e.write("posts/a/b.md", "# 乙\n")
+	e.write("posts/a.md", "# 甲\n\n[乙](a/b.md)\n")
+	e.write("posts/a/b.md", "# 乙\n\n深处的字\n")
+	e.write("posts/a/b/c.md", "# 丙\n")
+	e.write("posts/z.md", "# 旁边\n")
 	e.sync()
-	e.must(200, "DELETE", "/api/posts/"+e.items()["甲"].ID+"?purge=1", nil)
-	if e.has("posts/a.md") || e.path("乙") != "posts/a/b.md" {
-		t.Error("deleting a page touched the pages under it")
+	before := e.items()
+	e.must(200, "DELETE", "/api/posts/"+before["甲"].ID+"?purge=1", nil)
+	list := e.trash()
+	if e.has("posts/a.md") || e.has("posts/a") || len(e.list()) != 1 || len(list) != 1 || list[0].Pages != 2 || list[0].Title != "甲" {
+		t.Fatalf("after deleting: %+v, %+v", e.items(), list)
 	}
+	if hits := e.must(200, "GET", "/api/search?q=深处", nil); strings.Contains(hits, "postId") {
+		t.Errorf("a deleted subpage is found: %s", hits)
+	}
+	if got := e.restore(list[0].ID); got != "posts/a.md" || len(e.trash()) != 0 {
+		t.Errorf("restored to %s", got)
+	}
+	for title, p := range before {
+		if now := e.items()[title]; now.ID != p.ID || now.Path != p.Path {
+			t.Errorf("%s came back as %+v", title, now)
+		}
+	}
+
+	// Its place is taken: it and what is under it get the same new name.
+	e.must(200, "DELETE", "/api/posts/"+before["甲"].ID+"?purge=1", nil)
+	e.write("posts/a/new.md", "# 新\n")
+	e.sync()
+	if got := e.restore(e.trash()[0].ID); got != "posts/a-2.md" || e.path("丙") != "posts/a-2/b/c.md" || e.path("新") != "posts/a/new.md" {
+		t.Errorf("restored to %s: %+v", got, e.items())
+	}
+}
+
+func TestDeleteFolder(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/书/a.md", "# 甲\n\n![](images/x.png)\n")
+	e.write("posts/书/images/x.png", "x")
+	e.write("posts/书/trashed.json", "{}")
+	e.write("posts/书/深/b.md", "# 乙\n")
+	e.write("posts/图/y.png", "y")
+	e.write("posts/top.md", "# 上\n\n![](图/y.png)\n")
+	e.sync()
+	before := e.items()
+	e.must(200, "PUT", "/api/posts/"+before["甲"].ID+"/title", map[string]string{"title": "新甲"})
+	e.refused("DELETE", "/api/folders", map[string]string{"path": "posts/图"})
+	e.refused("DELETE", "/api/folders", map[string]string{"path": "posts/没有"})
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": "posts/书"})
+	list := e.trash()
+	if e.has("posts/书") || len(e.list()) != 1 || len(list) != 1 || !list[0].Folder || list[0].Pages != 2 {
+		t.Fatalf("after deleting: %+v, %+v", e.items(), list)
+	}
+	if v := e.must(200, "GET", "/api/posts/"+before["乙"].ID+"/versions", nil); !strings.Contains(v, "manual") {
+		t.Errorf("no version kept: %s", v)
+	}
+	if text := e.must(200, "GET", "/api/trash/"+list[0].ID, nil); !strings.Contains(text, "深/b.md") {
+		t.Errorf("listing: %s", text)
+	}
+	if got := e.restore(list[0].ID); got != "posts/书" || !e.has("posts/书/images/x.png") || !e.has("posts/书/trashed.json") || e.items()["乙"].ID != before["乙"].ID {
+		t.Errorf("restored to %s: %+v", got, e.items())
+	}
+
+	// Not where it would become the pages under a page.
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": "posts/书"})
+	e.write("posts/书.md", "# 书页\n")
+	e.sync()
+	if got := e.restore(e.trash()[0].ID); got != "posts/书-2" {
+		t.Errorf("restored to %s", got)
+	}
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": "posts/书-2"})
+	e.must(204, "DELETE", "/api/trash/"+e.trash()[0].ID, nil)
+	if left, _ := os.ReadDir(filepath.Join(e.dir, ".cowrite", "trash")); len(left) != 0 {
+		t.Errorf("left in the trash: %v", left)
+	}
+
+	// The last article going does not take its folder along.
+	e.write("posts/夹/only.md", "# 独\n")
+	e.sync()
+	e.must(200, "DELETE", "/api/posts/"+e.items()["独"].ID+"?purge=1", nil)
+	if !e.has("posts/夹") {
+		t.Error("the folder is gone too")
+	}
+	e.must(201, "POST", "/api/folders", map[string]any{"parent": "posts", "name": "夹", "number": true})
+	if !e.has("posts/夹 2") {
+		t.Error("no numbered folder")
+	}
+}
+
+func TestSections(t *testing.T) {
+	e := newTestEnv(t)
+	want := func(names ...string) {
+		t.Helper()
+		if got := decode[[]string](t, e.do("GET", "/api/sections", nil, nil)); !slices.Equal(got, names) {
+			t.Errorf("sections: %v, want %v", got, names)
+		}
+	}
+	want()
+	for range 2 {
+		e.must(201, "POST", "/api/folders", map[string]any{"parent": "posts", "name": "工作", "number": true, "section": true})
+	}
+	e.write("posts/生活/a.md", "# 甲\n")
+	e.sync()
+	want("工作", "工作 2")
+	e.must(204, "PUT", "/api/sections", map[string]any{"names": []string{"工作", "生活", "工作 2"}})
+	for _, bad := range []string{"没有", "..", "生活/x", ".cowrite", "", "a.md"} {
+		e.refused("PUT", "/api/sections", map[string]any{"names": []string{bad}})
+	}
+	e.refused("PUT", "/api/sections", map[string]any{"names": []string{"工作", "工作"}})
+
+	// Renamed it stays one, and deleted it can come back to its place.
+	e.must(200, "POST", "/api/folders/move", map[string]string{"path": "posts/生活", "parent": "posts", "name": "日子"})
+	want("工作", "日子", "工作 2")
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": "posts/日子"})
+	want("工作", "工作 2")
+	e.write("posts/日子/b.md", "# 乙\n")
+	e.sync()
+	want("工作", "工作 2")
+	if got := e.restore(e.trash()[0].ID); got != "posts/日子-2" || e.path("甲") != "posts/日子-2/a.md" {
+		t.Errorf("restored to %s", got)
+	}
+	want("工作", "日子-2", "工作 2")
+
+	// Put into another folder, it is one no more.
+	e.must(200, "POST", "/api/folders/move", map[string]string{"path": "posts/工作 2", "parent": "posts/工作", "name": "工作 2"})
+	want("工作", "日子-2")
+}
+
+func TestDeleteInOpenedFolder(t *testing.T) {
+	e := newTestEnv(t)
+	dir := e.openFolder(map[string]string{
+		"sub/a.md": "# 甲\n", "sub/main.go": "package main", "sub/.git/x": "x",
+		"p.md": "# 页\n", "p/q.md": "# 下\n",
+	})
+	before := e.items()
+	e.must(204, "PUT", "/api/posts/"+before["甲"].ID+"/mark", map[string]any{"favorite": true})
+	e.must(200, "DELETE", "/api/folders", map[string]string{"path": filepath.Join(dir, "sub")})
+	e.must(200, "DELETE", "/api/posts/"+before["页"].ID+"?purge=1", nil)
+	list := e.trash()
+	if isThere(dir, "sub") || isThere(dir, "p") || len(e.list()) != 0 || len(list) != 2 {
+		t.Fatalf("after deleting: %+v, %+v", e.items(), list)
+	}
+	e.must(204, "DELETE", "/api/opened", map[string]string{"path": dir})
+	e.refused("POST", "/api/trash/"+list[0].ID+"/restore", nil)
+	e.open(dir)
+	for _, item := range list {
+		e.restore(item.ID)
+	}
+	if now := e.items(); !isThere(dir, "sub/main.go") || !isThere(dir, "sub/.git/x") || len(now) != 3 ||
+		now["甲"].ID != before["甲"].ID || !now["甲"].Favorite {
+		t.Errorf("restored: %+v", now)
+	}
+
+	// What holds the workspace, or something opened by itself, stays.
+	e.open(filepath.Join(dir, "sub"))
+	e.sync()
+	e.refused("DELETE", "/api/folders", map[string]string{"path": filepath.Join(dir, "sub")})
+}
+
+func TestRenameTitle(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a.md", "---\ntitle: 甲\nmine: keep\n---\n\n# 甲\n\n正文\n")
+	e.write("posts/b.md", "# 乙\n\n[甲](a.md)\n")
+	dir := e.openFolder(map[string]string{"c.md": "没有标题的正文\n", "d.md": "---\ntitle: 丁\n---\n\n正文\n"})
+	e.sync()
+	items := e.items()
+	rename := func(title, to string) {
+		t.Helper()
+		e.must(200, "PUT", "/api/posts/"+items[title].ID+"/title", map[string]string{"title": to})
+	}
+	rename("甲", "  新 名 ")
+	if got := readFile(t, e.dir, "posts/a.md"); !strings.Contains(got, "# 新 名\n\n正文") || !strings.Contains(got, "mine: keep") {
+		t.Errorf("renamed: %q", got)
+	}
+	if b := decode[postDetail](t, e.do("GET", "/api/posts/"+items["乙"].ID, nil, nil)); !strings.Contains(b.Body, "[新 名](a.md)") {
+		t.Errorf("link: %q", b.Body)
+	}
+	for title := range items {
+		if strings.HasPrefix(title, "没有标题") {
+			rename(title, "丙")
+		}
+	}
+	if got := readFile(t, dir, "c.md"); got != "# 丙\n\n没有标题的正文\n" {
+		t.Errorf("renamed opened file: %q", got)
+	}
+	e.refused("PUT", "/api/posts/"+items["丁"].ID+"/title", map[string]string{"title": "x"})
 }
 
 func TestOrder(t *testing.T) {

@@ -312,17 +312,46 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMakeFolder(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Parent, Name string }
+	var req struct {
+		Parent, Name string
+		Number       bool // with a number, if the name is taken
+		Section      bool // at the top level, beside the articles
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
-	path, err := s.ws.MakeFolder(req.Parent, req.Name)
+	path, err := s.ws.MakeFolder(req.Parent, req.Name, req.Number)
 	if err != nil {
 		s.failUser(w, "新建文件夹失败", err)
 		return
 	}
+	if req.Section {
+		if err := s.ws.SetSections(append(s.ws.Sections(), filepath.Base(path))); err != nil {
+			s.failUser(w, "新建文件夹失败", err)
+			return
+		}
+	}
 	writeJSON(w, http.StatusCreated, map[string]string{"path": path})
+}
+
+func (s *Server) handleListSections(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.ws.Sections())
+}
+
+func (s *Server) handleSetSections(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Names []string }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if err := s.ws.SetSections(req.Names); err != nil {
+		s.failUser(w, "保存失败", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRemoveFolder(w http.ResponseWriter, r *http.Request) {
@@ -333,11 +362,40 @@ func (s *Server) handleRemoveFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
-	if err := s.ws.RemoveFolder(req.Path); err != nil {
+	if dir, err := s.ws.Dir(req.Path); err == nil {
+		s.snapshotUnder(dir)
+	}
+	t, err := s.ws.TrashFolder(req.Path)
+	if err != nil {
 		s.failUser(w, "删除文件夹失败", err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if err := s.ix.Sync(); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex posts", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+// snapshotUnder keeps the text of the articles in a folder that is about to
+// be deleted, as is done for a single one.
+func (s *Server) snapshotUnder(dir string) {
+	known, err := s.db.AllPaths()
+	if err != nil {
+		s.log.Warn("snapshots before delete failed", "err", err)
+		return
+	}
+	for key, p := range known {
+		path := s.ws.Abs(key)
+		if rel, err := filepath.Rel(dir, path); p.DeletedAt != nil || err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if e, err := s.ws.Load(path); err == nil {
+			if _, err := s.history.Snapshot(p.ID, e.Post.Body, store.KindManual); err != nil {
+				s.log.Warn("snapshot before delete failed", "post", p.ID, "err", err)
+			}
+		}
+	}
 }
 
 func (s *Server) handleMoveFolder(w http.ResponseWriter, r *http.Request) {
@@ -391,7 +449,11 @@ func (s *Server) handleRestoreTrashed(w http.ResponseWriter, r *http.Request) {
 		s.failUser(w, "恢复失败", err)
 		return
 	}
-	out := map[string]string{}
+	out := map[string]string{"path": filepath.ToSlash(s.ws.Key(path))}
+	if err := s.ix.Sync(); err != nil { // for the others that came with it
+		s.fail(w, http.StatusInternalServerError, "文件已放回原处，但读取失败", err)
+		return
+	}
 	if s.ws.Includes(path) {
 		if err := s.ix.IndexFile(path); err != nil {
 			s.fail(w, http.StatusInternalServerError, "文件已放回原处，但读取失败", err)
@@ -447,6 +509,9 @@ func (s *Server) afterMove(moves []workspace.Moved, pages ...string) (relinked, 
 	}
 	if err := s.ws.MoveOrder(moves); err != nil {
 		s.log.Warn("order of pages not updated", "err", err)
+	}
+	if err := s.ws.MoveSections(moves); err != nil {
+		s.log.Warn("sections not updated", "err", err)
 	}
 	// The files are where they were asked to be, so what goes wrong with a
 	// link is reported but does not make the move a failure.

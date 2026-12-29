@@ -207,7 +207,9 @@ func TestMoveOpenedRefusals(t *testing.T) {
 	e.refused("POST", "/api/folders/move", map[string]string{"path": filepath.Join(dir, "sub"), "parent": "posts", "name": "sub"})
 	e.refused("POST", "/api/folders/move", map[string]string{"path": away, "parent": dir, "name": "x"})
 	e.refused("DELETE", "/api/folders", map[string]string{"path": dir})
-	e.refused("DELETE", "/api/folders", map[string]string{"path": filepath.Join(dir, "sub")})
+	e.refused("DELETE", "/api/folders", map[string]string{"path": filepath.Join(dir, "out")})
+	e.refused("DELETE", "/api/folders", map[string]string{"path": away})
+	e.refused("DELETE", "/api/posts/"+items["链"].ID+"?purge=1", nil)
 	e.refused("POST", "/api/folders", map[string]string{"parent": away, "name": "x"})
 	if !isThere(dir, "a.md") || !isThere(dir, "sub/b.md") || !isThere(dir, "link.md") || !e.has("posts/p.md") {
 		t.Error("a refused move moved something")

@@ -151,7 +151,7 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "自带的模板不能删除", nil)
 		return
 	}
-	if err := s.ws.Trash(filepath.Join(s.templatesDir(), req.Name+".md"), "模板："+req.Name); err != nil {
+	if _, err := s.ws.Trash(filepath.Join(s.templatesDir(), req.Name+".md"), "模板："+req.Name); err != nil {
 		s.failUser(w, "删除模板失败", err)
 		return
 	}

@@ -363,10 +363,12 @@ async function refreshList() {
   // Saving refreshes the list, which must not replace search results.
   const q = searchEl.value;
   if (q.trim()) return runSearch(q);
-  const [posts, folders, arranged] = await Promise.all([
+  const [posts, folders, arranged, atTop] = await Promise.all([
     api('GET', '/posts'), api('GET', '/folders').catch(() => []), api('GET', '/order').catch(() => ({})),
+    api('GET', '/sections').catch(() => []),
   ]);
   allPosts = posts;
+  sections = atTop;
   // Moved, it is somewhere else now, which links in it go by.
   const here = posts.find(p => p.id === current?.id);
   if (here) current.path = here.path;
@@ -413,11 +415,12 @@ function postItem(p) {
 
 let listView = localStorage.getItem('cw.list') === 'recent' ? 'recent' : 'tree';
 let openedFolders = [];   // [{ path, name }], opened from outside the workspace
+let sections = [];        // names of the folders shown beside the articles
 let treePosts = [];       // what the tree was last drawn from
 let scrollToActive = false;
 
-// Which directories are expanded, by path. One not listed is collapsed,
-// except the top ones.
+// What is expanded, by path. What is not listed is collapsed, except the
+// sections.
 let treeOpen = null;
 try { treeOpen = JSON.parse(localStorage.getItem('cw.tree')); } catch { /* start afresh */ }
 let treeUntouched = !treeOpen || typeof treeOpen !== 'object';
@@ -425,11 +428,14 @@ if (treeUntouched) treeOpen = {};
 
 const POSTS_ROOT = 'posts';
 const LOOSE_ROOT = '';    // files opened one by one, which have no folder here
+const FAVORITES = '*';    // the section of favorites, which is no folder
 const byName = new Intl.Collator('zh-CN', { numeric: true }).compare;
 
 // The directories a post is shown under, outermost first.
 function treePath(p) {
   let root = { path: POSTS_ROOT, name: T('我的文章') };
+  const section = sections.find(name => inFolder(p, `${POSTS_ROOT}/${name}`));
+  if (section !== undefined) root = { path: `${POSTS_ROOT}/${section}`, name: section };
   if (p.outside) {
     // Of opened folders that contain each other, the innermost.
     root = openedFolders.filter(f => inFolder(p, f.path))
@@ -463,10 +469,11 @@ const dirTitle = d => { const p = pageAt(d.path); return p ? p.title || T('无�
 function buildTree(posts) {
   const roots = new Map();
   const nodeIn = (siblings, { path, name }) => {
-    if (!siblings.has(path)) siblings.set(path, { path, name, dirs: new Map(), posts: [], count: 0 });
+    if (!siblings.has(path)) siblings.set(path, { path, name, dirs: new Map(), posts: [] });
     return siblings.get(path);
   };
   nodeIn(roots, { path: POSTS_ROOT, name: T('我的文章') });
+  for (const name of sections) nodeIn(roots, { path: `${POSTS_ROOT}/${name}`, name });
   for (const path of emptyFolders) {
     let siblings = roots;
     const outside = path !== POSTS_ROOT && !path.startsWith(POSTS_ROOT + '/');
@@ -477,15 +484,12 @@ function buildTree(posts) {
     let siblings = roots, node;
     for (const dir of treePath(p)) {
       node = nodeIn(siblings, dir);
-      node.count++;
       siblings = node.dirs;
     }
     node.posts.push(p);
   }
   return [...roots.values()];
 }
-
-const isExpanded = (path, depth) => treeOpen[path] ?? depth === 0;
 
 // The rows in a directory, in order: folders, and pages with what is
 // under them.
@@ -506,6 +510,8 @@ function contentsOf(node) {
   drawnNames.set(node.path, rows.map(r => r.name));
   return rows;
 }
+
+const isSection = path => sections.some(name => path === `${POSTS_ROOT}/${name}`);
 
 function setExpanded(path, on) {
   treeUntouched = false;
@@ -541,40 +547,42 @@ function renderTree(posts) {
   drawnNames = new Map();
   const rows = [];
   const addContents = (node, depth) => {
-    for (const item of contentsOf(node)) {
-      if (!item.post) {
-        addDir(item.node, depth, node.path);
-        continue;
-      }
-      const under = item.node && (item.node.posts.length || item.node.dirs.size) ? item.node : null;
-      const expanded = under && (treeOpen[item.path] ?? false);
-      rows.push(pageRow(item, depth, node.path, under, expanded));
-      if (expanded) addContents(under, depth + 1);
+    const items = contentsOf(node);
+    for (const item of items) {
+      const expanded = treeOpen[item.path] ?? false;
+      const holds = item.node && (item.node.posts.length || item.node.dirs.size);
+      if (item.post) rows.push(pageRow(item, depth, node.path, holds || !item.post.outside, expanded));
+      else rows.push(dirRow(item, depth, node.path, expanded));
+      if (!expanded) continue;
+      if (holds) addContents(item.node, depth + 1);
+      else if (!item.post?.outside) rows.push(hintRow(item.post ? T('没有子页面') : T('还没有内容'), depth + 1));
     }
+    return items.length;
   };
-  const addDir = (node, depth, parent) => {
-    const expanded = isExpanded(node.path, depth);
-    const row = dirRow(node, depth, expanded);
-    row.dataset.key = node.path;
-    if (parent !== undefined) Object.assign(row.dataset, { dir: parent, name: node.name });
-    rows.push(row);
-    if (expanded) addContents(node, depth + 1);
+  const addSection = (key, name, fill) => {
+    const expanded = treeOpen[key] ?? true;
+    rows.push(sectionRow(key, name, expanded));
+    if (expanded) fill();
   };
   const favorites = posts.filter(p => p.favorite);
   if (favorites.length) {
-    rows.push(sectionRow(T('收藏')));
-    for (const p of favorites) {
-      const el = postItem(p);
-      el.style.setProperty('--depth', -1);
-      el.classList.add('fav');
-      rows.push(el);
-    }
-    rows.push(sectionRow(T('目录')));
+    addSection(FAVORITES, T('收藏'), () => {
+      for (const p of favorites) {
+        const el = postItem(p);
+        el.style.setProperty('--depth', 0);
+        el.classList.add('fav');
+        el.insertAdjacentHTML('afterbegin', foldSlot('span', 'file', false));
+        rows.push(el);
+      }
+    });
   }
-  const roots = buildTree(posts);
-  // On its own, the top level needs no heading.
-  if (roots.length === 1) addContents(roots[0], 0);
-  else for (const root of roots) addDir(root, 0);
+  const roots = buildTree(posts), own = 1 + sections.length;
+  roots.forEach((root, i) => {
+    addSection(root.path, root.name, () => {
+      if (!addContents(root, 0)) rows.push(hintRow(T('还没有内容'), 0));
+    });
+    if (i === own - 1) rows.push(newRow());
+  });
   listEl.replaceChildren(...rows);
 
   if (focused !== undefined) {
@@ -588,14 +596,57 @@ function renderTree(posts) {
   }
 }
 
-function sectionRow(text) {
+// The icon of a row, which turns into the arrow to expand it under the
+// pointer.
+const foldSlot = (tag, kind, can) => `<${tag} class="fold${can ? ' can' : ''}"${tag === 'button' ? ' type="button"' : ''}>
+  <svg class="ico kind"><use href="#i-${kind}"/></svg>${can ? '<svg class="ico chev"><use href="#i-chevron"/></svg>' : ''}</${tag}>`;
+const act = (name, title, html) => `<button type="button" data-act="${name}" title="${title}">${html}</button>`;
+
+function toggleRow(path, expanded) {
+  setExpanded(path, !expanded);
+  renderTree(treePosts);
+}
+
+// The heading of a section: the favorites, the articles, a folder beside
+// them, an opened folder.
+function sectionRow(key, name, expanded) {
   const el = document.createElement('div');
-  el.className = 'tree-head';
+  el.className = 'dir sect';
+  el.dataset.key = key;
+  el.innerHTML = '<button type="button" class="dir-name"><span class="n"></span><svg class="ico chev"><use href="#i-chevron"/></svg></button>';
+  el.querySelector('.n').textContent = name;
+  const btn = el.querySelector('.dir-name');
+  btn.setAttribute('aria-expanded', expanded);
+  btn.onclick = () => toggleRow(key, expanded);
+  if (key === FAVORITES || key === LOOSE_ROOT) return el;
+  el.dataset.path = btn.title = key;
+  if (key === POSTS_ROOT || isSection(key)) el.classList.add('own');
+  el.draggable = isSection(key);
+  // Handled in library.js, as for the rows below.
+  el.insertAdjacentHTML('beforeend', `<span class="dir-acts">${act('menu', T('更多操作'), '⋯')}${
+    act('folder', T('新建文件夹'), '<svg class="ico"><use href="#i-folder-plus"/></svg>')}${act('new', T('新建文章'), '+')}</span>`);
+  return el;
+}
+
+function hintRow(text, depth) {
+  const el = document.createElement('div');
+  el.className = 'tree-hint';
+  el.style.setProperty('--depth', depth);
   el.textContent = text;
   return el;
 }
 
-function pageRow({ name, path, post }, depth, dir, under, expanded) {
+function newRow() {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'tree-new';
+  el.dataset.act = 'add';
+  el.innerHTML = '<svg class="ico"><use href="#i-plus"/></svg>';
+  el.append(T('新建一级目录'));
+  return el;
+}
+
+function pageRow({ name, path, post }, depth, dir, can, expanded) {
   const el = postItem(post);
   el.style.setProperty('--depth', depth);
   Object.assign(el.dataset, { dir, name, key: path });
@@ -604,55 +655,32 @@ function pageRow({ name, path, post }, depth, dir, under, expanded) {
   el.title = `${post.path}\n${el.querySelector('.m').textContent}`;
   el.onclick = e => { if (!e.target.closest('button')) open(post.id); };
   el.onkeydown = e => { if (e.key === 'Enter' && e.target === el) open(post.id); };
-  el.insertAdjacentHTML('afterbegin', '<svg class="ico"><use href="#i-file"/></svg>');
-  if (under) {
-    el.insertAdjacentHTML('afterbegin',
-      '<button type="button" class="fold"><svg class="ico"><use href="#i-chevron"/></svg></button>');
+  el.insertAdjacentHTML('afterbegin', foldSlot(can ? 'button' : 'span', 'file', can));
+  if (can) {
     const b = el.querySelector('.fold');
     b.title = expanded ? T('收起子页面') : T('展开子页面');
     b.setAttribute('aria-expanded', expanded);
-    b.onclick = () => { setExpanded(path, !expanded); renderTree(treePosts); };
+    b.onclick = () => toggleRow(path, expanded);
   }
-  // Handled in library.js.
   el.querySelector('.item-del').remove();
-  el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
-    <button type="button" data-act="menu" title="${T('更多操作')}">⋯</button>
-    ${post.outside ? '' : `<button type="button" data-act="new" title="${T('新建子页面')}">+</button>`}</span>`);
+  el.insertAdjacentHTML('beforeend', `<span class="dir-acts">${act('menu', T('更多操作'), '⋯')}${
+    post.outside ? '' : act('new', T('新建子页面'), '+')}</span>`);
   return el;
 }
 
-function dirRow(node, depth, expanded) {
+function dirRow({ name, path }, depth, dir, expanded) {
   const el = document.createElement('div');
   el.className = 'dir';
-  el.dataset.path = node.path;
+  Object.assign(el.dataset, { path, key: path, dir, name });
   el.style.setProperty('--depth', depth);
-  el.innerHTML = `<button type="button" class="dir-name">
-    <svg class="ico chev"><use href="#i-chevron"/></svg><svg class="ico"><use href="#i-folder"/></svg>
-    <span class="n"></span><span class="c"></span></button>`;
-  el.querySelector('.n').textContent = node.name;
-  el.querySelector('.c').textContent = node.count;
+  el.draggable = true;
+  el.innerHTML = `<button type="button" class="dir-name">${foldSlot('span', 'folder', true)}<span class="n"></span></button>
+    <span class="dir-acts">${act('menu', T('更多操作'), '⋯')}${act('new', T('在这里新建文章'), '+')}</span>`;
+  el.querySelector('.n').textContent = name;
   const btn = el.querySelector('.dir-name');
-  btn.title = node.path || node.name;
+  btn.title = path;
   btn.setAttribute('aria-expanded', expanded);
-  btn.onclick = () => {
-    setExpanded(node.path, !expanded);
-    renderTree(treePosts);
-  };
-  // Handled in library.js.
-  if (node.path !== LOOSE_ROOT) {
-    el.draggable = !node.opened && node.path !== POSTS_ROOT;
-    el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
-      <button type="button" data-act="menu" title="${T('更多操作')}">⋯</button>
-      <button type="button" data-act="new" title="${T('在这里新建文章')}">+</button></span>`);
-  }
-  if (node.opened) {
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.textContent = '×';
-    close.title = T('关闭文件夹（文件不会删除）');
-    close.onclick = () => closeFolder(node.opened);
-    el.querySelector('.dir-acts').append(close);
-  }
+  btn.onclick = () => toggleRow(path, expanded);
   return el;
 }
 
@@ -689,33 +717,77 @@ function leaveArticle() {
   emit('left');
 }
 
-async function deletePost(p) {
-  const name = p.title || T('无标题');
+// Takes an article off the list, leaving its file.
+async function hidePost(p) {
   const under = allPosts.filter(o => treePath(o).some(d => d.path === subDir(p))).length;
-  const kept = under ? T`\n它下面的 ${under} 个子页面会留下，放在同名文件夹里。` : '';
-  const choice = p.outside ? await ask(T`从列表移除「${name}」`,
-    T`文件保留在 ${p.path}，不会删除。` + kept, [
+  if (await ask(T`从列表移除「${p.title || T('无标题')}」`,
+    (p.outside ? T`文件保留在 ${p.path}，不会删除。` : T`文件保留在 ${p.path}，以后编辑它会重新出现。`) +
+    (under ? T`\n它下面的 ${under} 个子页面会留下，放在同名文件夹里。` : ''), [
       ['cancel', T('取消')], ['hide', T('从列表移除'), 'primary'],
-    ]) : await ask(T`删除「${name}」`,
-    T`只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
-    T('删除：移到回收站，可以从那里恢复。') + kept, [
-      ['cancel', T('取消')], ['hide', T('只从列表移除')], ['purge', T('删除'), 'primary'],
-    ]);
-  if (choice !== 'hide' && choice !== 'purge') return;
-  const purge = choice === 'purge';
-  const isOpen = current?.id === p.id;
+    ]) !== 'hide') return;
   // The file is being kept, so what was just typed belongs in it.
-  if (isOpen && !purge && !await flush()) return;
+  if (current?.id === p.id && !await flush()) return;
   await saveQueue;
   try {
-    await api('DELETE', `/posts/${p.id}${purge ? '?purge=1' : ''}`);
+    await api('DELETE', `/posts/${p.id}`);
   } catch (err) {
     toast(T('删除失败：') + err.message);
     return;
   }
-  if (isOpen && current?.id === p.id) leaveArticle();
+  if (current?.id === p.id) leaveArticle();
   await refreshList();
-  toast(purge ? T('已移到回收站') : T('已从列表移除，文件仍在'));
+  toast(T('已从列表移除，文件仍在'));
+}
+
+// Moves an article to the trash, with the pages under it.
+async function deletePost(p) {
+  if (treePath(p)[0].path === LOOSE_ROOT) return hidePost(p);
+  const dir = subDir(p), name = p.title || T('无标题');
+  const under = allPosts.filter(o => inFolder(o, dir)).length;
+  if (p.outside && await ask(T`删除「${name}」`, T('磁盘上的原文件会移到 cowrite 的回收站，可以从那里恢复。') +
+    (under ? T`\n它下面的 ${under} 个子页面，和同名文件夹里的其他文件一起移走。` : ''), [
+      ['cancel', T('取消')], ['delete', T('删除'), 'primary'],
+    ]) !== 'delete') return;
+  await discard(c => c.id === p.id || inFolder(c, dir), name,
+    async () => (await api('DELETE', `/posts/${p.id}?purge=1`)).trashed);
+}
+
+async function deleteFolder(path, name) {
+  if (path !== POSTS_ROOT && !path.startsWith(POSTS_ROOT + '/') && await ask(T`删除「${name}」`,
+    T('磁盘上的这个文件夹会移到 cowrite 的回收站，连同里面的所有文件，包括这里没有列出的。可以从回收站恢复。'), [
+      ['cancel', T('取消')], ['delete', T('删除'), 'primary'],
+    ]) !== 'delete') return;
+  await discard(c => inFolder(c, path), name, () => api('DELETE', '/folders', { path }));
+}
+
+// Has something moved to the trash by a request to the server, and offers
+// to put it back. holds tells whether an article is part of it.
+async function discard(holds, name, request) {
+  const was = current && holds(current) ? current : null;
+  // What was just typed goes along, to be there if it is put back.
+  if (was && !await flushOrDiscard()) return;
+  await saveQueue;
+  let gone;
+  try {
+    gone = await request();
+  } catch (err) {
+    toast(T('删除失败：') + err.message);
+    return;
+  }
+  if (current && holds(current)) leaveArticle();
+  await refreshList();
+  if (!gone) return;
+  toast(gone.pages ? T`已把「${name}」和里面的 ${gone.pages} 篇移到回收站` : T`已把「${name}」移到回收站`, [T('撤销'), async () => {
+    try {
+      await api('POST', `/trash/${gone.id}/restore`);
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+    await refreshList();
+    if (was && !current && allPosts.some(p => p.id === was.id)) await open(was.id);
+    else toast(T('已恢复'));
+  }]);
 }
 
 let openSeq = 0;
@@ -1072,15 +1144,24 @@ async function renderPreview() {
 }
 
 let toastTimer = null;
-function toast(msg) {
+// action, if given, is [label, run] for a button.
+function toast(msg, action) {
   toastEl.textContent = msg;
+  toastEl.classList.toggle('acts', Boolean(action));
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action[0];
+    b.onclick = () => { toastEl.classList.remove('show', 'acts'); action[1](); };
+    toastEl.append(b);
+  }
   // Shown again each time, to be above a dialog that opened since.
   if (toastEl.matches(':popover-open')) toastEl.hidePopover();
   toastEl.showPopover();
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   // Long enough to read, for a message that explains something.
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), Math.max(1800, String(msg).length * 90));
+  toastTimer = setTimeout(() => toastEl.classList.remove('show', 'acts'), Math.max(action ? 10000 : 1800, String(msg).length * 90));
 }
 
 function handleEditorInput() {
@@ -2856,11 +2937,16 @@ events.addEventListener('change', async e => {
   const p = await api('GET', `/posts/${post.id}`);
   if (current !== post || p.hash === post.hash) return;
   if (dirty) return warn();   // typed while it was loading
-  post.hash = p.hash;
-  editor.value = p.body;
-  await afterLoad();
+  await showChanged(p);
   setStatus(T('已载入外部修改'));
 });
+
+// Shows the current article as it is on disk now.
+async function showChanged({ hash, body }) {
+  current.hash = hash;
+  editor.value = body;
+  await afterLoad();
+}
 
 // ---- 环境音 -------------------------------------------------------------
 
@@ -4262,9 +4348,9 @@ const loseScopeIn = nodes => {
 
 export {
   $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
-  open, newPost, flush, changeFile, moveFiles, refreshList, leaveArticle, deletePost, closeFolder,
+  open, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
-  current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
+  current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

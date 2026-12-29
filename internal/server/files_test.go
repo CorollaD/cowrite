@@ -77,7 +77,7 @@ func TestEditOpenedFileInPlace(t *testing.T) {
 		t.Error("mcp read it")
 	}
 
-	if rec := e.do("DELETE", "/api/posts/"+id+"?purge=1", nil, nil); rec.Code != http.StatusForbidden {
+	if rec := e.do("DELETE", "/api/posts/"+id+"?purge=1", nil, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("purge: %d", rec.Code)
 	}
 	if rec := e.do("DELETE", "/api/posts/"+id, nil, nil); rec.Code != http.StatusOK || len(e.list()) != 0 || len(e.ws.Opened()) != 0 {

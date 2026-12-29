@@ -3,7 +3,7 @@
 
 import * as app from './app.js';
 import { T, fromServer, locale } from './i18n.js';
-import { choose, el, icon, isMod, pointRect, showMenu, toggleSetting, widthHandle } from './ui.js';
+import { choose, el, icon, isMod, place, pointRect, showMenu, toggleSetting, widthHandle } from './ui.js';
 
 const { $, api, ask, askInput, hooks, listEl, toast, POSTS_ROOT } = app;
 const nameOf = path => path.split(/[\\/]/).pop();
@@ -64,7 +64,8 @@ const press = sel => () => $(sel).click();
 const COMMANDS = [
   [T('新建文章'), 'plus', 'new xinjian', () => app.newPost()],
   [T('从模板新建…'), 'file', 'template moban', () => chooseTemplate()],
-  [T('新建文件夹…'), 'folder', 'folder wenjianjia', () => makeFolder(POSTS_ROOT)],
+  [T('新建文件夹'), 'folder', 'folder wenjianjia', () => makeFolder(POSTS_ROOT)],
+  [T('新建一级目录'), 'folder', 'section mulu yiji', () => makeFolder(POSTS_ROOT, true)],
   [T('打开或导入…'), 'folder', 'open import daoru', press('#add')],
   [T('发布看板'), 'board', 'board kanban', () => showBoard()],
   [T('回收站'), 'trash', 'trash huishouzhan', () => showTrash()],
@@ -217,7 +218,7 @@ function newSubpage(p) {
   app.newPost(app.subDir(p));
 }
 
-async function renamePost(p) {
+async function renameFile(p) {
   const old = stem(nameOf(p.path));
   const name = await askInput(T('重命名文件（标题在正文里改）'), old);
   if (!name || name === old) return;
@@ -230,25 +231,76 @@ async function renamePost(p) {
   await app.refreshList();
 }
 
-async function makeFolder(parent) {
-  const name = await askInput(parent === POSTS_ROOT ? T('新建文件夹') : T`在「${lastLabel(parent)}」里新建文件夹`, T('新文件夹'));
-  if (!name) return;
+// The row of a page or a folder. An article is also among the favorites.
+const rowOf = key => listEl.querySelector(`[data-key="${CSS.escape(key)}"]`);
+
+// Asks for a name right where it is shown. Clicking elsewhere takes it as
+// well; only Escape does not.
+const nameBox = el('div', { id: 'nameBox', className: 'menu', popover: 'auto' });
+const nameInput = el('input', { type: 'text' });
+nameBox.append(nameInput);
+document.body.append(nameBox);
+let naming = null;
+function askName(row, value, run) {
+  row.scrollIntoView({ block: 'nearest' });
+  const r = row.getBoundingClientRect();
+  naming = { value, run };
+  nameInput.value = value;
+  nameBox.style.width = Math.max(200, r.width - 24) + 'px';
+  nameBox.showPopover();
+  place(nameBox, { left: r.left + 20, top: r.bottom, bottom: r.top }, { gap: -3 });
+  nameInput.focus();
+  nameInput.select();
+}
+nameInput.onkeydown = e => {
+  if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Escape') naming = null;
+  nameBox.hidePopover();
+};
+nameBox.addEventListener('beforetoggle', e => {
+  if (e.newState === 'open' || !naming) return;
+  const { value, run } = naming, name = nameInput.value.trim();
+  naming = null;
+  if (name && name !== value) run(name);
+});
+
+// Creates a folder at once, to be named where it appears.
+async function makeFolder(parent, section = false) {
   let made;
-  if (!await attempt(async () => { made = await api('POST', '/folders', { parent, name }); })) return;
+  if (!await attempt(async () => {
+    made = await api('POST', '/folders', { parent, name: section ? T('新目录') : T('新文件夹'), number: true, section });
+  })) return;
   // Show it, whatever the list was showing.
-  app.setExpanded(parent, true);
+  if (document.body.classList.contains('noside')) $('#sideToggle').click();
+  if (section) app.setExpanded(made.path, true);
+  else for (const d of app.treePath({ path: made.path, outside: !inPosts(made.path) })) app.setExpanded(d.path, true);
   app.applyListView('tree');
   app.searchEl.value = '';
   await app.refreshList();
-  const row = listEl.querySelector(`.dir[data-path="${CSS.escape(made.path)}"]`);
-  row?.scrollIntoView({ block: 'nearest' });
-  row?.querySelector('.dir-name').focus({ preventScroll: true });
+  const row = rowOf(made.path);
+  if (row) askName(row, nameOf(made.path), name => renameFolder(made.path, name));
 }
 $('#newFolder').onclick = () => makeFolder(POSTS_ROOT);
 
-async function renameFolder(path) {
-  const name = await askInput(T('重命名文件夹'), nameOf(path));
-  if (!name || name === nameOf(path)) return;
+// Which folders are shown beside the articles, and in what order.
+async function setSections(names) {
+  await attempt(() => api('PUT', '/sections', { names }));
+  await app.refreshList();
+}
+// Shows a folder at the top level, wherever it is now.
+async function toSection(path) {
+  let at = path;
+  if (parentOf(path) !== POSTS_ROOT && !await attempt(async () => {
+    at = (await app.moveFiles(() => api('POST', '/folders/move', { path, parent: POSTS_ROOT, name: nameOf(path) })))?.path;
+  }) || !at) return;
+  app.moveExpanded(path, at);
+  app.setExpanded(at, true);
+  await setSections([...app.sections, nameOf(at)]);
+}
+
+async function renameFolder(path, name) {
   if (!await attempt(async () => {
     const moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
     if (!moved) return;
@@ -258,8 +310,17 @@ async function renameFolder(path) {
   await app.refreshList();
 }
 
-async function removeFolder(path) {
-  if (await attempt(() => api('DELETE', '/folders', { path }))) await app.refreshList();
+// The tree shows titles, so that is what a page's name is.
+async function renamePost(p, title) {
+  const request = () => api('PUT', `/posts/${p.id}/title`, { title });
+  if (app.current?.id === p.id) {
+    await app.changeFile(async () => {
+      const changed = await request();
+      // Typed on meanwhile, the next save finds out and asks.
+      if (app.current?.id === p.id && !app.dirty) await app.showChanged(changed);
+    });
+  } else await attempt(request);
+  await app.refreshList();
 }
 
 async function favorite(p) {
@@ -268,57 +329,90 @@ async function favorite(p) {
   await app.refreshList();
 }
 
-function postMenu(p, rect) {
+function postMenu(p, rect, row) {
+  const loose = p.outside && !openedAt(slashed(p.path));
   showMenu(rect, [
     { label: T('打开'), icon: 'file', run: () => app.open(p.id) },
     { label: p.favorite ? T('取消收藏') : T('收藏'), icon: 'star', run: () => favorite(p) },
     null,
     ...(p.outside ? [] : [{ label: T('新建子页面'), icon: 'plus', run: () => newSubpage(p) }]),
     ...resetItem(app.subDir(p)),
-    { label: T('重命名文件…'), icon: 'pen', run: () => renamePost(p) },
+    { label: T('重命名'), icon: 'pen', run: () => askName(row, titleOf(p), title => renamePost(p, title)) },
+    { label: T('重命名文件…'), icon: 'pen', run: () => renameFile(p) },
     { label: T('移动到…'), icon: 'folder', run: () => moveTo(p) },
     null,
-    { label: p.outside ? T('从列表移除…') : T('删除…'), icon: 'trash', danger: true, run: () => app.deletePost(p) },
+    { label: T('从列表移除…'), icon: 'eraser', run: () => app.hidePost(p) },
+    ...(loose ? [] : [{ label: T('删除'), icon: 'trash', danger: true, run: () => app.deletePost(p) }]),
   ]);
 }
 
+const addItems = path => [
+  { label: T('新建文章'), icon: 'plus', run: () => app.newPost(path) },
+  { label: T('新建文件夹'), icon: 'folder-plus', run: () => makeFolder(path) },
+  { label: T('从模板新建…'), icon: 'file', run: () => chooseTemplate(path) },
+];
+
 function dirMenu(path, rect) {
   const opened = app.openedFolders.find(f => f.path === path);
-  const top = path === POSTS_ROOT || Boolean(opened);
+  const top = path === POSTS_ROOT || Boolean(opened), section = app.isSection(path);
   showMenu(rect, [
-    { label: T('新建文章'), icon: 'plus', run: () => app.newPost(path) },
-    { label: T('从模板新建…'), icon: 'file', run: () => chooseTemplate(path) },
-    { label: T('新建文件夹…'), icon: 'folder', run: () => makeFolder(path) },
+    ...addItems(path),
     ...(!top ? [
       null,
-      { label: T('重命名…'), icon: 'pen', run: () => renameFolder(path) },
+      { label: T('重命名'), icon: 'pen', run: () => askName(rowOf(path), nameOf(path), name => renameFolder(path, name)) },
       { label: T('移动到…'), icon: 'folder', run: () => choosePlace(T`把「${nameOf(path)}」移动到…`, !inPosts(path),
         f => isIn(f, path) || f === parentOf(path), f => put({ folder: path }, f)) },
+      ...(section ? [{ label: T('放进「我的文章」'), icon: 'folder', run: () => setSections(app.sections.filter(n => n !== nameOf(path))) }]
+        : inPosts(path) ? [{ label: T('设为一级目录'), icon: 'folder', run: () => toSection(path) }] : []),
     ] : []),
     ...resetItem(path),
-    ...(app.emptyFolders.includes(path)
-      ? [null, { label: T('删除空文件夹'), icon: 'trash', danger: true, run: () => removeFolder(path) }] : []),
-    ...(opened ? [null, { label: T('关闭文件夹'), icon: 'folder', run: () => app.closeFolder(opened) }] : []),
+    ...(top ? [] : [null, { label: T('删除'), icon: 'trash', danger: true, run: () => app.deleteFolder(path, nameOf(path)) }]),
+    ...(opened ? [null, { label: T('关闭文件夹（文件不会删除）'), icon: 'folder', run: () => app.closeFolder(opened) }] : []),
   ]);
 }
 
 listEl.addEventListener('click', e => {
   const act = e.target.closest('[data-act]');
   if (!act) return;
+  const rect = act.getBoundingClientRect(), what = act.dataset.act;
+  if (what === 'add') { makeFolder(POSTS_ROOT, true); return; }
   const item = act.closest('.item');
   if (item) {
     const p = post(item.dataset.id);
-    if (act.dataset.act === 'new') newSubpage(p);
-    else if (p) postMenu(p, act.getBoundingClientRect());
+    if (what === 'new') newSubpage(p);
+    else if (p) postMenu(p, rect, item);
     return;
   }
   const { path } = act.closest('.dir').dataset;
-  if (act.dataset.act === 'new') app.newPost(path);
-  else dirMenu(path, act.getBoundingClientRect());
+  if (what === 'new') app.newPost(path);
+  else if (what === 'folder') makeFolder(path);
+  else dirMenu(path, rect);
+});
+// With the arrow keys, as in other trees.
+listEl.addEventListener('keydown', e => {
+  const row = e.target.closest('[data-key]');
+  const main = r => r.querySelector('.dir-name') || r;
+  if (!row || e.target !== main(row) || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+  const rows = [...listEl.querySelectorAll('[data-key]')], at = rows.indexOf(row);
+  const fold = row.matches('.item') ? row.querySelector('button.fold') : main(row);
+  const open = fold?.getAttribute('aria-expanded') === 'true';
+  const p = row.dataset.id && post(row.dataset.id);
+  if (e.key === 'ArrowDown' || (e.key === 'ArrowRight' && open)) rows[at + 1] && main(rows[at + 1]).focus();
+  else if (e.key === 'ArrowUp') rows[at - 1] && main(rows[at - 1]).focus();
+  else if (e.key === 'ArrowRight') fold?.click();
+  else if (e.key === 'ArrowLeft') {
+    const up = row.dataset.dir !== undefined && rowOf(row.dataset.dir);
+    if (open) fold.click();
+    else if (up) main(up).focus();
+  }
+  else if (e.key === 'Delete' && p) app.deletePost(p);
+  else if (e.key === 'Delete' && row.dataset.dir !== undefined) app.deleteFolder(row.dataset.path, row.dataset.name);
+  else return;
+  e.preventDefault();
 });
 listEl.addEventListener('contextmenu', e => {
   const item = e.target.closest('.item[data-id]'), dir = e.target.closest('.dir');
-  if (item && post(item.dataset.id)) postMenu(post(item.dataset.id), pointRect(e));
+  if (item && post(item.dataset.id)) postMenu(post(item.dataset.id), pointRect(e), item);
   else if (dir?.dataset.path) dirMenu(dir.dataset.path, pointRect(e));
   else if (e.target === listEl && app.listView === 'tree') dirMenu(POSTS_ROOT, pointRect(e));
   else return;
@@ -331,8 +425,8 @@ let dragged = null;
 listEl.addEventListener('dragstart', e => {
   const row = e.target.closest?.('.item[data-key], .dir');
   if (!row) { dragged = null; return; }
-  const { key, dir, name } = row.dataset;
-  dragged = { key, dir, name, outside: !inPosts(dir), ...(row.dataset.id ? { post: post(row.dataset.id) } : { folder: row.dataset.path }) };
+  const { key, dir = POSTS_ROOT, name = nameOf(key) } = row.dataset;
+  dragged = { key, dir, name, section: app.isSection(key), outside: !inPosts(dir), ...(row.dataset.id ? { post: post(row.dataset.id) } : { folder: row.dataset.path }) };
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', '');
 });
@@ -340,10 +434,15 @@ function dropAt(e) {
   if (!dragged) return null;
   const row = e.target.closest('.dir, .item[data-key]');
   if (!row) {
-    return e.target === listEl && !dragged.outside && dragged.dir !== POSTS_ROOT ? { dir: POSTS_ROOT } : null;
+    return e.target === listEl && !dragged.section && !dragged.outside && dragged.dir !== POSTS_ROOT ? { dir: POSTS_ROOT } : null;
   }
   const { key, dir, name } = row.dataset, r = row.getBoundingClientRect();
   const y = (e.clientY - r.top) / r.height;
+  if (dragged.section) {   // these only change places
+    const after = y > .5 || key === POSTS_ROOT;
+    return key !== dragged.key && (key === POSTS_ROOT || app.isSection(key))
+      ? { row, edge: after ? 'after' : 'before', beside: key, after } : null;
+  }
   let to = { row, edge: 'into', dir: key };
   if (dir !== undefined && (y < .28 || y > .72)) {
     const after = y > .72, first = app.namesIn(key)[0];
@@ -353,7 +452,7 @@ function dropAt(e) {
       ? { row, edge: 'after', deeper: 1, dir: key, spot: { name: first, after: false } }
       : { row, edge: after ? 'after' : 'before', dir, spot: { name, after } };
   }
-  if (!canHold(to.dir) || isIn(to.dir, dragged.key)) return null;
+  if (!to.dir || !canHold(to.dir) || isIn(to.dir, dragged.key)) return null;
   if (inPosts(to.dir) === dragged.outside) return { apart: true };
   if (to.dir === dragged.dir && (!to.spot || to.spot.name === dragged.name)) return null;
   return to;
@@ -377,10 +476,27 @@ listEl.addEventListener('drop', e => {
   markDrop(null);
   if (!to) return;
   e.preventDefault();
-  if (to.apart) toast(T('「我的文章」和打开的文件夹之间不能直接移动'));
+  if (to.beside) {
+    const names = app.sections.filter(n => n !== what.name);
+    names.splice(to.beside === POSTS_ROOT ? 0 : names.indexOf(nameOf(to.beside)) + (to.after ? 1 : 0), 0, what.name);
+    setSections(names);
+  } else if (to.apart) toast(T('「我的文章」和打开的文件夹之间不能直接移动'));
   else put(what, to.dir, to.spot);
 });
 listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
+const bin = $('#trashBtn');
+bin.addEventListener('dragover', e => {
+  if (!dragged) return;
+  e.preventDefault();
+  bin.classList.add('drop-into');
+});
+for (const ev of ['dragleave', 'drop']) bin.addEventListener(ev, () => bin.classList.remove('drop-into'));
+bin.addEventListener('drop', e => {
+  if (!dragged) return;
+  e.preventDefault();
+  if (dragged.post) app.deletePost(dragged.post);
+  else app.deleteFolder(dragged.folder, dragged.name);
+});
 
 // ---- 模板 ---------------------------------------------------------------
 
@@ -414,24 +530,27 @@ $('#saveTemplate').onclick = async () => {
 
 // ---- 回收站 -------------------------------------------------------------
 
-const trashDlg = $('#trashDialog');
+const trashDlg = $('#trashDialog'), trashSearch = $('#trashSearch');
+trashSearch.oninput = () => attempt(drawTrash);
 async function showTrash() {
+  trashSearch.value = '';
   if (await attempt(drawTrash) && !trashDlg.open) trashDlg.showModal();
 }
 async function drawTrash() {
-  const list = await api('GET', '/trash');
-  $('#trashEmpty').disabled = !list.length;
+  const all = await api('GET', '/trash'), q = trashSearch.value.trim().toLowerCase();
+  const list = all.filter(t => `${t.title}\n${t.path}`.toLowerCase().includes(q));
+  $('#trashEmpty').disabled = !all.length;
   $('#trashList').replaceChildren(...list.map(t => {
     const row = el('div', { className: 'trash-row' });
-    row.innerHTML = '<div class="txt"><div class="n"></div><div class="d"></div></div>';
+    row.innerHTML = `${icon(t.folder ? 'folder' : 'file')}<div class="txt"><div class="n"></div><div class="d"></div></div>`;
     row.querySelector('.n').textContent = t.title.replace(/^模板：/, () => T('模板：')) || T('无标题');
-    row.querySelector('.d').textContent = T`${t.path} · ${day(t.deletedAt)}删除`;
+    row.querySelector('.d').textContent = T`${t.path} · ${day(t.deletedAt)}删除` + (t.pages ? T` · 含 ${t.pages} 篇` : '');
     const look = el('button', { type: 'button', textContent: T('查看') });
     look.onclick = () => attempt(async () => {
       const old = row.querySelector('pre');
       if (old) { old.remove(); return; }
       const { body } = await api('GET', `/trash/${t.id}`);
-      row.append(el('pre', { className: 'tool-args', textContent: body }));
+      row.append(el('pre', { className: 'tool-args', textContent: body || T('里面没有文章') }));
     });
     const back = el('button', { type: 'button', textContent: T('恢复') });
     back.onclick = () => attempt(async () => {
@@ -443,7 +562,8 @@ async function drawTrash() {
     });
     const gone = el('button', { type: 'button', textContent: T('彻底删除'), className: 'danger' });
     gone.onclick = async () => {
-      if (await ask(T`彻底删除「${t.title || T('无标题')}」？`, T('文件会从磁盘上删掉，不能恢复。'),
+      if (await ask(T`彻底删除「${t.title || T('无标题')}」？`, 
+        t.folder || t.pages ? T('连同里面的所有文件从磁盘上删掉，不能恢复。') : T('文件会从磁盘上删掉，不能恢复。'),
         [['no', T('取消')], ['yes', T('彻底删除'), 'primary']]) !== 'yes') return;
       await attempt(() => api('DELETE', `/trash/${t.id}`));
       await attempt(drawTrash);
@@ -451,13 +571,13 @@ async function drawTrash() {
     row.append(look, back, gone);
     return row;
   }));
-  if (!list.length) $('#trashList').append(el('div', { className: 'dlg-note', textContent: T('回收站是空的。') }));
+  if (!list.length) $('#trashList').append(el('div', { className: 'dlg-note', textContent: all.length ? T('没有匹配的结果') : T('回收站是空的。') }));
 }
 $('#trashBtn').onclick = showTrash;
 $('#trashClose').onclick = () => trashDlg.close();
 $('#trashEmpty').onclick = () => attempt(async () => {
   const list = await api('GET', '/trash');
-  if (await ask(T('清空回收站？'), T`${list.length} 个文件会从磁盘上删掉，不能恢复。`,
+  if (await ask(T('清空回收站？'), T`${list.length} 项会从磁盘上删掉，不能恢复。`,
     [['no', T('取消')], ['yes', T('清空'), 'primary']]) !== 'yes') return;
   for (const t of list) await api('DELETE', `/trash/${t.id}`);
   await drawTrash();

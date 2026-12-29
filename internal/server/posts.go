@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/corollad/cowrite/internal/store"
@@ -234,6 +233,45 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleRenamePost gives an article another title, in its text as well.
+func (s *Server) handleRenamePost(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Title string }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
+	if err != nil {
+		s.failPostLookup(w, err)
+		return
+	}
+	path := s.ws.Abs(p.Path)
+	cur, err := s.ws.Load(path)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read post file", err)
+		return
+	}
+	if err := cur.Post.SetTitle(req.Title); err != nil {
+		s.failUser(w, "重命名失败", err)
+		return
+	}
+	cur.Post.Meta.Updated = time.Now()
+	e, err := s.ws.Save(path, cur.Post, cur.Hash)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "save post", err)
+		return
+	}
+	if err := s.ix.IndexFile(path); err != nil {
+		s.fail(w, http.StatusInternalServerError, "reindex post", err)
+		return
+	}
+	s.titleChanged(p.ID, p.Title, cur.Post.Meta.Title)
+	s.publishEdited([]string{p.ID})
+	writeJSON(w, http.StatusOK, map[string]string{"hash": e.Hash, "body": cur.Post.Body})
+}
+
 func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
@@ -247,10 +285,6 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	purge := r.URL.Query().Get("purge") == "1"
-	if purge && workspace.IsOutside(p.Path) {
-		s.fail(w, http.StatusForbidden, "这是从别处打开的文件，只能从列表移除", nil)
-		return
-	}
 	// A snapshot first: deleting is the one action here that destroys
 	// writing, so the text stays recoverable from version history even
 	// after the file is gone.
@@ -261,19 +295,14 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ?purge=1 moves the file to the trash as well. Without it the row is hidden and
-	// the markdown is left alone, which is what someone tidying a list
-	// usually wants.
+	// ?purge=1 moves the file to the trash, with the pages under it. Without
+	// it the row is hidden and the markdown is left alone.
+	var trashed workspace.Trashed
 	if purge {
-		if err := s.ws.Trash(path, p.Title); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.fail(w, http.StatusInternalServerError, "删除文件失败", err)
+		s.snapshotUnder(workspace.SubpagesDir(path))
+		if trashed, err = s.ws.Trash(path, p.Title); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.failUser(w, "删除文件失败", err)
 			return
-		}
-		// Drop the post's own directory if nothing else is in it.
-		if dir := filepath.Dir(path); dir != s.ws.PostsDir() {
-			if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
-				_ = os.Remove(dir)
-			}
 		}
 	}
 
@@ -294,7 +323,17 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.RemoveFromSearch(p.ID); err != nil {
 		s.log.Warn("search removal failed", "post", p.ID, "err", err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"purged": purge})
+	if trashed.Pages > 0 {
+		if err := s.ix.Sync(); err != nil {
+			s.fail(w, http.StatusInternalServerError, "reindex posts", err)
+			return
+		}
+	}
+	out := map[string]any{"purged": purge}
+	if purge && err == nil {
+		out["trashed"] = trashed
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func summarize(p store.Post) postSummary {

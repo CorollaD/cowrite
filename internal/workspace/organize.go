@@ -143,8 +143,9 @@ func CleanName(name string) (string, error) {
 	return name, nil
 }
 
-// MakeFolder creates a folder inside another.
-func (w *Workspace) MakeFolder(parentKey, name string) (string, error) {
+// MakeFolder creates a folder inside another. With number, a name that is
+// taken gets one added.
+func (w *Workspace) MakeFolder(parentKey, name string, number bool) (string, error) {
 	parent, err := w.Dir(parentKey)
 	if err != nil {
 		return "", err
@@ -153,6 +154,9 @@ func (w *Workspace) MakeFolder(parentKey, name string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(parent, name)
+	for i := 2; number && (exists(path) || besidePage(path) != nil); i++ {
+		path = filepath.Join(parent, fmt.Sprintf("%s %d", name, i))
+	}
 	if err := besidePage(path); err != nil {
 		return "", err
 	}
@@ -228,43 +232,6 @@ func (w *Workspace) isRoot(dir string) bool {
 		slices.ContainsFunc(w.Opened(), func(o Opened) bool { return o.Path == dir })
 }
 
-// RemoveFolder deletes a folder that holds no files.
-func (w *Workspace) RemoveFolder(key string) error {
-	path, err := w.Dir(key)
-	if err != nil {
-		return err
-	}
-	if w.isRoot(path) {
-		return Invalid("不能删除最上层的目录")
-	}
-	var dirs, junk []string
-	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case d.IsDir():
-			dirs = append(dirs, p)
-		case w.ignorable(p):
-			junk = append(junk, p)
-		default:
-			return Invalid("文件夹里还有文件，先移走或删除它们")
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, p := range junk {
-		_ = os.Remove(p)
-	}
-	for i := len(dirs) - 1; i >= 0; i-- { // innermost first
-		if err := os.Remove(dirs[i]); err != nil {
-			return fmt.Errorf("remove folder: %w", err)
-		}
-	}
-	return nil
-}
-
 // MoveFolder renames a folder or puts it into another one, with all that
 // is in it. It returns the new key.
 func (w *Workspace) MoveFolder(key, parentKey, name string) (string, error) {
@@ -338,11 +305,15 @@ func (w *Workspace) renameDir(from, to string) error {
 // renameError says so when the reason is that opened folders are on
 // different disks, which a rename cannot cross.
 func renameError(what string, err error) error {
-	const notSameDevice = syscall.Errno(17) // as Windows numbers it
-	if errors.Is(err, syscall.EXDEV) || runtime.GOOS == "windows" && errors.Is(err, notSameDevice) {
+	if otherDisk(err) {
 		return Invalid("两个文件夹不在同一个磁盘上，不能直接移动")
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+func otherDisk(err error) bool {
+	const notSameDevice = syscall.Errno(17) // as Windows numbers it
+	return errors.Is(err, syscall.EXDEV) || runtime.GOOS == "windows" && errors.Is(err, notSameDevice)
 }
 
 func sameFile(a, b string) bool {
@@ -377,7 +348,7 @@ func (w *Workspace) imagesUsedAbove(folder string, except ...string) error {
 			}
 			for _, src := range append(localImages(post.Post.Body), post.Post.Meta.Cover) {
 				if img := filepath.Join(dir, src); src != "" && within(folder, img) && exists(img) {
-					return Invalid("「%s」用到了这个文件夹里的图片，移动后会显示不出来", e.Name())
+					return Invalid("「%s」用到了这个文件夹里的图片，移走后会显示不出来", e.Name())
 				}
 			}
 		}

@@ -179,9 +179,14 @@ func (p *Post) SetProp(name string, v any) error {
 	return nil
 }
 
+var titleField = regexp.MustCompile(`(?m)^title:[ \t]*\S`)
+
 // SetTitle changes the heading the title is taken from, adding one if the
 // body does not start with any.
-func (p *Post) SetTitle(title string) {
+func (p *Post) SetTitle(title string) error {
+	if p.keep != nil && titleField.Match(p.keep.head) {
+		return Invalid("这个文件的标题写在开头的 front matter 里，请在那里改")
+	}
 	title = strings.Join(strings.Fields(title), " ")
 	if title == "" {
 		title = "无标题"
@@ -196,9 +201,10 @@ func (p *Post) SetTitle(title string) {
 		if t == "#" || strings.HasPrefix(t, "# ") {
 			lines[i] = "# " + title + "\n"
 			p.Body = strings.Join(lines, "")
-			return
+			return nil
 		}
 		break
 	}
 	p.Body = "# " + title + "\n\n" + p.Body
+	return nil
 }
