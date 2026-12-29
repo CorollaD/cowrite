@@ -750,6 +750,7 @@ export default {
   '「{0}」用到了这个文件夹里的图片，移走后会显示不出来': '“{0}” uses images in this folder, which would no longer show without it',
   '不能使用文件夹「{0}」': 'The folder “{0}” cannot be used',
   '不能删除最上层的目录': 'The top folder cannot be deleted',
+  '里面没有可以删除的内容': 'There is nothing in it to delete',
   '不能移动最上层的目录': 'The top folder cannot be moved',
   '不能把文件夹移动到它自己里面': 'A folder cannot be moved into itself',
   '不能把页面移动到它自己里面': 'A page cannot be moved into itself',

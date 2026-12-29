@@ -247,6 +247,58 @@ func TestSections(t *testing.T) {
 	want("工作", "日子-2")
 }
 
+// Deleting the articles leaves the sections, which are in the same folder.
+func TestDeleteLoose(t *testing.T) {
+	e := newTestEnv(t)
+	all := map[string]string{"path": "posts"}
+	e.refused("DELETE", "/api/folders", all)
+	e.write("posts/a.md", "# 甲\n\n![](images/x.png)\n")
+	e.write("posts/a/b.md", "# 乙\n")
+	e.write("posts/images/x.png", "x")
+	e.write("posts/夹/c.md", "# 丙\n")
+	e.write("posts/工作/d.md", "# 丁\n\n![](../images/x.png)\n")
+	e.write("posts/.keep/x", "x")
+	e.sync()
+	e.must(204, "PUT", "/api/sections", map[string]any{"names": []string{"工作"}})
+	e.refused("DELETE", "/api/folders", all) // the image is used in the section
+	if !e.has("posts/a.md") || len(e.trash()) != 0 {
+		t.Fatal("refused, but something was deleted")
+	}
+	e.write("posts/工作/d.md", "# 丁\n")
+	e.sync()
+	before := e.items()
+
+	e.must(200, "DELETE", "/api/folders", all)
+	list := e.trash()
+	if len(e.list()) != 1 || !e.has("posts/工作/d.md") || !e.has("posts/.keep/x") || e.has("posts/images") || e.has("posts/a") ||
+		len(list) != 1 || list[0].Pages != 3 || !list[0].Folder {
+		t.Fatalf("after deleting: %+v, %+v", e.items(), list)
+	}
+	if v := e.must(200, "GET", "/api/posts/"+before["丙"].ID+"/versions", nil); !strings.Contains(v, "manual") {
+		t.Errorf("no version kept: %s", v)
+	}
+	if got := e.restore(list[0].ID); got != "posts" || len(e.trash()) != 0 || !e.has("posts/images/x.png") {
+		t.Errorf("restored to %s", got)
+	}
+	for title, p := range before {
+		if now := e.items()[title]; now.ID != p.ID || now.Path != p.Path {
+			t.Errorf("%s came back as %+v", title, now)
+		}
+	}
+
+	// With a name taken since, all of it goes into a folder, still together.
+	e.must(200, "DELETE", "/api/folders", all)
+	e.write("posts/images/x.png", "another")
+	e.sync()
+	if got := e.restore(e.trash()[0].ID); got != "posts/我的文章" || e.path("乙") != "posts/我的文章/a/b.md" ||
+		e.read("posts/我的文章/images/x.png") != "x" || e.read("posts/images/x.png") != "another" {
+		t.Errorf("restored to %s: %+v", got, e.items())
+	}
+	if left, _ := os.ReadDir(filepath.Join(e.dir, ".cowrite", "trash")); len(left) != 0 {
+		t.Errorf("left in the trash: %v", left)
+	}
+}
+
 func TestDeleteInOpenedFolder(t *testing.T) {
 	e := newTestEnv(t)
 	dir := e.openFolder(map[string]string{

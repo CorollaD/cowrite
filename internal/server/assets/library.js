@@ -353,7 +353,8 @@ const addItems = path => [
   { label: T('从模板新建…'), icon: 'file', run: () => chooseTemplate(path) },
 ];
 
-function dirMenu(path, rect) {
+// blank is for a click beside the rows, which is on no folder in particular.
+function dirMenu(path, rect, blank = false) {
   const opened = app.openedFolders.find(f => f.path === path);
   const top = path === POSTS_ROOT || Boolean(opened), section = app.isSection(path);
   showMenu(rect, [
@@ -367,7 +368,8 @@ function dirMenu(path, rect) {
         : inPosts(path) ? [{ label: T('设为一级目录'), icon: 'folder', run: () => toSection(path) }] : []),
     ] : []),
     ...resetItem(path),
-    ...(top ? [] : [null, { label: T('删除'), icon: 'trash', danger: true, run: () => app.deleteFolder(path, nameOf(path)) }]),
+    ...(opened || blank ? [] : [null, { label: T('删除'), icon: 'trash', danger: true,
+      run: () => app.deleteFolder(path, path === POSTS_ROOT ? T('我的文章') : nameOf(path)) }]),
     ...(opened ? [null, { label: T('关闭文件夹（文件不会删除）'), icon: 'folder', run: () => app.closeFolder(opened) }] : []),
   ]);
 }
@@ -415,7 +417,7 @@ listEl.addEventListener('contextmenu', e => {
   const item = e.target.closest('.item[data-id]'), dir = e.target.closest('.dir');
   if (item && post(item.dataset.id)) postMenu(post(item.dataset.id), pointRect(e), item);
   else if (dir?.dataset.path) dirMenu(dir.dataset.path, pointRect(e));
-  else if (e.target === listEl && app.listView === 'tree') dirMenu(POSTS_ROOT, pointRect(e));
+  else if (e.target === listEl && app.listView === 'tree') dirMenu(POSTS_ROOT, pointRect(e), true);
   else return;
   e.preventDefault();
 });
@@ -544,7 +546,7 @@ async function drawTrash() {
   $('#trashList').replaceChildren(...list.map(t => {
     const row = el('div', { className: 'trash-row' });
     row.innerHTML = `${icon(t.folder ? 'folder' : 'file')}<div class="txt"><div class="n"></div><div class="d"></div></div>`;
-    row.querySelector('.n').textContent = t.title.replace(/^模板：/, () => T('模板：')) || T('无标题');
+    row.querySelector('.n').textContent = t.path === POSTS_ROOT ? T('我的文章') : t.title.replace(/^模板：/, () => T('模板：')) || T('无标题');
     row.querySelector('.d').textContent = T`${t.path} · ${day(t.deletedAt)}删除` + (t.pages ? T` · 含 ${t.pages} 篇` : '');
     const look = el('button', { type: 'button', textContent: T('查看') });
     look.onclick = () => attempt(async () => {

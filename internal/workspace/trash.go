@@ -69,6 +69,9 @@ func (w *Workspace) TrashFolder(key string) (Trashed, error) {
 	if err != nil {
 		return Trashed{}, err
 	}
+	if path == w.PostsDir() {
+		return w.trashLoose()
+	}
 	if w.isRoot(path) {
 		return Trashed{}, Invalid("不能删除最上层的目录")
 	}
@@ -96,12 +99,115 @@ func (w *Workspace) leavesNothingBehind(folder string, except ...string) error {
 	if within(folder, w.Root) {
 		return Invalid("文章目录就在这个文件夹里，不能删除")
 	}
+	if err := w.holdsOpened(folder); err != nil {
+		return err
+	}
+	return w.imagesUsedAbove(folder, except...)
+}
+
+// holdsOpened refuses to delete what the user has opened by itself.
+func (w *Workspace) holdsOpened(path string) error {
 	for _, o := range w.Opened() {
-		if within(folder, o.Path) {
+		if within(path, o.Path) {
 			return Invalid("里面的「%s」是单独打开的，先把它关闭", filepath.Base(o.Path))
 		}
 	}
-	return w.imagesUsedAbove(folder, except...)
+	return nil
+}
+
+// Loose returns the paths of what is right inside the posts tree without
+// being a section: what is shown as the articles.
+func (w *Workspace) Loose() ([]string, error) {
+	entries, err := os.ReadDir(w.PostsDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read posts: %w", err)
+	}
+	sections := w.Sections()
+	var out []string
+	for _, e := range entries {
+		path := filepath.Join(w.PostsDir(), e.Name())
+		if skipDir(e.Name()) || w.ignorable(path) || !e.IsDir() && !e.Type().IsRegular() ||
+			e.IsDir() && slices.Contains(sections, e.Name()) {
+			continue
+		}
+		out = append(out, path)
+	}
+	return out, nil
+}
+
+// trashLoose moves everything but the sections into the trash, as one item.
+// The posts tree itself stays, being where new articles go.
+func (w *Workspace) trashLoose() (Trashed, error) {
+	loose, err := w.Loose()
+	if err != nil {
+		return Trashed{}, err
+	}
+	if len(loose) == 0 {
+		return Trashed{}, Invalid("里面没有可以删除的内容")
+	}
+	t := Trashed{Title: "我的文章", Path: filepath.ToSlash(w.Key(w.PostsDir())), Folder: true}
+	for _, path := range loose {
+		if err := w.holdsOpened(path); err != nil {
+			return Trashed{}, err
+		}
+		if info, err := os.Lstat(path); err == nil && (info.IsDir() || isMarkdown(path)) {
+			_ = Opened{Path: path, Dir: info.IsDir()}.walk(func(string, fs.DirEntry) error { t.Pages++; return nil }, nil)
+		}
+	}
+	if err := w.usedBySections(loose); err != nil {
+		return Trashed{}, err
+	}
+	if t, err = w.trash(t, "", ""); err != nil {
+		return t, err
+	}
+	tree := filepath.Join(w.trashDir(), t.ID, trashTree)
+	if err = os.Mkdir(tree, 0o755); err == nil {
+		err = moveAll(loose, tree, os.Rename)
+	}
+	if err != nil {
+		// Only when empty: what could not be put back is still in there.
+		if os.Remove(tree) == nil || !exists(tree) {
+			w.dropTrashed(t.ID)
+		}
+		return t, fmt.Errorf("move to trash: %w", err)
+	}
+	return t, nil
+}
+
+// usedBySections refuses to delete images that articles in sections show.
+func (w *Workspace) usedBySections(loose []string) error {
+	for _, name := range w.Sections() {
+		err := Opened{Path: filepath.Join(w.PostsDir(), name), Dir: true}.walk(func(path string, _ fs.DirEntry) error {
+			post, err := w.Load(path)
+			if err != nil {
+				return nil
+			}
+			for _, src := range append(localImages(post.Post.Body), post.Post.Meta.Cover) {
+				img := filepath.Join(filepath.Dir(path), src)
+				if src != "" && exists(img) && slices.ContainsFunc(loose, func(l string) bool { return within(l, img) }) {
+					return Invalid("「%s」用到了这个文件夹里的图片，移走后会显示不出来", filepath.Base(path))
+				}
+			}
+			return nil
+		}, nil)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// moveAll moves files and folders into a directory, all of them or none.
+func moveAll(paths []string, dir string, move func(from, to string) error) error {
+	for i, path := range paths {
+		if err := move(path, filepath.Join(dir, filepath.Base(path))); err != nil {
+			for _, done := range paths[:i] {
+				_ = os.Rename(filepath.Join(dir, filepath.Base(done)), done)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // trash moves a file, a folder, or both into the trash as one item.
@@ -215,6 +321,16 @@ func (w *Workspace) Restore(id string) (string, error) {
 		return "", err
 	}
 	to := w.Abs(filepath.FromSlash(t.Path))
+	if to == w.PostsDir() {
+		if done, err := w.restoreLoose(tree); err != nil {
+			return "", err
+		} else if done {
+			w.dropTrashed(id)
+			return to, nil
+		}
+		// Put back as a folder, what is in it still fits together.
+		to = filepath.Join(to, t.Title)
+	}
 	dir, ext := filepath.Dir(to), ""
 	if IsOutside(filepath.FromSlash(t.Path)) && w.openedRoot(dir) == "" {
 		return "", Invalid("先打开它原来所在的文件夹，再恢复：%s", dir)
@@ -254,6 +370,32 @@ func (w *Workspace) Restore(id string) (string, error) {
 		return to, w.SetSections(slices.Insert(sections, min(t.Section-1, len(sections)), filepath.Base(to)))
 	}
 	return to, nil
+}
+
+// restoreLoose puts what trashLoose moved back among the articles, unless
+// something there has taken one of the names since.
+func (w *Workspace) restoreLoose(tree string) (bool, error) {
+	entries, err := os.ReadDir(tree)
+	if err != nil {
+		return false, fmt.Errorf("restore: %w", err)
+	}
+	var paths []string
+	for _, e := range entries {
+		to := filepath.Join(w.PostsDir(), e.Name())
+		if exists(to) || e.IsDir() && besidePage(to) != nil || !e.IsDir() && isMarkdown(to) && exists(SubpagesDir(to)) {
+			return false, nil
+		}
+		paths = append(paths, filepath.Join(tree, e.Name()))
+	}
+	if err := os.MkdirAll(w.PostsDir(), 0o755); err != nil {
+		return false, fmt.Errorf("restore: %w", err)
+	}
+	// renameDir will do for a file too.
+	if err := moveAll(paths, w.PostsDir(), w.renameDir); err != nil {
+		return false, err
+	}
+	_ = os.Remove(tree)
+	return true, nil
 }
 
 // Purge deletes one item in the trash for good.

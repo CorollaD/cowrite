@@ -363,7 +363,11 @@ func (s *Server) handleRemoveFolder(w http.ResponseWriter, r *http.Request) {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	if dir, err := s.ws.Dir(req.Path); err == nil {
-		s.snapshotUnder(dir)
+		going := []string{dir}
+		if dir == s.ws.PostsDir() { // the sections stay
+			going, _ = s.ws.Loose()
+		}
+		s.snapshotUnder(going...)
 	}
 	t, err := s.ws.TrashFolder(req.Path)
 	if err != nil {
@@ -377,9 +381,9 @@ func (s *Server) handleRemoveFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
-// snapshotUnder keeps the text of the articles in a folder that is about to
-// be deleted, as is done for a single one.
-func (s *Server) snapshotUnder(dir string) {
+// snapshotUnder keeps the text of the articles in files and folders that are
+// about to be deleted, as is done for a single one.
+func (s *Server) snapshotUnder(going ...string) {
 	known, err := s.db.AllPaths()
 	if err != nil {
 		s.log.Warn("snapshots before delete failed", "err", err)
@@ -387,7 +391,10 @@ func (s *Server) snapshotUnder(dir string) {
 	}
 	for key, p := range known {
 		path := s.ws.Abs(key)
-		if rel, err := filepath.Rel(dir, path); p.DeletedAt != nil || err != nil || !filepath.IsLocal(rel) {
+		if p.DeletedAt != nil || !slices.ContainsFunc(going, func(dir string) bool {
+			rel, err := filepath.Rel(dir, path)
+			return err == nil && filepath.IsLocal(rel)
+		}) {
 			continue
 		}
 		if e, err := s.ws.Load(path); err == nil {

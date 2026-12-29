@@ -488,6 +488,9 @@ function buildTree(posts) {
     }
     node.posts.push(p);
   }
+  // Deleted, or never used, it is not there until something is put in it.
+  const main = roots.get(POSTS_ROOT);
+  if (!main.posts.length && !main.dirs.size) roots.delete(POSTS_ROOT);
   return [...roots.values()];
 }
 
@@ -576,7 +579,9 @@ function renderTree(posts) {
       }
     });
   }
-  const roots = buildTree(posts), own = 1 + sections.length;
+  const roots = buildTree(posts);
+  const own = roots.filter(r => r.path === POSTS_ROOT || isSection(r.path)).length;
+  if (!own) rows.push(newRow());
   roots.forEach((root, i) => {
     addSection(root.path, root.name, () => {
       if (!addContents(root, 0)) rows.push(hintRow(T('还没有内容'), 0));
@@ -757,7 +762,9 @@ async function deleteFolder(path, name) {
     T('磁盘上的这个文件夹会移到 cowrite 的回收站，连同里面的所有文件，包括这里没有列出的。可以从回收站恢复。'), [
       ['cancel', T('取消')], ['delete', T('删除'), 'primary'],
     ]) !== 'delete') return;
-  await discard(c => inFolder(c, path), name, () => api('DELETE', '/folders', { path }));
+  // The sections are in there on disk, but are not deleted with it.
+  await discard(c => (path === POSTS_ROOT ? treePath(c)[0].path === POSTS_ROOT : inFolder(c, path)), name,
+    () => api('DELETE', '/folders', { path }));
 }
 
 // Has something moved to the trash by a request to the server, and offers

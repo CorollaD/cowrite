@@ -279,7 +279,7 @@ func (w *Workspace) MoveFolder(key, parentKey, name string) (string, error) {
 	return filepath.ToSlash(w.Key(to)), nil
 }
 
-// renameDir moves a directory with all that is in it.
+// renameDir moves a directory with all that is in it, or a single file.
 func (w *Workspace) renameDir(from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return fmt.Errorf("move folder: %w", err)
