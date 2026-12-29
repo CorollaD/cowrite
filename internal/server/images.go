@@ -51,7 +51,7 @@ func (s *Server) failPostLookup(w http.ResponseWriter, err error) {
 // handleUploadImage stores a pasted image beside the post and returns the
 // relative path to write into the markdown.
 func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.postDir(chi.URLParam(r, "id"))
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if err != nil {
 		s.failPostLookup(w, err)
 		return
@@ -82,14 +82,17 @@ func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
 	// Named by content, so pasting the same image twice keeps one file and
 	// a name can never belong to a different image.
 	name := workspace.HashContent(data)[:16] + ext
-	dest := filepath.Join(dir, imageDir, name)
+	dest, ref := filepath.Join(filepath.Dir(s.ws.Abs(p.Path)), imageDir, name), imageDir+"/"+name
+	if r.FormValue("use") == "cover" && workspace.IsOutside(p.Path) {
+		dest, ref = filepath.Join(s.coversDir(), name), keptCoverPrefix+name
+	}
 	if _, err := os.Stat(dest); err != nil {
 		if err := workspace.WriteAtomic(dest, data, 0o644); err != nil {
 			s.fail(w, http.StatusInternalServerError, "保存图片失败", err)
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"path": imageDir + "/" + name})
+	writeJSON(w, http.StatusCreated, map[string]string{"path": ref})
 }
 
 // handleGetPostFile serves an image stored beside a post, for display in
@@ -101,8 +104,8 @@ func (s *Server) handleGetPostFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, name, _ := strings.Cut(r.URL.Path, "/files/")
-	data, ct, ok := readLocalImage(name, dir)
-	// readLocalImage calls an unknown extension JPEG, which would let
+	data, ct, ok := s.readCover(name, dir)
+	// An unknown extension is taken for JPEG, which would let
 	// through files such as the markdown itself.
 	if mime.TypeByExtension(filepath.Ext(name)) == "" {
 		ok = false

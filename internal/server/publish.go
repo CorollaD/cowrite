@@ -189,11 +189,18 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 		return nil, http.StatusInternalServerError, fmt.Errorf("render for wechat: %w", err)
 	}
 
+	meta, err := s.metaOf(p, entry.Post)
+	if err != nil {
+		return nil, http.StatusInternalServerError, fmt.Errorf("read article properties: %w", err)
+	}
 	if req.Digest == "" {
-		req.Digest = entry.Post.Summary()
+		req.Digest = meta.Summary
 	}
 	images := collectLocalImages(rendered.HTML, postDir)
-	cover, coverCT := loadCover(entry.Post.Meta.Cover, postDir)
+	cover, coverCT, ok := s.readCover(meta.Cover, postDir)
+	if !ok && meta.Cover != "" {
+		return nil, http.StatusBadRequest, errCoverUnreadable
+	}
 
 	// Snapshot before publishing so there is a record of exactly what went out.
 	if _, err := s.history.Snapshot(postID, entry.Post.Body, store.KindPrePublish); err != nil {
@@ -314,15 +321,4 @@ func readLocalImage(src, postDir string) ([]byte, string, bool) {
 		ct = "image/jpeg"
 	}
 	return data, ct, true
-}
-
-func loadCover(cover, postDir string) ([]byte, string) {
-	if cover == "" {
-		return nil, ""
-	}
-	data, ct, ok := readLocalImage(cover, postDir)
-	if !ok {
-		return nil, ""
-	}
-	return data, ct
 }

@@ -1306,6 +1306,7 @@ let running = {};           // local providers found running, with their models
 let activeStream = null, activeJob = null, lastScope = null;
 let unfinished = false;     // the result shown is still being written, or broke off
 let summaryAccept = null;   // set by library.js
+const settingsSavers = [];   // what else the settings' save button saves
 
 for (const b of document.querySelectorAll('.dlg-tabs button')) {
   b.onclick = () => {
@@ -1876,6 +1877,7 @@ async function openSettings(tab) {
   pickedProvider = '';
   try {
     await Promise.all([loadAI(), loadTools()]);
+    emit('settings');
   } catch (err) { toast(T('读取设置失败：') + err.message); return; }
   editSkill(null);
   if (!dlg.open) dlg.showModal();
@@ -1947,6 +1949,7 @@ $('#aiSave').onclick = async e => {
       volcCluster: $('#vVolcCluster').value.trim(),
     });
     $('#vKey').value = '';
+    for (const save of settingsSavers) await save();
     describeState();
     updateAIButtons();
     dlg.close();
@@ -2045,7 +2048,7 @@ async function runCommand(id, opts = {}) {
   if (!scope.text.trim()) { toast(T('没有可处理的文字')); return; }
   closeResult();
   lastScope = scope;
-  scope.accept = opts.accept || (id === 'summary' && current && !current.outside ? summaryAccept : null);
+  scope.accept = opts.accept || (id === 'summary' && current ? summaryAccept : null);
 
   resultTitle.textContent = cmd.label + T(' 生成中…');
   resultText.textContent = '';
@@ -2587,9 +2590,6 @@ $('#histRestore').onclick = async () => {
 
 // ---- 发布 ---------------------------------------------------------------
 
-const pubDlg = $('#pubDialog'), wxAppId = $('#wxAppId'), wxSecret = $('#wxSecret'),
-      wxAuthor = $('#wxAuthor'), pubDigest = $('#pubDigest'), pubRecords = $('#pubRecords');
-
 // What was sent to a platform no longer offered keeps its name.
 const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), csdn: 'CSDN', segmentfault: T('思否') };
 
@@ -2608,142 +2608,6 @@ async function confirmPublish(postId, record) {
     return false;
   }
 }
-
-async function loadPublish() {
-  const r = await api('GET', '/publish/config');
-  wxAppId.value = r.wechat.appId || '';
-  wxAuthor.value = r.wechat.author || '';
-  wxSecret.placeholder = r.wechat.hasSecret ? T('已保存，留空则不修改') : T('粘贴 AppSecret');
-
-  if (!current) { pubRecords.innerHTML = ''; return; }
-  await loadBridge();
-
-  const recs = await api('GET', `/posts/${current.id}/publishes`);
-  const STATUS_LABEL = {
-    draft: T('已进草稿箱'), filled: T('已填进编辑器'), published: T('已发布'), failed: T('失败'),
-  };
-  const box = document.createElement('div');
-  box.className = 'dlg-note';
-  if (recs.length) box.append(T('最近发布：'));
-  const newest = new Set();   // platforms whose latest record has been listed
-  for (const x of recs.slice(0, 4)) {
-    const row = document.createElement('div');
-    row.append([new Date(x.createdAt * 1000).toLocaleString(locale), PLATFORMS[x.platform] || x.platform,
-      STATUS_LABEL[x.status] || x.status].join(' · '));
-    if (x.status !== 'failed' && !newest.has(x.platform)) {
-      newest.add(x.platform);
-      if (x.status !== 'published') {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = T('确认已发布');
-        btn.onclick = async () => { if (await confirmPublish(x.postId, x)) await loadPublish(); };
-        row.append(' ', btn);
-      }
-    }
-    box.append(row);
-  }
-  pubRecords.replaceChildren(...recs.length ? [box] : []);
-}
-
-$('#pub').onclick = async () => {
-  if (!current) { toast(T('先打开一篇文章')); return; }
-  if (!await flush()) return;
-  $('#bridgeNote').textContent = '';
-  await loadPublish();
-  pubDigest.value = (await api('GET', `/posts/${current.id}/meta`)).summary;
-  pubDlg.showModal();
-};
-
-async function loadBridge() {
-  const b = await api('GET', '/publish/bridge');
-  $('#bridgeToken').value = b.token;
-  $('#bridgePort').textContent = location.port;
-
-  const state = $('#bridgeState');
-  state.textContent = b.connected
-    ? T('扩展已连接。文章会填进平台编辑器，最后一步由你自己点发布。')
-    : T('扩展未连接。装好扩展并填入配对码后，这里会变成已连接。');
-  state.style.color = b.connected ? '' : 'var(--accent)';
-
-  const box = $('#bridgePlatforms');
-  box.innerHTML = '';
-  for (const p of b.platforms) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = T('填到') + fromServer(p.name);
-    btn.disabled = !b.connected;
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = T('发送中…');
-      const note = $('#bridgeNote');
-      note.textContent = '';
-      try {
-        const r = await api('POST', `/posts/${current.id}/publish/extension`,
-          { platform: p.id, theme });
-        toast(T`已填进${fromServer(p.name)}编辑器，检查后自己点发布`);
-        if (r.missing?.length) {
-          const names = r.missing.join(T('、'));
-          note.textContent = T`有 ${r.missing.length} 张图片没有带上，要在${fromServer(p.name)}编辑器里手动上传：${names}`
-            + (r.outdated ? '\n' + T('浏览器扩展是旧版。到 chrome://extensions 重新加载它，下次就能自动上传图片。') : '');
-        }
-        await loadPublish();
-      } catch (err) {
-        toast(err.message);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = T('填到') + fromServer(p.name);
-      }
-    };
-    box.append(btn);
-  }
-}
-
-$('#pubClose').onclick = () => pubDlg.close();
-
-$('#pubSave').onclick = async () => {
-  try {
-    await api('PUT', '/publish/config', {
-      appId: wxAppId.value.trim(),
-      author: wxAuthor.value.trim(),
-      appSecret: wxSecret.value,
-    });
-    wxSecret.value = '';
-    await loadPublish();
-    toast(T('已保存'));
-  } catch (err) {
-    toast(T('保存失败：') + err.message);
-  }
-};
-
-$('#pubTest').onclick = async () => {
-  toast(T('测试中…'));
-  try {
-    await api('POST', '/publish/wechat/validate');
-    toast(T('连接正常'));
-  } catch (err) {
-    toast(err.message);
-  }
-};
-
-$('#pubGo').onclick = async () => {
-  const btn = $('#pubGo');
-  btn.disabled = true;
-  btn.textContent = T('发送中…');
-  try {
-    const r = await api('POST', `/posts/${current.id}/publish/wechat`, {
-      digest: pubDigest.value.trim(),
-      theme,
-    });
-    await loadPublish();
-    toast(T('已进草稿箱，去公众号后台确认后群发'));
-    if (r.remoteUrl) window.open(r.remoteUrl, '_blank');
-  } catch (err) {
-    toast(err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T('发到草稿箱');
-  }
-};
 
 // ---- 打开与导入 ----------------------------------------------------------
 
@@ -3469,8 +3333,9 @@ function clipboardImages(data) {
   return files;
 }
 
-async function uploadImage(postId, file) {
+async function uploadImage(postId, file, use = '') {
   const fd = new FormData();
+  if (use) fd.append('use', use);
   fd.append('image', file, file.name || 'image');
   const res = await fetch(`/api/posts/${postId}/images`, { method: 'POST', body: fd });
   const data = await res.json().catch(() => ({}));
@@ -4408,5 +4273,5 @@ export {
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
   insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
-  current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
+  current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT, theme, settingsSavers,
 };

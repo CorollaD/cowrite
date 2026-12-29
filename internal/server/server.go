@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/posts/{id}/files/*", s.handleGetPostFile)
 		r.Get("/posts/{id}/versions", s.handleListVersions)
 		r.Post("/posts/{id}/versions", s.handleSnapshot)
+		r.Get("/posts/{id}/publish", s.handlePublishInfo)
 		r.Get("/posts/{id}/publishes", s.handleListPublishRecords)
 		r.Post("/posts/{id}/publishes/{record}/confirm", s.handleConfirmPublish)
 		r.Post("/posts/{id}/publish/wechat", s.handlePublishWeChat)

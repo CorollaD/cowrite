@@ -626,8 +626,38 @@ dialog h2 { display: flex; align-items: center; gap: 8px; }
   font-family: var(--mono); font-size: 11.5px;
   background: var(--sunken); padding: 1px 5px; border-radius: 4px;
 }
-/* Groups of fields that sit inside one dialog section. */
-#pubSetup { display: flex; flex-direction: column; gap: 12px; }
+/* Groups of fields that sit inside one settings page. */
+.tabpane h3 { margin: 4px 0 -4px; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+#wxMsg { font-size: 12.5px; line-height: 1.6; color: var(--accent); overflow-wrap: anywhere; }
+#wxMsg.bad { color: var(--red); }
+#wxMsg:empty { display: none; }
+
+/* Publishing: what goes out, then one row to a platform. */
+#pubDialog { width: 540px; }
+#pubCover { display: flex; align-items: center; gap: 14px; }
+#pubCover .face { flex: none; width: 118px; height: 66px; padding: 0; overflow: hidden; color: var(--muted); background: var(--sunken); }
+#pubCover .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#pubCover .about { min-width: 0; flex: 1; }
+#pubCover .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pubCover .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+#pubCover .acts button { height: 26px; padding: 0 9px; font-size: 12.5px; }
+#pubDigestCount { float: right; font-weight: 400; font-variant-numeric: tabular-nums; }
+#pubDigestCount.over { color: var(--red); }
+#pubMissing { font-size: 12.5px; line-height: 1.6; color: var(--red); overflow-wrap: anywhere; }
+#pubMissing:empty { display: none; }
+#pubPlatforms { border: 1px solid var(--border); border-radius: 8px; }
+.pub-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 11px 14px; }
+.pub-row + .pub-row { border-top: 1px solid var(--border); }
+.pub-row strong { font-size: 13.5px; font-weight: 600; }
+.pub-row .state { margin-top: 1px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.pub-row .state > :is(a, .link) { margin-left: 8px; }
+.pub-row a { color: var(--accent); }
+.pub-row .go { display: flex; align-items: center; gap: 10px; }
+.pub-row .link { height: auto; padding: 0; border: 0; background: none; font-size: 12px; color: var(--accent); }
+.pub-row .link:hover { text-decoration: underline; }
+.pub-row .note { grid-column: 1 / -1; font-size: 12px; line-height: 1.6; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pub-row .note.ok { color: var(--accent); }
+.pub-row :is(.warn, .note.warn, .note.stop) { color: var(--red); }
 .dlg-actions {
   display: flex; justify-content: flex-end; align-items: center; gap: 8px;
   margin-top: 2px; padding-top: 14px; border-top: 1px solid var(--border);
@@ -820,8 +850,7 @@ button.pcard {
   font-size: 14.5px; line-height: 1.8; margin-bottom: 12px;
 }
 #resultNote { font-size: 13px; line-height: 1.6; color: var(--red); white-space: pre-wrap; margin-bottom: 12px; }
-#bridgeNote { font-size: 13px; line-height: 1.6; color: var(--red); white-space: pre-wrap; overflow-wrap: anywhere; }
-#resultNote:empty, #bridgeNote:empty { display: none; }
+#resultNote:empty { display: none; }
 #rawToggle { font-size: 12px; color: var(--muted); cursor: pointer; margin-bottom: 8px; }
 #rawToggle:hover { color: var(--accent); }
 #rawText {

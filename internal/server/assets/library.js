@@ -593,7 +593,7 @@ let meta = null, metaFor = null;
 
 async function loadProps() {
   const cur = app.current;
-  if (!cur || cur.outside) { meta = null; props.replaceChildren(); return; }
+  if (!cur) { meta = null; props.replaceChildren(); return; }
   try {
     const m = await api('GET', `/posts/${cur.id}/meta`);
     if (app.current !== cur) return;
@@ -605,9 +605,12 @@ async function loadProps() {
   } catch { /* the article itself reports what is wrong */ }
 }
 
-async function saveProps(change) {
+// Resolves to whether it was saved. Files opened from outside stay as they
+// are; the server keeps their cover and summary elsewhere.
+export async function saveProps(change) {
   const cur = app.current;
-  if (!meta || metaFor !== cur) return;
+  if (!meta || metaFor !== cur) await loadProps();
+  if (!meta || metaFor !== cur) { toast(T('读取文章属性失败，请重试')); return false; }
   const next = { ...meta, ...change };
   const saved = await app.changeFile(async p => {
     if (p !== cur) return null;
@@ -615,10 +618,14 @@ async function saveProps(change) {
     p.hash = hash;
     return true;
   });
-  if (app.current !== cur) return;
+  if (app.current !== cur) return Boolean(saved);
   if (saved) meta = next;
   drawProps();
-  if (saved) app.refreshList();
+  if (saved) {
+    app.refreshList();
+    hooks.dispatchEvent(new Event('props'));
+  }
+  return Boolean(saved);
 }
 
 const coverInput = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
@@ -627,10 +634,13 @@ coverInput.onchange = async () => {
   coverInput.value = '';
   if (!file || !cur) return;
   await attempt(async () => {
-    const cover = await app.uploadImage(cur.id, file);
+    const cover = await app.uploadImage(cur.id, file, 'cover');
     if (app.current === cur) await saveProps({ cover });
   });
 };
+
+export const pickCover = () => coverInput.click();
+export const coverURL = (id, cover) => `/api/posts/${id}/files/` + cover.split('/').map(encodeURIComponent).join('/');
 
 function drawProps() {
   const tags = el('div', { className: 'prop tags' });
@@ -655,10 +665,9 @@ function drawProps() {
 
   const cover = el('div', { className: 'prop' });
   const pick = el('button', { type: 'button' });
-  pick.onclick = () => coverInput.click();
+  pick.onclick = pickCover;
   if (meta.cover) {
-    const url = '/api/posts/' + app.current.id + '/files/' + meta.cover.split('/').map(encodeURIComponent).join('/');
-    const img = el('img', { src: url, alt: '' });
+    const img = el('img', { src: coverURL(app.current.id, meta.cover), alt: '' });
     img.onerror = () => { img.remove(); pick.append(T('封面图找不到了')); };
     pick.append(img);
     pick.title = T('更换封面');
@@ -674,7 +683,8 @@ function drawProps() {
   sum.innerHTML = icon('quote');
   sum.append(el('span', { textContent: meta.summary || T('添加摘要') }));
   sum.onclick = editSummary;
-  props.replaceChildren(tags, cover, sum);
+  // Tags would have to go into the file.
+  props.replaceChildren(...app.current.outside ? [] : [tags], cover, sum);
 }
 
 async function editSummary() {

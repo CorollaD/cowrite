@@ -1,9 +1,12 @@
 package wechat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +16,12 @@ import (
 
 	"github.com/corollad/cowrite/internal/publish"
 )
+
+var onePixel = func() []byte {
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1)))
+	return b.Bytes()
+}()
 
 // memStore is a TokenStore backed by a map.
 type memStore struct {
@@ -87,10 +96,10 @@ func TestPublishCreatesDraft(t *testing.T) {
 		Title:   "测试标题",
 		Digest:  "摘要内容",
 		HTML:    `<section><p>正文</p><img src="local://a.png"></section>`,
-		Cover:   []byte("fake-png"),
+		Cover:   onePixel,
 		CoverCT: "image/png",
 		Images: []publish.Image{
-			{SrcURL: "local://a.png", Data: []byte("img"), CT: "image/png"},
+			{SrcURL: "local://a.png", Data: onePixel, CT: "image/png"},
 		},
 	})
 	if err != nil {
@@ -136,7 +145,7 @@ func TestTokenIsCachedAcrossCalls(t *testing.T) {
 	for range 3 {
 		if _, err := p.Publish(context.Background(), publish.Article{
 			Title: "标题", HTML: "<p>x</p>",
-			Cover: []byte("c"), CoverCT: "image/png",
+			Cover: onePixel, CoverCT: "image/png",
 		}); err != nil {
 			t.Fatalf("Publish: %v", err)
 		}
@@ -214,7 +223,7 @@ func TestPublishRequiresTitle(t *testing.T) {
 	m := newMockWeChat(t)
 	p := NewPublisher(newTestClient(m), "")
 	_, err := p.Publish(context.Background(), publish.Article{
-		HTML: "<p>x</p>", Cover: []byte("c"), CoverCT: "image/png",
+		HTML: "<p>x</p>", Cover: onePixel, CoverCT: "image/png",
 	})
 	if err == nil {
 		t.Error("expected an error with no title")
@@ -296,12 +305,12 @@ func TestPublishRewritesOnlyMatchingSrc(t *testing.T) {
 	c := New("a", "b", newMemStore())
 	c.BaseURL = srv.URL
 	_, err := NewPublisher(c, "").Publish(context.Background(), publish.Article{
-		Title: "t", Cover: []byte("c"),
+		Title: "t", Cover: onePixel,
 		HTML: `<p>见 1.png</p><img src="1.png"/><img src="11.png"/><img src="a&amp;b.png"/>`,
 		Images: []publish.Image{
-			{SrcURL: "1.png", Data: []byte("x")},
-			{SrcURL: "11.png", Data: []byte("x")},
-			{SrcURL: "a&b.png", Data: []byte("x")},
+			{SrcURL: "1.png", Data: onePixel},
+			{SrcURL: "11.png", Data: onePixel},
+			{SrcURL: "a&b.png", Data: onePixel},
 		},
 	})
 	if err != nil {

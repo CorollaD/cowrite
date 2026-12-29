@@ -51,7 +51,12 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 	// have been uploaded. Failing here keeps the error understandable and
 	// avoids spending the material quota on a submission that cannot land.
 	if len(a.Cover) == 0 {
-		return nil, fmt.Errorf("公众号草稿必须有封面图：在文章 front matter 里加一行 cover: 图片文件名（图片放在文章同目录）")
+		return nil, fmt.Errorf("公众号草稿必须有封面图：在发布窗口里添加，或在文章开头写一行 cover: 图片文件名")
+	}
+
+	cover, coverCT, err := fitImage(a.Cover, maxCoverImage)
+	if err != nil {
+		return nil, fmt.Errorf("封面: %w", err)
 	}
 
 	body := a.HTML
@@ -61,9 +66,13 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 		if len(img.Data) == 0 {
 			continue
 		}
-		url, err := p.client.UploadImage(ctx, img.Data, fmt.Sprintf("image-%d%s", i, extFor(img.CT)), img.CT)
+		data, ct, err := fitImage(img.Data, maxBodyImage)
 		if err != nil {
-			return nil, fmt.Errorf("上传正文图片失败: %w", err)
+			return nil, fmt.Errorf("正文图片 %s: %w", img.SrcURL, err)
+		}
+		url, err := p.client.UploadImage(ctx, data, fmt.Sprintf("image-%d%s", i, extFor(ct)), ct)
+		if err != nil {
+			return nil, fmt.Errorf("上传正文图片 %s 失败: %w", img.SrcURL, err)
 		}
 		// The whole attribute is matched: a bare filename may also occur in
 		// the text, or as the tail of another image's name.
@@ -71,13 +80,9 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 			`src="`+html.EscapeString(img.SrcURL)+`"`, `src="`+html.EscapeString(url)+`"`)
 	}
 
-	var thumbID string
-	if len(a.Cover) > 0 {
-		id, err := p.client.UploadThumb(ctx, a.Cover, "cover"+extFor(a.CoverCT), a.CoverCT)
-		if err != nil {
-			return nil, fmt.Errorf("上传封面失败: %w", err)
-		}
-		thumbID = id
+	thumbID, err := p.client.UploadThumb(ctx, cover, "cover"+extFor(coverCT), coverCT)
+	if err != nil {
+		return nil, fmt.Errorf("上传封面失败: %w", err)
 	}
 
 	author := a.Author

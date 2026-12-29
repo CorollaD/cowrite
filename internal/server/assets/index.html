@@ -85,7 +85,7 @@
     <div id="folders" hidden></div>
     <div id="list"></div>
     <footer id="sideFoot">
-      <button id="aiSettings" title="AI、语音、Skill 和 MCP 设置（⌘,）"><svg class="ico"><use href="#i-sliders"/></svg>设置</button>
+      <button id="aiSettings" title="AI、语音、Skill、MCP 和发布设置（⌘,）"><svg class="ico"><use href="#i-sliders"/></svg>设置</button>
       <button id="boardBtn"><svg class="ico"><use href="#i-board"/></svg>发布看板</button>
       <button id="tplBtn"><svg class="ico"><use href="#i-file"/></svg>模板</button>
       <button id="trashBtn"><svg class="ico"><use href="#i-trash"/></svg>回收站</button>
@@ -259,6 +259,7 @@
         <button type="button" data-tab="voice">语音转写</button>
         <button type="button" data-tab="skills">Skill</button>
         <button type="button" data-tab="tools">MCP 工具</button>
+        <button type="button" data-tab="publish">发布</button>
         <button type="button" data-tab="look">外观</button>
       </div>
 
@@ -366,6 +367,39 @@
         </details>
       </div>
 
+      <div class="tabpane" data-pane="publish" hidden>
+        <h3>公众号官方接口</h3>
+        <div class="field">
+          <label for="wxAppId">AppID</label>
+          <input id="wxAppId" autocomplete="off" spellcheck="false" placeholder="wx...">
+        </div>
+        <div class="field">
+          <label for="wxSecret">AppSecret</label>
+          <input id="wxSecret" type="password" autocomplete="off" placeholder="留空则不修改">
+        </div>
+        <div class="field">
+          <label for="wxAuthor">作者署名</label>
+          <input id="wxAuthor" placeholder="可留空">
+        </div>
+        <div class="field">
+          <div class="row"><button id="wxTest" type="button">保存并测试连接</button></div>
+          <div id="wxMsg" role="status"></div>
+        </div>
+        <div class="dlg-note">
+          需要已认证的订阅号或服务号。公众号后台要把本机公网 IP 加进
+          「设置与开发 → 基本配置 → IP 白名单」，家用宽带 IP 变动后需要重新添加。
+        </div>
+        <h3>浏览器扩展 <span id="bridgeState" class="pill">检查中…</span></h3>
+        <div class="dlg-note">
+          知乎、掘金用它把文章填进编辑器，公众号没有认证时也可以用。安装一次即可：<br>
+          1. Chrome 打开 <code>chrome://extensions</code>，开启「开发者模式」<br>
+          2. 「加载已解压的扩展程序」，选 cowrite 项目里的 <code>extension/</code> 目录（桌面客户端：菜单「帮助 → 打开浏览器扩展目录」）<br>
+          3. 点扩展图标，填端口 <code id="bridgePort"></code> 和下面这串配对码：
+          <input id="bridgeToken" readonly style="margin-top:6px;font-family:ui-monospace">
+          <br>配对码只在本机有效，用来阻止任意网页连上这个服务。
+        </div>
+      </div>
+
       <div class="tabpane" data-pane="look" hidden>
         <div id="lookSample" aria-hidden="true"><h3>春夜</h3><p>写字的时候，屋里很静。Take your time.</p></div>
         <div class="field">
@@ -468,54 +502,18 @@
 
   <dialog id="pubDialog">
     <div class="dlg-body">
-      <h2>发布到微信公众号</h2>
-      <div id="pubSetup">
-        <div>
-          <label for="wxAppId">AppID</label>
-          <input id="wxAppId" placeholder="wx...">
-        </div>
-        <div>
-          <label for="wxSecret">AppSecret</label>
-          <input id="wxSecret" type="password" placeholder="留空则不修改">
-        </div>
-        <div>
-          <label for="wxAuthor">作者署名</label>
-          <input id="wxAuthor" placeholder="可留空">
-        </div>
-        <div class="dlg-note">
-          需要已认证的订阅号或服务号。公众号后台要把本机公网 IP 加进
-          「设置与开发 → 基本配置 → IP 白名单」，家用宽带 IP 变动后需要重新添加。
-        </div>
-      </div>
+      <h2>发布</h2>
+      <div id="pubCover"></div>
       <div>
-        <label for="pubDigest">摘要（最多 120 字，留空则不填）</label>
-        <textarea id="pubDigest" placeholder="也可以先用 AI 的「摘要」命令生成"></textarea>
+        <label for="pubDigest">摘要 <span id="pubDigestCount"></span></label>
+        <textarea id="pubDigest" rows="2" placeholder="公众号会用到。留空时，公众号取正文开头"></textarea>
       </div>
-      <div class="dlg-note" id="pubNote">
-        文章会进入<strong>草稿箱</strong>，不会直接群发。最后一步请到公众号后台确认后再发。<br>
-        公众号要求必须有封面图：在编辑器上方的「文章属性」里添加。
-      </div>
-      <div id="pubRecords"></div>
-      <hr style="border:0;border-top:1px solid var(--border);margin:6px 0">
-      <h2 style="font-size:14px;margin:0">其他平台（通过浏览器扩展）</h2>
-      <div class="dlg-note" id="bridgeState">检查扩展连接…</div>
-      <div id="bridgePlatforms" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-      <div id="bridgeNote" role="status"></div>
-      <details>
-        <summary style="font-size:12px;color:var(--muted);cursor:pointer">配对码与安装说明</summary>
-        <div class="dlg-note">
-          1. Chrome 打开 <code>chrome://extensions</code>，开启「开发者模式」<br>
-          2. 「加载已解压的扩展程序」，选 cowrite 项目里的 <code>extension/</code> 目录（桌面客户端：菜单「帮助 → 打开浏览器扩展目录」）<br>
-          3. 点扩展图标，填端口 <code id="bridgePort"></code> 和下面这串配对码：
-          <input id="bridgeToken" readonly style="margin-top:6px;font-family:ui-monospace">
-          <br>配对码只在本机有效，用来阻止任意网页连上这个服务。
-        </div>
-      </details>
+      <div id="pubMissing" role="status"></div>
+      <div id="pubPlatforms"></div>
+      <div class="dlg-note">只送到草稿箱或平台的编辑器，最后一步由你自己点发布。</div>
       <div class="dlg-actions">
-        <button id="pubSave" type="button">保存配置</button>
-        <button id="pubTest" type="button">测试连接</button>
+        <button id="pubAccounts" type="button">账号设置</button>
         <span style="flex:1"></span>
-        <button id="pubGo" class="primary" type="button">发到草稿箱</button>
         <button id="pubClose" type="button">关闭</button>
       </div>
     </div>
@@ -653,5 +651,6 @@
 <script type="module" src="find.js"></script>
 <script type="module" src="place.js"></script>
 <script type="module" src="library.js"></script>
+<script type="module" src="publish.js"></script>
 </body>
 </html>

@@ -229,15 +229,16 @@ func (s *Server) handleGetMeta(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
 	}
-	m := postMeta{Tags: e.Post.Meta.Tags, Cover: e.Post.Meta.Cover, Summary: e.Post.Summary()}
-	if m.Tags == nil {
-		m.Tags = []string{}
+	m, err := s.metaOf(p, e.Post)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read article properties", err)
+		return
 	}
 	writeJSON(w, http.StatusOK, m)
 }
 
 // handleSaveMeta writes an article's tags, cover and summary into its front
-// matter, leaving the body alone.
+// matter, leaving the body alone. Files opened from outside are not touched.
 func (s *Server) handleSaveMeta(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		postMeta
@@ -252,10 +253,7 @@ func (s *Server) handleSaveMeta(w http.ResponseWriter, r *http.Request) {
 		s.failPostLookup(w, err)
 		return
 	}
-	if workspace.IsOutside(p.Path) {
-		s.fail(w, http.StatusForbidden, "从别处打开的文件，front matter 保持原样，不在这里修改", nil)
-		return
-	}
+	req.Cover, req.Summary = strings.TrimSpace(req.Cover), strings.TrimSpace(req.Summary)
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	path := s.ws.Abs(p.Path)
@@ -265,14 +263,26 @@ func (s *Server) handleSaveMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	post := cur.Post
+	if workspace.IsOutside(p.Path) {
+		if !slices.Equal(req.Tags, post.Meta.Tags) {
+			s.fail(w, http.StatusForbidden, "从别处打开的文件，front matter 保持原样，不在这里修改标签", nil)
+			return
+		}
+		if err := s.saveOutsideMeta(p, post, req.postMeta); err != nil {
+			s.fail(w, http.StatusInternalServerError, "save article properties", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"hash": cur.Hash})
+		return
+	}
 	post.Meta.Tags = nil
 	for _, t := range req.Tags {
 		if t = strings.TrimSpace(t); t != "" && !slices.Contains(post.Meta.Tags, t) {
 			post.Meta.Tags = append(post.Meta.Tags, t)
 		}
 	}
-	post.Meta.Cover = strings.TrimSpace(req.Cover)
-	post.SetSummary(strings.TrimSpace(req.Summary))
+	post.Meta.Cover = req.Cover
+	post.SetSummary(req.Summary)
 	post.Meta.Updated = time.Now()
 	e, err := s.ws.Save(path, post, req.BaseHash)
 	if errors.Is(err, workspace.ErrConflict) || req.BaseHash == "" {

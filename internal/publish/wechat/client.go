@@ -109,6 +109,16 @@ func hintFor(code int) string {
 		return "这个接口未授权：草稿箱需要已认证的订阅号或服务号"
 	case 40007, 40008:
 		return "素材 media_id 无效，封面图可能上传失败"
+	case 40005:
+		return "公众号不支持这种图片格式，请换成 JPG 或 PNG"
+	case 40009, 45001:
+		return "图片太大，公众号没有接受"
+	case 45002:
+		return "正文太长：公众号接口要求少于 2 万字符、1MB，请拆成几篇"
+	case 45003:
+		return "标题太长：公众号接口最多 32 个字"
+	case 45004:
+		return "摘要太长：公众号最多 120 个字"
 	}
 	return ""
 }
