@@ -32,6 +32,20 @@ type Request struct {
 	HTML     string `json:"html"`
 	Markdown string `json:"markdown"`
 	Digest   string `json:"digest"`
+	// Images are the local images of the article, for platforms that take
+	// markdown, and Template is the markdown with their refs as addresses.
+	// Markdown stays as written, for extensions that know nothing of this.
+	Template string  `json:"template,omitempty"`
+	Images   []Image `json:"images,omitempty"`
+}
+
+// Image is an image on this computer that the platform has to be given.
+type Image struct {
+	Ref  string `json:"ref"`
+	Src  string `json:"src"` // the address as the article has it
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Data []byte `json:"data"`
 }
 
 // Response is what the extension reports back.
@@ -40,6 +54,9 @@ type Response struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	URL   string `json:"url,omitempty"`
+	// Failed names the images that were not uploaded. It is nil, rather
+	// than empty, from an extension too old to upload any.
+	Failed []string `json:"failed"`
 	// LoggedIn reports the platform's login state for a status check.
 	LoggedIn *bool `json:"loggedIn,omitempty"`
 }

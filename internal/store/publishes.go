@@ -2,6 +2,11 @@ package store
 
 import "fmt"
 
+// StatusPublished is a record's status once the person has said that the
+// article is out. Until then it is a draft on the platform, or filled into
+// its editor, and RemoteURL is where to finish it.
+const StatusPublished = "published"
+
 type PublishRecord struct {
 	ID          int64  `db:"id"           json:"id"`
 	PostID      string `db:"post_id"      json:"postId"`
@@ -54,4 +59,30 @@ func (db *DB) LatestPublishes() (map[string][]PublishRecord, error) {
 		out[r.PostID] = append(out[r.PostID], r)
 	}
 	return out, nil
+}
+
+// ConfirmPublish notes that the article of a record is out, at url if that
+// is known. It reports whether there was such a record.
+func (db *DB) ConfirmPublish(postID string, id int64, url string) (bool, error) {
+	res, err := db.Exec(
+		`UPDATE publish_records SET status = ?, remote_url = ?
+		 WHERE id = ? AND post_id = ? AND status != 'failed'`,
+		StatusPublished, url, id, postID)
+	if err != nil {
+		return false, fmt.Errorf("confirm publish: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ConfirmPublishes does so for everything a post was sent to so far.
+func (db *DB) ConfirmPublishes(postID string) error {
+	_, err := db.Exec(
+		`UPDATE publish_records SET status = ?, remote_url = ''
+		 WHERE post_id = ? AND status NOT IN (?, 'failed')`,
+		StatusPublished, postID, StatusPublished)
+	if err != nil {
+		return fmt.Errorf("confirm publishes: %w", err)
+	}
+	return nil
 }

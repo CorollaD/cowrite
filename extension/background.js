@@ -8,10 +8,8 @@ import { injectUtils } from './platforms/utils.js';
 import { zhihu } from './platforms/zhihu.js';
 import { juejin } from './platforms/juejin.js';
 import { wechat } from './platforms/wechat.js';
-import { csdn } from './platforms/csdn.js';
-import { segmentfault } from './platforms/segmentfault.js';
 
-const PLATFORMS = { zhihu, juejin, wechat, csdn, segmentfault };
+const PLATFORMS = { zhihu, juejin, wechat };
 const DEFAULT_PORT = 8080;
 
 let socket = null;
@@ -102,14 +100,23 @@ async function runJob(req) {
     func: injectUtils,
   });
 
+  // Chrome runs the source text of the function, so fill has to be written
+  // out as one: "async fill() {}" is not valid by itself. It returns what
+  // goes wrong, because Chrome does not pass on what it throws.
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: 'MAIN',
     func: platform.fill,
-    args: [{ title: req.title, html: req.html, markdown: req.markdown }],
+    args: [{
+      title: req.title, html: req.html, markdown: req.markdown,
+      template: req.template, images: req.images,
+    }],
   });
 
-  return { id: req.id, ok: true, url: result?.url };
+  if (!result) throw new Error('没能把文章填进编辑器');
+  if (!result.ok) throw new Error(result.error);
+
+  return { id: req.id, ok: true, url: result.url, failed: result.failed };
 }
 
 function waitForTabLoad(tabId) {

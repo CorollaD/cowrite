@@ -2590,6 +2590,25 @@ $('#histRestore').onclick = async () => {
 const pubDlg = $('#pubDialog'), wxAppId = $('#wxAppId'), wxSecret = $('#wxSecret'),
       wxAuthor = $('#wxAuthor'), pubDigest = $('#pubDigest'), pubRecords = $('#pubRecords');
 
+// What was sent to a platform no longer offered keeps its name.
+const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), csdn: 'CSDN', segmentfault: T('思否') };
+
+// Notes that an article is out on a platform. cowrite only gets it as far as
+// the platform's drafts or editor, so the person has to say so.
+async function confirmPublish(postId, record) {
+  const name = PLATFORMS[record.platform] || record.platform;
+  const url = await askInput(T`已经在${name}上发布了？可以粘贴文章链接，也可以留空`, '');
+  if (url === null) return false;
+  try {
+    await api('POST', `/posts/${postId}/publishes/${record.id}/confirm`, { url });
+    await refreshList();
+    return true;
+  } catch (err) {
+    toast(err.message);
+    return false;
+  }
+}
+
 async function loadPublish() {
   const r = await api('GET', '/publish/config');
   wxAppId.value = r.wechat.appId || '';
@@ -2600,19 +2619,36 @@ async function loadPublish() {
   await loadBridge();
 
   const recs = await api('GET', `/posts/${current.id}/publishes`);
-  const PLATFORM_LABEL = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金') };
-  const STATUS_LABEL = { draft: T('已进草稿箱'), filled: T('已填进编辑器'), failed: T('失败') };
-  pubRecords.innerHTML = recs.length
-    ? `<div class="dlg-note">${T('最近发布：')}<br>` + recs.slice(0, 4).map(x =>
-        `${new Date(x.createdAt * 1000).toLocaleString(locale)} · ` +
-        `${PLATFORM_LABEL[x.platform] || x.platform} · ` +
-        `${STATUS_LABEL[x.status] || x.status}`).join('<br>') + '</div>'
-    : '';
+  const STATUS_LABEL = {
+    draft: T('已进草稿箱'), filled: T('已填进编辑器'), published: T('已发布'), failed: T('失败'),
+  };
+  const box = document.createElement('div');
+  box.className = 'dlg-note';
+  if (recs.length) box.append(T('最近发布：'));
+  const newest = new Set();   // platforms whose latest record has been listed
+  for (const x of recs.slice(0, 4)) {
+    const row = document.createElement('div');
+    row.append([new Date(x.createdAt * 1000).toLocaleString(locale), PLATFORMS[x.platform] || x.platform,
+      STATUS_LABEL[x.status] || x.status].join(' · '));
+    if (x.status !== 'failed' && !newest.has(x.platform)) {
+      newest.add(x.platform);
+      if (x.status !== 'published') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = T('确认已发布');
+        btn.onclick = async () => { if (await confirmPublish(x.postId, x)) await loadPublish(); };
+        row.append(' ', btn);
+      }
+    }
+    box.append(row);
+  }
+  pubRecords.replaceChildren(...recs.length ? [box] : []);
 }
 
 $('#pub').onclick = async () => {
   if (!current) { toast(T('先打开一篇文章')); return; }
   if (!await flush()) return;
+  $('#bridgeNote').textContent = '';
   await loadPublish();
   pubDigest.value = (await api('GET', `/posts/${current.id}/meta`)).summary;
   pubDlg.showModal();
@@ -2639,10 +2675,17 @@ async function loadBridge() {
     btn.onclick = async () => {
       btn.disabled = true;
       btn.textContent = T('发送中…');
+      const note = $('#bridgeNote');
+      note.textContent = '';
       try {
-        await api('POST', `/posts/${current.id}/publish/extension`,
+        const r = await api('POST', `/posts/${current.id}/publish/extension`,
           { platform: p.id, theme });
         toast(T`已填进${fromServer(p.name)}编辑器，检查后自己点发布`);
+        if (r.missing?.length) {
+          const names = r.missing.join(T('、'));
+          note.textContent = T`有 ${r.missing.length} 张图片没有带上，要在${fromServer(p.name)}编辑器里手动上传：${names}`
+            + (r.outdated ? '\n' + T('浏览器扩展是旧版。到 chrome://extensions 重新加载它，下次就能自动上传图片。') : '');
+        }
         await loadPublish();
       } catch (err) {
         toast(err.message);
@@ -4360,7 +4403,7 @@ const loseScopeIn = nodes => {
 };
 
 export {
-  $, api, ask, askInput, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
+  $, api, ask, askInput, confirmPublish, PLATFORMS, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,

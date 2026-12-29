@@ -58,4 +58,32 @@ export function injectUtils() {
       bubbles: true, cancelable: true, clipboardData: dt,
     }));
   };
+
+  // Has a markdown editor upload images the way it does when one is pasted:
+  // it sends the file to the platform and writes ![](address) into the text,
+  // where the address is read. Returns the addresses by ref.
+  //
+  // One at a time, and none after one that did not come back: its address
+  // could still turn up and be taken for that of the next.
+  window.__cw_uploadImages = async (cm, images, { each = 30000, all = 150000 } = {}) => {
+    const urls = {};
+    const end = Date.now() + all;
+    for (const image of images) {
+      const bytes = Uint8Array.from(atob(image.data), c => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], image.name.split('/').pop(), { type: image.type }));
+      cm.setValue('');
+      cm.getInputField().dispatchEvent(new ClipboardEvent('paste', {
+        bubbles: true, cancelable: true, clipboardData: dt,
+      }));
+      const until = Math.min(end, Date.now() + each);
+      let url;
+      while (!(url = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)/.exec(cm.getValue())?.[1]) && Date.now() < until) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!url) break;
+      urls[image.ref] = url;
+    }
+    return urls;
+  };
 }

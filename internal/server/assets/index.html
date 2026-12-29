@@ -455,10 +455,8 @@
         <input id="vol" type="range" min="0" max="1" step="0.05">
       </div>
       <div class="dlg-note">
-        真实环境录音，来自 radio aporee 声音地图（CC 授权，详见目录里的
-        <code>CREDITS.md</code>）。<br>
-        想加自己的录音，把 mp3 / ogg / wav 放进
-        <code>~/cowrite/.cowrite/sounds/</code> 就会出现在上面。
+        cowrite 不自带音频，这里循环播放你自己加的录音。也可以把 mp3 / ogg / wav / m4a / flac / opus 放进文章目录下的
+        <code>.cowrite/sounds/</code>。
       </div>
       <div class="dlg-actions">
         <button id="soundStop" type="button">停止</button>
@@ -502,6 +500,7 @@
       <h2 style="font-size:14px;margin:0">其他平台（通过浏览器扩展）</h2>
       <div class="dlg-note" id="bridgeState">检查扩展连接…</div>
       <div id="bridgePlatforms" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+      <div id="bridgeNote" role="status"></div>
       <details>
         <summary style="font-size:12px;color:var(--muted);cursor:pointer">配对码与安装说明</summary>
         <div class="dlg-note">
@@ -600,7 +599,7 @@
 
   <dialog id="boardDialog">
     <div class="dlg-body">
-      <h2>发布看板<span class="dlg-note">拖动卡片换阶段；发布后自动进入「已发布」</span></h2>
+      <h2>发布看板<span class="dlg-note">送到平台后进入「待确认」；在平台上发布了，点平台名确认，或把卡片拖到「已发布」</span></h2>
       <div id="boardCols"></div>
       <div class="dlg-actions"><button id="boardClose" type="button">关闭</button></div>
     </div>

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
@@ -259,9 +261,71 @@ func TestMarksAndBoard(t *testing.T) {
 		}
 	}
 	got := e.items()["看板"]
-	if got.Stage != stagePublished || len(got.Published) != 1 || !got.Published[0].Changed {
-		t.Errorf("published: %+v", got)
+	if got.Stage != stageSent || len(got.Published) != 1 || !got.Published[0].Changed || !got.Published[0].Pending {
+		t.Errorf("sent: %+v", got)
 	}
+}
+
+func TestPublishingIsConfirmed(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("确认", "正文")
+	send := func(platform, status string, at int64) string {
+		t.Helper()
+		r := store.PublishRecord{PostID: p.ID, Platform: platform, Status: status, RemoteURL: "https://editor/", CreatedAt: at}
+		if err := e.srv.db.AddPublishRecord(&r); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("/api/posts/%s/publishes/%d/confirm", p.ID, r.ID)
+	}
+	check := func(when, stage string, pending int) {
+		t.Helper()
+		got, n := e.items()["确认"], 0
+		for _, on := range got.Published {
+			if on.Pending {
+				n++
+			}
+			if on.URL == "https://editor/" {
+				t.Errorf("%s: the editor passes for the article", when)
+			}
+		}
+		if got.Stage != stage || n != pending {
+			t.Errorf("%s: %+v", when, got)
+		}
+	}
+	now := time.Now().Unix()
+	wechat, zhihu := send("wechat", "draft", now-20), send("zhihu", "filled", now-10)
+	failed := send("juejin", "failed", now-10)
+	check("sent", stageSent, 2)
+
+	for _, bad := range []string{"javascript:alert(1)", "zhihu.com/p/1", "https://"} {
+		if rec := e.do("POST", zhihu, map[string]string{"url": bad}, nil); rec.Code != 400 {
+			t.Errorf("%s: %d", bad, rec.Code)
+		}
+	}
+	if rec := e.do("POST", failed, map[string]string{}, nil); rec.Code != 404 {
+		t.Errorf("confirmed a failure: %d", rec.Code)
+	}
+	e.must(204, "PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"stage": stageDraft, "favorite": true})
+	check("moved back", stageDraft, 2)
+	e.must(204, "POST", zhihu, map[string]string{"url": " https://zhuanlan.zhihu.com/p/1 "})
+	check("one confirmed", stageSent, 1)
+	e.must(204, "POST", wechat, map[string]string{})
+	check("both confirmed", stagePublished, 0)
+	got := e.items()["确认"]
+	urls := map[string]string{}
+	for _, on := range got.Published {
+		urls[on.Platform] = on.URL
+	}
+	if urls["zhihu"] != "https://zhuanlan.zhihu.com/p/1" || urls["wechat"] != "" || !got.Favorite {
+		t.Errorf("confirmed: %+v", got)
+	}
+
+	// Sending it again has to be confirmed again, which moving the card does.
+	send("zhihu", "filled", now-5)
+	check("sent again", stageSent, 1)
+	e.must(204, "PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"stage": stagePublished})
+	e.must(204, "PUT", "/api/posts/"+p.ID+"/mark", map[string]any{"stage": stageReady})
+	check("moved to published and on", stageReady, 0)
 }
 
 func TestTemplates(t *testing.T) {

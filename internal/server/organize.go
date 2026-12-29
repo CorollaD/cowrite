@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ type postMark struct {
 const (
 	stageDraft     = "draft"
 	stageReady     = "ready"
+	stageSent      = "sent" // on a platform, but not known to be out there
 	stagePublished = "published"
 )
 
@@ -50,9 +52,13 @@ func (s *Server) marks() (map[string]postMark, error) {
 }
 
 type publishedOn struct {
+	ID       int64  `json:"id"`
 	Platform string `json:"platform"`
 	At       int64  `json:"at"`
-	URL      string `json:"url,omitempty"`
+	// Pending says that nobody has confirmed it is out; URL is the
+	// article's address if it is and that was given.
+	Pending bool   `json:"pending,omitempty"`
+	URL     string `json:"url,omitempty"`
 	// Changed says the article was edited after it went there.
 	Changed bool `json:"changed,omitempty"`
 }
@@ -83,11 +89,24 @@ func (s *Server) listItems() ([]postItem, error) {
 		m := marks[p.ID]
 		item := postItem{postSummary: summarize(p), Favorite: m.Favorite, Stage: m.Stage}
 		for _, r := range records[p.ID] {
-			item.Published = append(item.Published, publishedOn{
-				Platform: r.Platform, At: r.CreatedAt, URL: r.RemoteURL, Changed: r.ContentHash != p.ContentHash,
-			})
+			on := publishedOn{
+				ID: r.ID, Platform: r.Platform, At: r.CreatedAt, Changed: r.ContentHash != p.ContentHash,
+			}
 			// What was decided by hand holds until the next publish.
-			if item.Stage == "" || r.CreatedAt > m.StagedAt {
+			byHand := m.Stage != "" && r.CreatedAt <= m.StagedAt
+			switch {
+			case r.Status == store.StatusPublished:
+				on.URL = r.RemoteURL
+			case byHand && m.Stage == stagePublished:
+			default:
+				on.Pending = true
+			}
+			item.Published = append(item.Published, on)
+			switch {
+			case byHand:
+			case on.Pending:
+				item.Stage = stageSent
+			case item.Stage != stageSent:
 				item.Stage = stagePublished
 			}
 		}
@@ -109,7 +128,7 @@ func (s *Server) handleMarkPost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
-	if req.Stage != nil && !slices.Contains([]string{stageDraft, stageReady, stagePublished}, *req.Stage) {
+	if req.Stage != nil && !slices.Contains([]string{stageDraft, stageReady, stageSent, stagePublished}, *req.Stage) {
 		s.fail(w, http.StatusBadRequest, "unknown stage", nil)
 		return
 	}
@@ -118,23 +137,75 @@ func (s *Server) handleMarkPost(w http.ResponseWriter, r *http.Request) {
 		s.failPostLookup(w, err)
 		return
 	}
+	if req.Stage != nil && *req.Stage == stagePublished {
+		if err := s.db.ConfirmPublishes(id); err != nil {
+			s.fail(w, http.StatusInternalServerError, "confirm publishes", err)
+			return
+		}
+	}
+	err := s.editMark(id, func(m *postMark) {
+		if req.Favorite != nil {
+			m.Favorite = *req.Favorite
+		}
+		if req.Stage != nil {
+			m.Stage, m.StagedAt = *req.Stage, time.Now().Unix()
+		}
+	})
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "save marks", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) editMark(id string, edit func(*postMark)) error {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	marks, err := s.marks()
 	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "read marks", err)
-		return
+		return err
 	}
 	m := marks[id]
-	if req.Favorite != nil {
-		m.Favorite = *req.Favorite
-	}
-	if req.Stage != nil {
-		m.Stage, m.StagedAt = *req.Stage, time.Now().Unix()
-	}
+	edit(&m)
 	marks[id] = m
 	raw, _ := json.Marshal(marks)
-	if err := s.db.SetSetting(settingMarks, string(raw)); err != nil {
+	return s.db.SetSetting(settingMarks, string(raw))
+}
+
+// handleConfirmPublish notes that an article sent to a platform is out, with
+// its address if the person gave one.
+func (s *Server) handleConfirmPublish(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	if req.URL = strings.TrimSpace(req.URL); req.URL != "" {
+		u, err := url.Parse(req.URL)
+		if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+			s.fail(w, http.StatusBadRequest, "文章链接要以 https:// 或 http:// 开头", nil)
+			return
+		}
+	}
+	postID := chi.URLParam(r, "id")
+	id, err := strconv.ParseInt(chi.URLParam(r, "record"), 10, 64)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid record", err)
+		return
+	}
+	found, err := s.db.ConfirmPublish(postID, id, req.URL)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "confirm publish", err)
+		return
+	}
+	if !found {
+		s.fail(w, http.StatusNotFound, "没有这条发布记录", nil)
+		return
+	}
+	// From here the stage follows from the records again.
+	if err := s.editMark(postID, func(m *postMark) { m.Stage, m.StagedAt = "", 0 }); err != nil {
 		s.fail(w, http.StatusInternalServerError, "save marks", err)
 		return
 	}

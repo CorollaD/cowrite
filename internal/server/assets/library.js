@@ -5,7 +5,7 @@ import * as app from './app.js';
 import { T, fromServer, locale } from './i18n.js';
 import { choose, el, icon, isMod, place, pointRect, showMenu, toggleSetting, widthHandle } from './ui.js';
 
-const { $, api, ask, askInput, hooks, listEl, toast, POSTS_ROOT } = app;
+const { $, api, ask, askInput, confirmPublish, hooks, PLATFORMS, listEl, toast, POSTS_ROOT } = app;
 const nameOf = path => path.split(/[\\/]/).pop();
 const stem = name => name.replace(/\.[^.]+$/, '');
 const parentOf = path => path.replace(/[\\/][^\\/]*$/, '');
@@ -696,8 +696,7 @@ toggleSetting($('#propsToggle'), 'cw.props', 'props', true);
 // ---- 发布看板 -----------------------------------------------------------
 
 const boardDlg = $('#boardDialog');
-const STAGES = [['draft', T('草稿')], ['ready', T('待发布')], ['published', T('已发布')]];
-const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), csdn: 'CSDN', segmentfault: T('思否') };
+const STAGES = [['draft', T('草稿')], ['ready', T('待发布')], ['sent', T('待确认')], ['published', T('已发布')]];
 
 async function showBoard() {
   await app.refreshList();
@@ -735,11 +734,22 @@ function card(p) {
   c.append(el('div', { className: 't', textContent: titleOf(p) }),
     el('div', { className: 'm', textContent: [T`${p.wordCount} 字`, day(p.updatedAt), ...p.tags.map(t => '#' + t)].join(' · ') }));
   if (p.published?.length) {
-    c.append(el('div', { className: 'on' }, ...p.published.map(r => el('span', {
-      className: 'chip' + (r.changed ? ' changed' : ''),
-      textContent: (PLATFORMS[r.platform] || r.platform) + (r.changed ? T(' · 之后有改动') : ''),
-      title: new Date(r.at * 1000).toLocaleString(locale) + T(' 送到平台'),
-    }))));
+    c.append(el('div', { className: 'on' }, ...p.published.map(r => {
+      const name = PLATFORMS[r.platform] || r.platform;
+      const sent = new Date(r.at * 1000).toLocaleString(locale) + T(' 送到平台');
+      const can = r.pending || r.url;
+      return el(can ? 'button' : 'span', {
+        className: 'chip' + (r.changed ? ' changed' : '') + (r.pending ? ' pending' : ''),
+        textContent: name + (r.pending ? T(' · 待确认') : '') + (r.changed ? T(' · 之后有改动') : ''),
+        title: sent + (r.pending ? '\n' + T('点一下，确认已经发布') : r.url ? '\n' + r.url : ''),
+        onclick: can && (async e => {
+          e.stopPropagation();
+          if (r.pending) { if (await confirmPublish(p.id, r)) drawBoard(); }
+          else window.open(r.url, '_blank', 'noopener');
+        }),
+        onkeydown: can && (e => e.stopPropagation()),
+      });
+    })));
   }
   const openIt = () => { boardDlg.close(); app.open(p.id); };
   c.onclick = openIt;

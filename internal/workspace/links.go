@@ -64,6 +64,59 @@ func editLinks(body string, fn func(l *pageLink) bool) string {
 
 // editAllLinks is editLinks for images and links to other files as well.
 func editAllLinks(body string, fn func(l *pageLink) bool) string {
+	return editLines(body, func(line string) string {
+		if !strings.Contains(line, "](") {
+			return line
+		}
+		return pageLinkRe.ReplaceAllStringFunc(line, func(m string) string {
+			sub := pageLinkRe.FindStringSubmatch(m)
+			path, fragment, ok := localDest(sub[3])
+			if !ok {
+				return m
+			}
+			l := pageLink{sub[2], path, fragment, sub[1] == "" && isMarkdown(path)}
+			if !fn(&l) {
+				return m
+			}
+			return sub[1] + "[" + l.text + "](" + LinkDest(l.path) + l.fragment + sub[4] + ")"
+		})
+	})
+}
+
+// imageRes match the ways to give an image's address, each in its second
+// group: in place, as an <img> tag, and as a definition further down.
+var imageRes = []*regexp.Regexp{
+	regexp.MustCompile(`(!\[(?:[^\[\]\\\n]|\\.|\[[^\[\]\n]*\])*\]\(\s*)(<[^<>\n]+>|[^\s()<>]+(?:\([^\s()]*\)[^\s()<>]*)*)`),
+	regexp.MustCompile(`(<img\b[^>]*?\ssrc=")([^"\n]+)`),
+	regexp.MustCompile(`(?i)^( {0,3}\[[^\[\]\n]+\]:\s*)(<[^<>\n]+\.(?:png|jpe?g|gif|webp|svg|bmp|avif)>|\S+\.(?:png|jpe?g|gif|webp|svg|bmp|avif))(?:\s|$)`),
+}
+
+// EditImages passes the address of each image in a markdown text to fn, as
+// it would be in HTML, and puts what fn returns in its place. An address
+// that comes back the same is left as it was written.
+func EditImages(body string, fn func(src string) string) string {
+	return editLines(body, func(line string) string {
+		for _, re := range imageRes {
+			var out strings.Builder
+			done := 0
+			for _, m := range re.FindAllStringSubmatchIndex(line, -1) {
+				written := line[m[4]:m[5]]
+				src := html.UnescapeString(strings.TrimSuffix(strings.TrimPrefix(written, "<"), ">"))
+				if now := fn(src); now != src {
+					written = now
+				}
+				out.WriteString(line[done:m[4]] + written)
+				done = m[5]
+			}
+			line = out.String() + line[done:]
+		}
+		return line
+	})
+}
+
+// editLines passes each line outside of code blocks to fn, which may
+// change it.
+func editLines(body string, fn func(line string) string) string {
 	var out strings.Builder
 	fence := "" // what opened the code block we are in
 	for line := range strings.Lines(body) {
@@ -75,19 +128,8 @@ func editAllLinks(body string, fn func(l *pageLink) bool) string {
 			if strings.HasPrefix(mark, fence) && strings.TrimSpace(t[len(mark):]) == "" {
 				fence = ""
 			}
-		} else if strings.Contains(line, "](") {
-			line = pageLinkRe.ReplaceAllStringFunc(line, func(m string) string {
-				sub := pageLinkRe.FindStringSubmatch(m)
-				path, fragment, ok := localDest(sub[3])
-				if !ok {
-					return m
-				}
-				l := pageLink{sub[2], path, fragment, sub[1] == "" && isMarkdown(path)}
-				if !fn(&l) {
-					return m
-				}
-				return sub[1] + "[" + l.text + "](" + LinkDest(l.path) + l.fragment + sub[4] + ")"
-			})
+		} else {
+			line = fn(line)
 		}
 		out.WriteString(line)
 	}

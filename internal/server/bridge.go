@@ -3,14 +3,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/corollad/cowrite/internal/publish/bridge"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -21,8 +25,6 @@ var extensionPlatforms = []extensionPlatform{
 	{"zhihu", "知乎"},
 	{"juejin", "掘金"},
 	{"wechat", "公众号"},
-	{"csdn", "CSDN"},
-	{"segmentfault", "思否"},
 }
 
 type extensionPlatform struct {
@@ -31,8 +33,41 @@ type extensionPlatform struct {
 }
 
 // markdownPlatforms take the markdown source; the rest take rendered HTML.
-var markdownPlatforms = map[string]bool{
-	"juejin": true, "csdn": true, "segmentfault": true,
+var markdownPlatforms = map[string]bool{"juejin": true}
+
+// maxSentImages bounds what images come to in one job: Chrome limits what an
+// extension can hand to a page to 64 MB, and they are sent as text.
+const maxSentImages = 40 << 20
+
+// imagesToSend takes the local images out of an article's markdown, for the
+// platform to upload: it returns the markdown with a ref in place of each
+// address, the images, and the names of those that cannot be sent.
+func imagesToSend(body, postDir string) (template string, images []bridge.Image, missing []string) {
+	refs := map[string]string{} // by address
+	size := 0
+	template = workspace.EditImages(body, func(src string) string {
+		if isRemoteImage(src) {
+			return src
+		}
+		if ref, ok := refs[src]; ok {
+			return ref
+		}
+		name := src
+		if dec, err := url.PathUnescape(src); err == nil {
+			name = dec
+		}
+		data, ct, ok := readLocalImage(src, postDir)
+		if !ok || !strings.HasPrefix(ct, "image/") || size+len(data) > maxSentImages {
+			missing = append(missing, name)
+			refs[src] = src
+			return src
+		}
+		size += len(data)
+		refs[src] = fmt.Sprintf("cowrite-image-%04d", len(images)+1)
+		images = append(images, bridge.Image{Ref: refs[src], Src: src, Name: name, Type: ct, Data: data})
+		return refs[src]
+	})
+	return template, images, missing
 }
 
 func (s *Server) handleBridgeStatus(w http.ResponseWriter, r *http.Request) {
@@ -83,33 +118,43 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Generic HTML rather than the WeChat profile: these editors accept
-	// ordinary semantic markup and apply their own styling.
-	rendered, err := s.renderer.Render(entry.Post.Body, render.ProfileGeneric, req.Theme)
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "render post", err)
-		return
+	job := bridge.Request{
+		ID:       uuid.NewString(),
+		Platform: req.Platform,
+		Title:    entry.Post.Meta.Title,
+		Markdown: entry.Post.Body,
 	}
-	// The platform cannot reach files on this machine.
-	rendered.HTML, _ = embedLocalImages(rendered.HTML,
-		filepath.Dir(s.ws.Abs(p.Path)))
+	// The platform cannot reach files on this machine, so images go along.
+	// left are the ones that do not make it.
+	postDir := filepath.Dir(s.ws.Abs(p.Path))
+	var left []string
+	if markdownPlatforms[req.Platform] {
+		job.Template, job.Images, left = imagesToSend(entry.Post.Body, postDir)
+	} else {
+		// Generic HTML rather than the WeChat profile: these editors accept
+		// ordinary semantic markup and apply their own styling.
+		rendered, err := s.renderer.Render(entry.Post.Body, render.ProfileGeneric, req.Theme)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "render post", err)
+			return
+		}
+		job.HTML, left = embedLocalImages(rendered.HTML, postDir)
+	}
 
 	if _, err := s.history.Snapshot(postID, entry.Post.Body, store.KindPrePublish); err != nil {
 		s.log.Warn("pre-publish snapshot failed", "post", postID, "err", err)
 	}
 
 	// Opening a tab and waiting for an editor to mount is slow, so this
-	// allows more time than an API call would.
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	// allows more time than an API call would, and more again for uploads.
+	limit := 2 * time.Minute
+	if len(job.Images) > 0 {
+		limit = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
 
-	res, err := s.bridge.Publish(ctx, bridge.Request{
-		ID:       uuid.NewString(),
-		Platform: req.Platform,
-		Title:    entry.Post.Meta.Title,
-		HTML:     rendered.HTML,
-		Markdown: entry.Post.Body,
-	})
+	res, err := s.bridge.Publish(ctx, job)
 
 	rec := &store.PublishRecord{
 		PostID: postID, Platform: req.Platform,
@@ -134,7 +179,18 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 	if err := s.db.AddPublishRecord(rec); err != nil {
 		s.log.Warn("record publish failed", "err", err)
 	}
+	outdated := len(job.Images) > 0 && res.Failed == nil
+	if outdated {
+		for _, image := range job.Images {
+			left = append(left, image.Name)
+		}
+	}
+	left = append(left, res.Failed...)
+	slices.Sort(left)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "filled", "url": res.URL,
+		// Images to be added by hand, and whether a newer extension would
+		// have uploaded them.
+		"missing": slices.Compact(left), "outdated": outdated,
 	})
 }
