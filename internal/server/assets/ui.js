@@ -1,6 +1,7 @@
 // Small pieces of interface shared by the other modules.
 
 import { $ } from './app.js';
+import { T } from './i18n.js';
 
 export const icon = id => `<svg class="ico"><use href="#i-${id}"/></svg>`;
 
@@ -114,7 +115,7 @@ function draw(items, active) {
     row.onmousemove = () => { if (at !== i) { at = i; mark(false); } };
     rows.push(row);
   });
-  if (!items.length) rows.push(el('div', { className: 'pal-group', textContent: '没有匹配的结果' }));
+  if (!items.length) rows.push(el('div', { className: 'pal-group', textContent: T('没有匹配的结果') }));
   list.replaceChildren(...rows);
 }
 

@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const http = require('node:http');
 const net = require('node:net');
+const { T } = require('./i18n');
 
 const HOST = '127.0.0.1';
 const START_TIMEOUT = 30000; // the first index of a large workspace takes a while
@@ -22,7 +23,7 @@ async function pickPort(preferred) {
   for (let port = preferred; port < preferred + 50 && port <= 65535; port++) {
     if (await portFree(port)) return port;
   }
-  throw new Error(`端口 ${preferred} 及其后 50 个端口都被占用`);
+  throw new Error(T`端口 ${preferred} 及其后 50 个端口都被占用`);
 }
 
 function healthy(port) {
@@ -96,10 +97,10 @@ async function startServer({ binary, workspace, port, onExit }) {
   }
   if (!gone) {
     await stop();
-    throw new Error('写作服务启动超时\n' + stderr);
+    throw new Error(T('写作服务启动超时\n') + stderr);
   }
-  throw new Error(spawnError ? `无法运行 ${binary}：${spawnError.message}`
-    : stderr.trim() || '写作服务启动后立即退出');
+  throw new Error(spawnError ? T`无法运行 ${binary}：${spawnError.message}`
+    : stderr.trim() || T('写作服务启动后立即退出'));
 }
 
 module.exports = { pickPort, startServer };

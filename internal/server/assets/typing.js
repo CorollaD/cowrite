@@ -3,6 +3,7 @@
 // code, and what is pasted fits where it goes.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
 import { el, inFence, isMod } from './ui.js';
 
@@ -591,7 +592,7 @@ async function pasteConverted(html, text) {
   try { md = (await api('POST', '/to-markdown', { html })).markdown.trim() || text; }
   catch { /* the plain text will do */ }
   finally { app.pendingPastes.delete(at); }
-  if (app.current !== post || isRich()) { toast('文章或模式已切换，内容没有粘贴，请重新粘贴'); return; }
+  if (app.current !== post || isRich()) { toast(T('文章或模式已切换，内容没有粘贴，请重新粘贴')); return; }
   const { doc } = view.state;
   // Blocks need a line of their own.
   if (/\n\n|^(#{1,6} |[-*+] |\d+\. |> |```|\|)/.test(md)) {

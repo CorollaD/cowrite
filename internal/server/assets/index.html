@@ -257,10 +257,15 @@
 
   <dialog id="aiDialog" style="width:560px">
     <form method="dialog" class="dlg-body">
-      <h2>设置 <span id="aiState" class="pill">未配置</span></h2>
+      <h2>设置 <span id="aiState" class="pill">未配置</span>
+        <label class="lang">语言 / Language <select id="language">
+          <option value="">跟随系统</option>
+          <option value="zh">中文</option>
+          <option value="en">English</option>
+        </select></label></h2>
 
       <div class="dlg-tabs">
-        <button type="button" class="on" data-tab="chat">写作模型</button>
+        <button type="button" class="on" data-tab="chat" autofocus>写作模型</button>
         <button type="button" data-tab="voice">语音转写</button>
         <button type="button" data-tab="skills">Skill</button>
         <button type="button" data-tab="tools">MCP 工具</button>

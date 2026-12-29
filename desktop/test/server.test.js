@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pickPort, startServer } = require('../server');
 const { openSettings } = require('../settings');
+const { T, en, setLanguage } = require('../i18n');
 
 const binary = path.join(__dirname, '..', 'build', 'server',
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'cowrite.exe' : 'cowrite');
@@ -85,4 +86,23 @@ test('settings survive a restart and ignore bad values', t => {
   const s = openSettings(dir, defaults);
   assert.equal(s.get('port'), 8080);
   assert.equal(s.get('workspace'), defaults.workspace);
+});
+
+test('every text of the desktop app has its English', t => {
+  const used = new Set();
+  for (const f of ['main.js', 'server.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    for (const [, s] of src.matchAll(/\bT\('((?:[^'\\]|\\.)*)'\)/g)) used.add(s.replaceAll('\\n', '\n'));
+    for (const [, s] of src.matchAll(/\bT`([^`]*)`/g)) {
+      let i = 0;
+      used.add(s.replace(/\$\{(?:[^{}]|\{[^}]*\})*\}/g, () => `{${i++}}`).replaceAll('\\n', '\n'));
+    }
+    const rest = src.replace(/\bT\('(?:[^'\\]|\\.)*'\)|\bT`[^`]*`/g, '');
+    assert.doesNotMatch(rest, /\p{Script=Han}/u, `${f} has Chinese outside T()`);
+  }
+  assert.deepEqual([...used].sort(), Object.keys(en).sort());
+  t.after(() => setLanguage('zh'));
+  assert.equal(T('文件'), '文件');
+  setLanguage('en');
+  assert.equal(T`端口 ${80} 及其后 50 个端口都被占用`, 'Port 80 and the 50 after it are all in use');
 });

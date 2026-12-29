@@ -2,6 +2,7 @@
 // text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
 import { el, icon, inFence, place, showMenu, toggleSetting, widthHandle } from './ui.js';
 
@@ -44,31 +45,31 @@ pickImage.onchange = () => {
 const fmt = (...args) => () => formatCommand(...args);
 const LEVELS = [1, 2, 3, 4, 5, 6];
 const BLOCKS = [
-  ...LEVELS.map(n => [`标题 ${n}`, 'heading', `h${n} biaoti bt ${n}`, fmt('block', 'h' + n)]),
-  ['无序列表', 'ul', 'ul list liebiao lb wuxu', fmt('ul')],
-  ['有序列表', 'ol', 'ol list liebiao lb youxu', fmt('ol')],
-  ['待办列表', 'check', 'todo task daiban db', fmt('todo')],
-  ['引用', 'quote', 'quote yinyong yy', fmt('quote')],
-  ['代码块', 'codeblock', 'code daima dm', fmt('codeblock')],
-  ['表格', 'table', 'table biaoge bg', fmt('table')],
-  ['分割线', 'hr', 'hr line fengexian fgx', fmt('hr')],
-  ['公式', 'math', 'math gongshi gs latex', () => mdInsert('$$\nE = mc^2\n$$', 3, 8), 'md'],
-  ['图片', 'image', 'image img tupian tp', () => pickImage.click()],
-  ['链接', 'link', 'link lianjie lj', fmt('link')],
+  ...LEVELS.map(n => [T`标题 ${n}`, 'heading', `h${n} biaoti bt ${n}`, fmt('block', 'h' + n)]),
+  [T('无序列表'), 'ul', 'ul list liebiao lb wuxu', fmt('ul')],
+  [T('有序列表'), 'ol', 'ol list liebiao lb youxu', fmt('ol')],
+  [T('待办列表'), 'check', 'todo task daiban db', fmt('todo')],
+  [T('引用'), 'quote', 'quote yinyong yy', fmt('quote')],
+  [T('代码块'), 'codeblock', 'code daima dm', fmt('codeblock')],
+  [T('表格'), 'table', 'table biaoge bg', fmt('table')],
+  [T('分割线'), 'hr', 'hr line fengexian fgx', fmt('hr')],
+  [T('公式'), 'math', 'math gongshi gs latex', () => mdInsert('$$\nE = mc^2\n$$', 3, 8), 'md'],
+  [T('图片'), 'image', 'image img tupian tp', () => pickImage.click()],
+  [T('链接'), 'link', 'link lianjie lj', fmt('link')],
 ];
 
 function slashItems(q) {
   const inCell = isRich() && app.inRichCell();
   const items = BLOCKS.filter(b => (b[4] !== 'md' || !isRich()) && (!inCell || ['image', 'link'].includes(b[1])))
-    .map(([label, ic, keys, run]) => ({ group: '插入', label, icon: ic, keys, run }));
+    .map(([label, ic, keys, run]) => ({ group: T('插入'), label, icon: ic, keys, run }));
   if (aiReady()) {
     items.push(
-      { group: 'AI', label: '续写', icon: 'spark', keys: 'ai continue xuxie xx', run: () => app.runCommand('continue') },
-      { group: 'AI', label: '润色全文', icon: 'spark', keys: 'ai polish runse rs', run: () => app.runCommand('polish') },
-      { group: 'AI', label: '起标题', icon: 'spark', keys: 'ai title biaoti qbt', run: () => app.runCommand('title') },
-      { group: 'AI', label: '写摘要', icon: 'spark', keys: 'ai summary zhaiyao zy', run: () => app.runCommand('summary') },
+      { group: 'AI', label: T('续写'), icon: 'spark', keys: 'ai continue xuxie xx', run: () => app.runCommand('continue') },
+      { group: 'AI', label: T('润色全文'), icon: 'spark', keys: 'ai polish runse rs', run: () => app.runCommand('polish') },
+      { group: 'AI', label: T('起标题'), icon: 'spark', keys: 'ai title biaoti qbt', run: () => app.runCommand('title') },
+      { group: 'AI', label: T('写摘要'), icon: 'spark', keys: 'ai summary zhaiyao zy', run: () => app.runCommand('summary') },
       ...skills.map(s => ({
-        group: 'Skill（润色全文）', label: s.name, icon: 'brush', keys: 'skill ' + (s.description || ''),
+        group: T('Skill（润色全文）'), label: s.name, icon: 'brush', keys: 'skill ' + (s.description || ''),
         run: () => app.runCommand('polish', { skill: s.name }),
       })));
   }
@@ -201,34 +202,34 @@ richEl.addEventListener('input', () => { typed = true; hooks.dispatchEvent(new E
 
 const bubble = $('#bubble');
 const EDITS = [
-  ['润色', () => app.runCommand('polish')],
+  [T('润色'), () => app.runCommand('polish')],
   ...[
-    ['精简', '精简这段文字，去掉重复和空话，保留全部信息点'],
-    ['扩写', '在不编造事实的前提下，把意思展开说得更充分'],
-    ['更口语', '改得更口语、更像在跟朋友说话'],
-    ['更正式', '改得更正式、更书面'],
-    ['改错别字', '只改正错别字、语病和标点，其他一律不动'],
+    [T('精简'), '精简这段文字，去掉重复和空话，保留全部信息点'],
+    [T('扩写'), '在不编造事实的前提下，把意思展开说得更充分'],
+    [T('更口语'), '改得更口语、更像在跟朋友说话'],
+    [T('更正式'), '改得更正式、更书面'],
+    [T('改错别字'), '只改正错别字、语病和标点，其他一律不动'],
   ].map(([label, instruction]) => [label, () => app.runCommand('edit', { instruction })]),
 ];
 
 bubble.innerHTML = `
   <div class="row">
-    <button data-ai title="用 AI 修改">${icon('spark')}AI</button><span class="sep"></span>
-    <button data-pal="palBlock" title="段落样式"><span></span>${icon('chevron')}</button><span class="sep"></span>
-    <button data-f="bold" title="加粗"><b>B</b></button>
-    <button data-f="italic" title="斜体"><i>I</i></button>
-    <button data-f="underline" title="下划线"><u>U</u></button>
-    <button data-f="strike" title="删除线"><s>S</s></button>
-    <button data-f="code" title="行内代码">${icon('code')}</button>
-    <button data-f="link" title="链接（⌘K）">${icon('link')}</button>
-    <button data-pal="palSize" title="字号">字号</button>
-    <button data-pal="palColor" title="文字颜色"><span class="glyph-a">A</span></button>
-    <button data-pal="palHilite" title="背景高亮">${icon('hilite')}</button>
-    <button data-f="quote" title="引用">${icon('quote')}</button>
+    <button data-ai title="${T('用 AI 修改')}">${icon('spark')}AI</button><span class="sep"></span>
+    <button data-pal="palBlock" title="${T('段落样式')}"><span></span>${icon('chevron')}</button><span class="sep"></span>
+    <button data-f="bold" title="${T('加粗')}"><b>B</b></button>
+    <button data-f="italic" title="${T('斜体')}"><i>I</i></button>
+    <button data-f="underline" title="${T('下划线')}"><u>U</u></button>
+    <button data-f="strike" title="${T('删除线')}"><s>S</s></button>
+    <button data-f="code" title="${T('行内代码')}">${icon('code')}</button>
+    <button data-f="link" title="${T('链接（⌘K）')}">${icon('link')}</button>
+    <button data-pal="palSize" title="${T('字号')}">${T('字号')}</button>
+    <button data-pal="palColor" title="${T('文字颜色')}"><span class="glyph-a">A</span></button>
+    <button data-pal="palHilite" title="${T('背景高亮')}">${icon('hilite')}</button>
+    <button data-f="quote" title="${T('引用')}">${icon('quote')}</button>
   </div>
   <div class="ai" hidden>
     <div class="row chips"></div>
-    <input placeholder="或者说说要怎么改，按回车" aria-label="修改要求">
+    <input placeholder="${T('或者说说要怎么改，按回车')}" aria-label="${T('修改要求')}">
   </div>`;
 const aiPart = bubble.querySelector('.ai'), aiInput = aiPart.querySelector('input');
 aiPart.querySelector('.chips').append(...EDITS.map(([label, run]) => {
@@ -239,12 +240,12 @@ aiPart.querySelector('.chips').append(...EDITS.map(([label, run]) => {
 
 // What the selected paragraph can be turned into: [value, label, mark, command].
 const STYLES = [
-  ['p', '正文', 'T', 'block', 'p'],
-  ...LEVELS.map(n => ['h' + n, `标题 ${n}`, 'H' + n, 'block', 'h' + n]),
+  ['p', T('正文'), 'T', 'block', 'p'],
+  ...LEVELS.map(n => ['h' + n, T`标题 ${n}`, 'H' + n, 'block', 'h' + n]),
   null,
-  ['ul', '无序列表', icon('ul'), 'ul'],
-  ['ol', '有序列表', icon('ol'), 'ol'],
-  ['codeblock', '代码块', icon('codeblock'), 'codeblock'],
+  ['ul', T('无序列表'), icon('ul'), 'ul'],
+  ['ol', T('有序列表'), icon('ol'), 'ol'],
+  ['codeblock', T('代码块'), icon('codeblock'), 'codeblock'],
 ];
 const styleMenu = $('#palBlock'), styleBtn = bubble.querySelector('[data-pal="palBlock"]');
 styleMenu.addEventListener('mousedown', e => e.preventDefault());   // the selection must stay
@@ -402,8 +403,8 @@ function goTo(h) {
 function drawToc() {
   headings = app.current ? readHeadings() : [];
   titled = headings[0]?.level === 1 && !headings.slice(1).some(h => h.level === 1);
-  tocTitle.textContent = titled ? headings[0].text : '本页目录';
-  tocTitle.title = titled ? '回到开头' : '';
+  tocTitle.textContent = titled ? headings[0].text : T('本页目录');
+  tocTitle.title = titled ? T('回到开头') : '';
   tocTitle.disabled = !titled;
 
   // Each heading knows the one it is under, and whether any are under it.
@@ -432,7 +433,7 @@ function drawTocRows() {
     row.style.setProperty('--depth', h.depth);
     if (h.parts) {
       const open = !folded.has(h.key);
-      const b = el('button', { type: 'button', className: 'fold', title: open ? '收起下级标题' : '展开下级标题' });
+      const b = el('button', { type: 'button', className: 'fold', title: open ? T('收起下级标题') : T('展开下级标题') });
       b.innerHTML = icon('chevron');
       b.setAttribute('aria-expanded', open);
       b.onclick = () => { if (open) folded.add(h.key); else folded.delete(h.key); drawTocRows(); };
@@ -658,26 +659,26 @@ function blockMenu(node) {
   const plain = /^(P|H[1-6]|DIV|BLOCKQUOTE)$/.test(node.tagName);
   showMenu(grip.getBoundingClientRect(), [
     ...(plain ? [
-      turn('转为正文', 'pen', 'block', 'p'),
-      ...LEVELS.map(n => turn(`转为标题 ${n}`, 'heading', 'block', 'h' + n)),
-      turn('转为无序列表', 'ul', 'ul'), null] : []),
-    { label: '上移', icon: 'columns', run: () => {
+      turn(T('转为正文'), 'pen', 'block', 'p'),
+      ...LEVELS.map(n => turn(T`转为标题 ${n}`, 'heading', 'block', 'h' + n)),
+      turn(T('转为无序列表'), 'ul', 'ul'), null] : []),
+    { label: T('上移'), icon: 'columns', run: () => {
       const prev = node.previousElementSibling;
       if (prev) changeBlocks(() => prev.before(node));
     } },
-    { label: '下移', icon: 'columns', run: () => {
+    { label: T('下移'), icon: 'columns', run: () => {
       const next = node.nextElementSibling;
       if (next) changeBlocks(() => next.after(node));
     } },
-    { label: '复制一份', icon: 'copy', run: () => changeBlocks(() => node.after(node.cloneNode(true))) },
+    { label: T('复制一份'), icon: 'copy', run: () => changeBlocks(() => node.after(node.cloneNode(true))) },
     null,
-    { label: '删除', icon: 'trash', danger: true, run: () => {
+    { label: T('删除'), icon: 'trash', danger: true, run: () => {
       changeBlocks(() => {
         node.remove();
         if (!richEl.childNodes.length) richEl.append(el('p', {}, el('br')));
       });
       richEl.focus();
-      toast('已删除，⌘Z 可以撤销');
+      toast(T('已删除，⌘Z 可以撤销'));
     } },
   ]);
 }

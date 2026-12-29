@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pickPort, startServer } = require('./server');
 const { openSettings } = require('./settings');
+const { T, setLanguage } = require('./i18n');
 
 const isMac = process.platform === 'darwin';
 const exe = process.platform === 'win32' ? 'cowrite.exe' : 'cowrite';
@@ -72,9 +73,9 @@ function createWindow() {
     tries = 0;
     const choice = dialog.showMessageBoxSync(w, {
       type: 'warning',
-      message: '还有内容没保存',
-      detail: '自动保存没有成功。返回后可以查看原因，或先把内容复制出来。',
-      buttons: ['返回编辑', '放弃改动并关闭'],
+      message: T('还有内容没保存'),
+      detail: T('自动保存没有成功。返回后可以查看原因，或先把内容复制出来。'),
+      buttons: [T('返回编辑'), T('放弃改动并关闭')],
       defaultId: 0, cancelId: 0,
     });
     if (choice === 1) w.destroy();
@@ -88,13 +89,13 @@ function createWindow() {
   w.webContents.on('context-menu', (_e, p) => {
     const items = [];
     if (p.linkURL && !ownURL(p.linkURL)) {
-      items.push({ label: '在浏览器中打开链接', click: () => openExternal(p.linkURL) });
+      items.push({ label: T('在浏览器中打开链接'), click: () => openExternal(p.linkURL) });
     }
     if (p.isEditable) {
-      items.push({ role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' },
-        { role: 'paste', label: '粘贴' }, { role: 'selectAll', label: '全选' });
+      items.push({ role: 'cut', label: T('剪切') }, { role: 'copy', label: T('复制') },
+        { role: 'paste', label: T('粘贴') }, { role: 'selectAll', label: T('全选') });
     } else if (p.selectionText) {
-      items.push({ role: 'copy', label: '复制' });
+      items.push({ role: 'copy', label: T('复制') });
     }
     if (items.length) Menu.buildFromTemplate(items).popup({ window: w });
   });
@@ -121,6 +122,7 @@ app.on('web-contents-created', (_e, contents) => {
       // The page can ask for the dialog, but never name a file.
       if (u.pathname === '/desktop/open-file') pickAndOpen(false);
       if (u.pathname === '/desktop/open-folder') pickAndOpen(true);
+      if (u.pathname === '/desktop/language') changeLanguage(u.searchParams.get('set'));
     } else {
       openExternal(url);
     }
@@ -152,7 +154,7 @@ async function exportPDF(url) {
     const { filePath } = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
     if (filePath) await fs.promises.writeFile(filePath, data);
   } catch (err) {
-    dialog.showErrorBox('导出 PDF 失败', String(err.message || err));
+    dialog.showErrorBox(T('导出 PDF 失败'), String(err.message || err));
   } finally {
     page.destroy();
   }
@@ -175,8 +177,8 @@ function setupPermissions() {
     const ok = await systemPreferences.askForMediaAccess('microphone').catch(() => false);
     if (!ok) {
       dialog.showMessageBox({
-        type: 'info', message: '没有麦克风权限',
-        detail: '在「系统设置 → 隐私与安全性 → 麦克风」里允许 cowrite，然后重新打开。',
+        type: 'info', message: T('没有麦克风权限'),
+        detail: T('在「系统设置 → 隐私与安全性 → 麦克风」里允许 cowrite，然后重新打开。'),
       });
     }
     done(ok);
@@ -213,11 +215,11 @@ const TEXT_FILE = /\.(md|markdown|txt)$/i;
 
 async function pickAndOpen(folder) {
   const options = folder
-    ? { title: '打开文件夹', message: '直接编辑里面的 Markdown 文件，不会复制', properties: ['openDirectory'] }
+    ? { title: T('打开文件夹'), message: T('直接编辑里面的 Markdown 文件，不会复制'), properties: ['openDirectory'] }
     : {
-      title: '打开文件', message: '直接编辑原文件，不会复制',
+      title: T('打开文件'), message: T('直接编辑原文件，不会复制'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Markdown 和文本', extensions: ['md', 'markdown', 'txt'] }],
+      filters: [{ name: T('Markdown 和文本'), extensions: ['md', 'markdown', 'txt'] }],
     };
   showWindow();
   const { filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
@@ -234,10 +236,17 @@ async function openFiles(files) {
   let last = null;
   const failed = [];
   for (const file of files) {
-    try { last = await server.open(file); } catch (err) { failed.push(`${file}\n${err.message}`); }
+    try { last = await server.open(file); } catch (err) { failed.push(inPageLanguage(err.message).then(why => `${file}\n${why}`)); }
   }
   if (last) await showOpened(last);
-  if (failed.length) dialog.showErrorBox('有文件没能打开', failed.join('\n\n'));
+  if (failed.length) dialog.showErrorBox(T('有文件没能打开'), (await Promise.all(failed)).join('\n\n'));
+}
+
+// The server speaks Chinese; the page has the English for what it says.
+async function inPageLanguage(text) {
+  const said = await win?.webContents.executeJavaScript(
+    `import('/i18n.js').then(m => m.fromServer(${JSON.stringify(text)}))`).catch(() => null);
+  return said || text;
 }
 
 async function showOpened(opened) {
@@ -254,87 +263,99 @@ const filesIn = (argv, cwd) => argv.slice(1)
 
 async function changeWorkspace() {
   const { filePaths: [dir] } = await dialog.showOpenDialog({
-    title: '选择文章目录',
-    message: '选择存放文章的目录',
+    title: T('选择文章目录'),
+    message: T('选择存放文章的目录'),
     defaultPath: settings.get('workspace'),
     properties: ['openDirectory', 'createDirectory'],
   });
   if (!dir || dir === settings.get('workspace')) return;
   const { response } = await dialog.showMessageBox({
     type: 'question',
-    message: '切换文章目录？',
-    detail: `${dir}\n\ncowrite 会在里面建 posts/ 和 .cowrite/，然后重新打开。原目录里的文章不会移动。`,
-    buttons: ['切换并重新打开', '取消'], defaultId: 0, cancelId: 1,
+    message: T('切换文章目录？'),
+    detail: T`${dir}\n\ncowrite 会在里面建 posts/ 和 .cowrite/，然后重新打开。原目录里的文章不会移动。`,
+    buttons: [T('切换并重新打开'), T('取消')], defaultId: 0, cancelId: 1,
   });
   if (response !== 0) return;
   settings.set({ workspace: dir });
   restart();
 }
 
+// The one chosen in the page, or else the system's, as the page does it.
+function useLanguage() {
+  setLanguage(settings.get('language') || (app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en'));
+  Menu.setApplicationMenu(buildMenu());
+}
+
+function changeLanguage(to) {
+  settings.set({ language: ['zh', 'en'].includes(to) ? to : undefined });
+  useLanguage();
+}
+
 function buildMenu() {
   const openPath = dir => async () => {
     const err = await shell.openPath(dir);
-    if (err) dialog.showErrorBox('打不开目录', `${dir}\n${err}`);
+    if (err) dialog.showErrorBox(T('打不开目录'), `${dir}\n${err}`);
   };
   const workspace = settings.get('workspace');
-  const settingsItem = { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => click('#aiSettings') };
+  const settingsItem = { label: T('设置…'), accelerator: 'CmdOrCtrl+,', click: () => click('#aiSettings') };
   return Menu.buildFromTemplate([
     ...(isMac ? [{
       label: 'cowrite',
       submenu: [
-        { role: 'about', label: '关于 cowrite' }, { type: 'separator' },
+        { role: 'about', label: T('关于 cowrite') }, { type: 'separator' },
         settingsItem, { type: 'separator' },
-        { role: 'hide', label: '隐藏 cowrite' }, { role: 'hideOthers', label: '隐藏其他' },
-        { role: 'unhide', label: '全部显示' }, { type: 'separator' },
-        { role: 'quit', label: '退出 cowrite' },
+        { role: 'hide', label: T('隐藏 cowrite') }, { role: 'hideOthers', label: T('隐藏其他') },
+        { role: 'unhide', label: T('全部显示') }, { type: 'separator' },
+        { role: 'quit', label: T('退出 cowrite') },
       ],
     }] : []),
     {
-      label: '文件',
+      label: T('文件'),
       submenu: [
-        { label: '新建文章', accelerator: 'CmdOrCtrl+N', click: () => click('#new') },
-        { label: '打开文件…', accelerator: 'CmdOrCtrl+O', click: () => pickAndOpen(false) },
-        { label: '打开文件夹…', accelerator: 'CmdOrCtrl+Shift+O', click: () => pickAndOpen(true) },
+        { label: T('新建文章'), accelerator: 'CmdOrCtrl+N', click: () => click('#new') },
+        { label: T('新建文件夹…'), accelerator: 'CmdOrCtrl+Shift+N', click: () => click('#newFolder') },
+        { label: T('打开文件…'), accelerator: 'CmdOrCtrl+O', click: () => pickAndOpen(false) },
+        { label: T('打开文件夹…'), accelerator: 'CmdOrCtrl+Shift+O', click: () => pickAndOpen(true) },
         { type: 'separator' },
-        { label: '导入文件…', click: () => click('#importFiles') },
-        { label: '导入文件夹…', click: () => click('#importFolder') },
+        { label: T('导入文件…'), click: () => click('#importFiles') },
+        { label: T('导入文件夹…'), click: () => click('#importFolder') },
         { type: 'separator' },
-        { label: '导出…', accelerator: 'CmdOrCtrl+Shift+E', click: () => click('#export') },
-        { label: '发布…', click: () => click('#pub') },
+        { label: T('导出…'), accelerator: 'CmdOrCtrl+Shift+E', click: () => click('#export') },
+        { label: T('发布…'), click: () => click('#pub') },
         { type: 'separator' },
-        { label: '打开文章目录', click: openPath(path.join(workspace, 'posts')) },
-        { label: '更换文章目录…', click: changeWorkspace },
+        { label: T('打开文章目录'), click: openPath(path.join(workspace, 'posts')) },
+        { label: T('更换文章目录…'), click: changeWorkspace },
         { type: 'separator' },
-        ...(isMac ? [{ role: 'close', label: '关闭窗口' }]
-          : [settingsItem, { type: 'separator' }, { role: 'quit', label: '退出' }]),
+        ...(isMac ? [{ role: 'close', label: T('关闭窗口') }]
+          : [settingsItem, { type: 'separator' }, { role: 'quit', label: T('退出') }]),
       ],
     },
     {
-      label: '编辑',
+      label: T('编辑'),
       submenu: [
-        { label: '撤销', accelerator: 'CmdOrCtrl+Z', click: () => undo('undo') },
-        { label: '重做', accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y', click: () => undo('redo') },
+        { label: T('撤销'), accelerator: 'CmdOrCtrl+Z', click: () => undo('undo') },
+        { label: T('重做'), accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y', click: () => undo('redo') },
         { type: 'separator' },
-        { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
-        { role: 'pasteAndMatchStyle', label: '粘贴为纯文本' }, { role: 'selectAll', label: '全选' },
+        { role: 'cut', label: T('剪切') }, { role: 'copy', label: T('复制') }, { role: 'paste', label: T('粘贴') },
+        { role: 'pasteAndMatchStyle', label: T('粘贴为纯文本') }, { role: 'selectAll', label: T('全选') },
       ],
     },
     {
-      label: '显示',
+      label: T('显示'),
       submenu: [
-        { label: '显示 / 隐藏预览', click: () => click('#toggle') }, { type: 'separator' },
-        { role: 'resetZoom', label: '实际大小' }, { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' }, { type: 'separator' },
-        { role: 'togglefullscreen', label: '全屏' },
+        { label: T('显示 / 隐藏预览'), click: () => click('#toggle') }, { type: 'separator' },
+        { role: 'resetZoom', label: T('实际大小') }, { role: 'zoomIn', label: T('放大') },
+        { role: 'zoomOut', label: T('缩小') }, { type: 'separator' },
+        { role: 'togglefullscreen', label: T('全屏') },
       ],
     },
-    { role: 'windowMenu', label: '窗口' },
+    { role: 'windowMenu', label: T('窗口') },
     {
-      role: 'help', label: '帮助',
+      role: 'help', label: T('帮助'),
       submenu: [
-        { label: '打开浏览器扩展目录', click: openPath(EXTENSION_DIR) },
-        { label: '打开日志目录', click: openPath(path.join(workspace, '.cowrite', 'logs')) },
-        { role: 'toggleDevTools', label: '开发者工具' },
+        { label: T('打开浏览器扩展目录'), click: openPath(EXTENSION_DIR) },
+        { label: T('打开日志目录'), click: openPath(path.join(workspace, '.cowrite', 'logs')) },
+        { role: 'toggleDevTools', label: T('开发者工具') },
       ],
     },
   ]);
@@ -356,9 +377,9 @@ async function serverDied(stderr) {
   const { port } = server;
   for (;;) {
     const { response } = await dialog.showMessageBox({
-      type: 'error', message: '写作服务意外停止',
-      detail: '重新启动后，没保存的内容会自动再保存一次。\n\n' + stderr.slice(-600),
-      buttons: ['重新启动', '退出'], defaultId: 0, cancelId: 0,
+      type: 'error', message: T('写作服务意外停止'),
+      detail: T('重新启动后，没保存的内容会自动再保存一次。\n\n') + stderr.slice(-600),
+      buttons: [T('重新启动'), T('退出')], defaultId: 0, cancelId: 0,
     });
     if (response === 1) return app.quit();
     try {
@@ -376,7 +397,7 @@ async function serverDied(stderr) {
 async function start() {
   settings = openSettings(app.getPath('userData'),
     { workspace: path.join(os.homedir(), 'cowrite'), port: 8080 });
-  Menu.setApplicationMenu(buildMenu());
+  useLanguage();
   setupPermissions();
   for (;;) {
     try {
@@ -384,9 +405,9 @@ async function start() {
       break;
     } catch (err) {
       const choice = dialog.showMessageBoxSync({
-        type: 'error', message: 'cowrite 启动失败',
-        detail: `文章目录：${settings.get('workspace')}\n\n${String(err.message).slice(-1000)}`,
-        buttons: ['重试', '更换文章目录…', '退出'], defaultId: 0, cancelId: 2,
+        type: 'error', message: T('cowrite 启动失败'),
+        detail: T`文章目录：${settings.get('workspace')}\n\n${String(err.message).slice(-1000)}`,
+        buttons: [T('重试'), T('更换文章目录…'), T('退出')], defaultId: 0, cancelId: 2,
       });
       if (choice === 2) return app.quit();
       if (choice === 1) {

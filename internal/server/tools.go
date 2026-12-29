@@ -273,14 +273,14 @@ func (s *Server) addTools(ctx context.Context, req *ai.Request, notify func(tool
 	notify(toolEvent{"status", "连接 MCP 服务器…"})
 	statuses, err := s.tools.Connect(ctx)
 	if err != nil {
-		notify(toolEvent{"notice", "MCP 没有启用：" + userMessage(err, toolset.ErrInvalid)})
+		notify(toolEvent{"notice", fmt.Sprintf("MCP 没有启用：%s", userMessage(err, toolset.ErrInvalid))})
 		return
 	}
 	byID := map[string]toolset.Tool{}
 	for _, st := range statuses {
 		if st.Error != "" {
 			s.log.Warn("mcp server unavailable", "server", st.Server, "err", st.Error)
-			notify(toolEvent{"notice", "MCP 服务器 " + st.Server + " 连不上，这次没有用它"})
+			notify(toolEvent{"notice", fmt.Sprintf("MCP 服务器 %s 连不上，这次没有用它", st.Server)})
 		}
 		for _, t := range st.Tools {
 			byID[t.ID] = t

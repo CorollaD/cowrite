@@ -3,6 +3,7 @@
 // write it back; a cell is an element in one and a string in the other.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
 import { el, icon, inFence, isMod, pointRect, showMenu } from './ui.js';
 
@@ -405,20 +406,20 @@ const pickLabel = el('div', { className: 'size' });
 const pickCells = Array.from({ length: PICK_ROWS * PICK_COLS }, (_, i) => {
   const rows = Math.floor(i / PICK_COLS) + 1, cols = i % PICK_COLS + 1;
   const b = el('button', { type: 'button' });
-  b.setAttribute('aria-label', `${rows} 行 ${cols} 列`);
+  b.setAttribute('aria-label', T`${rows} 行 ${cols} 列`);
   b.onmouseenter = b.onfocus = () => showSize(rows, cols);
   b.onclick = () => { app.closePalettes(); formatCommand('table', { rows, cols }); };
   return b;
 });
 function showSize(rows, cols) {
   pickCells.forEach((b, i) => b.classList.toggle('on', i % PICK_COLS < cols && i < rows * PICK_COLS));
-  pickLabel.textContent = `${rows} 行 × ${cols} 列（含表头）`;
+  pickLabel.textContent = T`${rows} 行 × ${cols} 列（含表头）`;
 }
 picker.append(...pickCells, pickLabel);
 picker.addEventListener('mousedown', e => e.preventDefault());
 const insertBtn = $('#fmt [data-fmt="table"]');
 insertBtn.onclick = () => {
-  if (here()) { toast('光标已经在表格里了'); return; }
+  if (here()) { toast(T('光标已经在表格里了')); return; }
   showSize(3, 3);
   app.togglePalette(insertBtn, picker);
 };
@@ -428,32 +429,32 @@ insertBtn.onclick = () => {
 const bar = $('#tableBar'), addRow = $('#tableAddRow'), addCol = $('#tableAddCol'), bubble = $('#bubble');
 
 const ROW_MENU = [
-  ['在上方插入一行', 'plus', 'rowAbove'], ['在下方插入一行', 'plus', 'rowBelow'], null,
-  ['上移', '', 'rowUp'], ['下移', '', 'rowDown'], ['复制一份', 'copy', 'rowCopy'], null,
-  ['删除行', 'trash', 'rowDelete'],
+  [T('在上方插入一行'), 'plus', 'rowAbove'], [T('在下方插入一行'), 'plus', 'rowBelow'], null,
+  [T('上移'), '', 'rowUp'], [T('下移'), '', 'rowDown'], [T('复制一份'), 'copy', 'rowCopy'], null,
+  [T('删除行'), 'trash', 'rowDelete'],
 ];
 const COL_MENU = [
-  ['在左侧插入一列', 'plus', 'colLeft'], ['在右侧插入一列', 'plus', 'colRight'], null,
-  ['左移', '', 'colBack'], ['右移', '', 'colForward'], null,
-  ['删除列', 'trash', 'colDelete'],
+  [T('在左侧插入一列'), 'plus', 'colLeft'], [T('在右侧插入一列'), 'plus', 'colRight'], null,
+  [T('左移'), '', 'colBack'], [T('右移'), '', 'colForward'], null,
+  [T('删除列'), 'trash', 'colDelete'],
 ];
 const CELL_MENU = [
   ...ROW_MENU.slice(0, 2), ...COL_MENU.slice(0, 2), null,
-  ['左对齐', 'left', 'align', 'left'], ['居中', 'center', 'align', 'center'], ['右对齐', 'right', 'align', 'right'], null,
-  ['清空内容', 'eraser', 'clear'], ['删除行', 'trash', 'rowDelete'], ['删除列', 'trash', 'colDelete'],
-  ['删除表格', 'trash', 'remove'],
+  [T('左对齐'), 'left', 'align', 'left'], [T('居中'), 'center', 'align', 'center'], [T('右对齐'), 'right', 'align', 'right'], null,
+  [T('清空内容'), 'eraser', 'clear'], [T('删除行'), 'trash', 'rowDelete'], [T('删除列'), 'trash', 'colDelete'],
+  [T('删除表格'), 'trash', 'remove'],
 ];
 const openMenu = (rect, menu, at) => showMenu(rect, menu.map(item => item && {
   label: item[0], icon: item[1], danger: item[1] === 'trash', run: () => apply(at, ...item.slice(2)),
 }));
 
 bar.innerHTML = `
-  <button data-menu="row" title="插入、移动、删除行">${icon('rows')}行</button>
-  <button data-menu="col" title="插入、移动、删除列">${icon('cols')}列</button><span class="sep"></span>
-  <button data-align="left" title="左对齐">${icon('left')}</button>
-  <button data-align="center" title="居中">${icon('center')}</button>
-  <button data-align="right" title="右对齐">${icon('right')}</button><span class="sep"></span>
-  <button data-remove title="删除表格">${icon('trash')}</button>`;
+  <button data-menu="row" title="${T('插入、移动、删除行')}">${icon('rows')}${T('行')}</button>
+  <button data-menu="col" title="${T('插入、移动、删除列')}">${icon('cols')}${T('列')}</button><span class="sep"></span>
+  <button data-align="left" title="${T('左对齐')}">${icon('left')}</button>
+  <button data-align="center" title="${T('居中')}">${icon('center')}</button>
+  <button data-align="right" title="${T('右对齐')}">${icon('right')}</button><span class="sep"></span>
+  <button data-remove title="${T('删除表格')}">${icon('trash')}</button>`;
 for (const b of bar.querySelectorAll('button')) b.type = 'button';
 
 bar.addEventListener('click', e => {
@@ -461,7 +462,7 @@ bar.addEventListener('click', e => {
   if (!b || !at) return;
   if (b.dataset.menu) openMenu(b.getBoundingClientRect(), b.dataset.menu === 'row' ? ROW_MENU : COL_MENU, at);
   else if (b.dataset.align) apply(at, 'align', b.dataset.align);
-  else { apply(at, 'remove'); toast('已删除表格，⌘Z 可以撤销'); }
+  else { apply(at, 'remove'); toast(T('已删除表格，⌘Z 可以撤销')); }
 });
 addRow.onclick = () => { const at = here(); if (at) apply({ ...at, r1: at.rows - 1 }, 'rowBelow'); };
 addCol.onclick = () => { const at = here(); if (at) apply({ ...at, c1: at.cols - 1 }, 'colRight'); };

@@ -59,7 +59,11 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res.HTML, _ = embedLocalImages(res.HTML, postDir)
-		doc := fmt.Sprintf(printableHTML, htmlEscape(p.Title), res.CSS, res.HTML, printScript)
+		hint := "在打印对话框里选择「存储为 PDF」即可导出。未自动弹出时按 ⌘P / Ctrl+P。"
+		if r.URL.Query().Get("lang") == "en" {
+			hint = "Choose “Save as PDF” in the print dialog. If it does not open by itself, press ⌘P / Ctrl+P."
+		}
+		doc := fmt.Sprintf(printableHTML, htmlEscape(p.Title), res.CSS, hint, res.HTML, printScript)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", printablePolicy)
 		_, _ = w.Write([]byte(doc))
@@ -115,7 +119,7 @@ body { max-width: 760px; margin: 0 auto; padding: 0 16px; }
 </style>
 </head>
 <body>
-<div class="hint">在打印对话框里选择「存储为 PDF」即可导出。未自动弹出时按 ⌘P / Ctrl+P。</div>
+<div class="hint">%s</div>
 %s
 <script>%s</script>
 </body>

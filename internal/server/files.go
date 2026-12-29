@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -60,7 +61,7 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusBadRequest, reason, err)
 			return
 		}
-		s.fail(w, http.StatusInternalServerError, "打开失败："+err.Error(), err)
+		s.fail(w, http.StatusInternalServerError, fmt.Sprintf("打开失败：%v", err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": filepath.ToSlash(o.Path), "dir": o.Dir, "postId": id})

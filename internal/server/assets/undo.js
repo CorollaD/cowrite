@@ -3,6 +3,7 @@
 // markdown.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { undoRich, redoRich, canUndoRich, canRedoRich } from './rich.js';
 import { keymap } from './vendor/codemirror.js';
 import { isMac } from './ui.js';
@@ -18,8 +19,8 @@ const mdUndo = bound(b => b.key === 'Mod-z'), mdRedo = bound(b => b.key === 'Mod
 const could = command => command({ state: view.state, dispatch() {} });
 
 const undoBtn = $('#undo'), redoBtn = $('#redo');
-undoBtn.title = `撤销（${isMac ? '⌘Z' : 'Ctrl+Z'}）`;
-redoBtn.title = `重做（${isMac ? '⌘⇧Z' : 'Ctrl+Y'}）`;
+undoBtn.title = T`撤销（${isMac ? '⌘Z' : 'Ctrl+Z'}）`;
+redoBtn.title = T`重做（${isMac ? '⌘⇧Z' : 'Ctrl+Y'}）`;
 
 function run(redo) {
   if (!app.current) return;

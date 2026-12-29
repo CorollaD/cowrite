@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -119,7 +120,7 @@ func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	path := filepath.Join(s.templatesDir(), name+".md")
 	if _, err := os.Stat(path); err == nil {
-		s.fail(w, http.StatusConflict, "已经有叫「"+name+"」的模板", nil)
+		s.fail(w, http.StatusConflict, fmt.Sprintf("已经有叫「%s」的模板", name), nil)
 		return
 	}
 	body := req.Body

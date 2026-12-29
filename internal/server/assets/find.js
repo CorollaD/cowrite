@@ -3,21 +3,22 @@
 // edited, which is what gets saved, is not touched.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { changeRich } from './rich.js';
 import { el, icon, isMod } from './ui.js';
 
 const { $, hooks, richEl, toast } = app;
 const bar = $('#findBar');
 bar.innerHTML = `
-  <input type="text" name="find" placeholder="查找" aria-label="查找" autocomplete="off">
+  <input type="text" name="find" placeholder="${T('查找')}" aria-label="${T('查找')}" autocomplete="off">
   <output aria-live="polite"></output>
-  <button type="button" data-go="-1" title="上一个（⇧回车）">上一个</button>
-  <button type="submit" title="下一个（回车）">下一个</button>
-  <label><input type="checkbox" name="exact">区分大小写</label>
-  <input type="text" name="to" placeholder="替换为" aria-label="替换为" autocomplete="off">
-  <button type="button" data-replace="one">替换</button>
-  <button type="button" data-replace="all">全部替换</button>
-  <button type="button" class="close icon" title="关闭（Esc）">×</button>`;
+  <button type="button" data-go="-1" title="${T('上一个（⇧回车）')}">${T('上一个')}</button>
+  <button type="submit" title="${T('下一个（回车）')}">${T('下一个')}</button>
+  <label><input type="checkbox" name="exact">${T('区分大小写')}</label>
+  <input type="text" name="to" placeholder="${T('替换为')}" aria-label="${T('替换为')}" autocomplete="off">
+  <button type="button" data-replace="one">${T('替换')}</button>
+  <button type="button" data-replace="all">${T('全部替换')}</button>
+  <button type="button" class="close icon" title="${T('关闭（Esc）')}">×</button>`;
 const { find, to, exact } = bar.elements, count = bar.querySelector('output');
 
 const BLOCKS = 'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, td, th, dt, dd';
@@ -64,7 +65,7 @@ function rangeOf(match) {
 }
 
 function paint(scroll = true) {
-  count.textContent = !find.value ? '' : matches.length ? `${at + 1} / ${matches.length}` : '没有找到';
+  count.textContent = !find.value ? '' : matches.length ? `${at + 1} / ${matches.length}` : T('没有找到');
   if (window.Highlight) {
     CSS.highlights.set('cw-find', new Highlight(...matches.filter((_, i) => i !== at).map(rangeOf)));
     CSS.highlights.set('cw-find-now', new Highlight(...(matches[at] ? [rangeOf(matches[at])] : [])));
@@ -148,7 +149,7 @@ bar.addEventListener('click', e => {
     search();
     at = matches.length ? 0 : -1;
     paint();
-    toast(`已替换 ${n} 处，在正文里按 ⌘Z 可以撤销`);
+    toast(T`已替换 ${n} 处，在正文里按 ⌘Z 可以撤销`);
   }
 });
 bar.addEventListener('keydown', e => {

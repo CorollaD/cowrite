@@ -284,7 +284,7 @@ func (s *Server) draftAI(w http.ResponseWriter, r *http.Request) (cfg aiConfig, 
 		}
 	}
 	if key == "" && known && p.Auth == ai.AuthAPIKey {
-		s.fail(w, http.StatusBadRequest, "先填 "+p.Name+" 的 API Key", nil)
+		s.fail(w, http.StatusBadRequest, fmt.Sprintf("先填 %s 的 API Key", p.Name), nil)
 		return cfg, "", false
 	}
 	return cfg, key, true

@@ -3,6 +3,7 @@ import {
   syntaxHighlighting, tagHighlighter, tags,
   Decoration, ViewPlugin, MatchDecorator, WidgetType, keymap, Prec,
 } from './vendor/codemirror.js';
+import { T, fromServer, language, languageChoice, locale, setLanguage } from './i18n.js';
 
 // A pasted image arrives as a base64 data URI, thousands of characters on
 // one line, which buries the text around it. Show it as a small label
@@ -17,9 +18,9 @@ class DataUriWidget extends WidgetType {
     const kb = this.bytes >= 1024 * 1024
       ? (this.bytes / 1024 / 1024).toFixed(1) + ' MB'
       : Math.max(1, Math.round(this.bytes / 1024)) + ' KB';
-    const kind = this.mime.startsWith('image/') ? '图片' : '内嵌数据';
+    const kind = this.mime.startsWith('image/') ? T('图片') : T('内嵌数据');
     el.textContent = `${kind} · ${this.mime.split('/')[1] || this.mime} · ${kb}`;
-    el.title = '内嵌的 base64 数据，已折叠显示，文件内容没有改动';
+    el.title = T('内嵌的 base64 数据，已折叠显示，文件内容没有改动');
     return el;
   }
   ignoreEvent() { return false; }
@@ -84,7 +85,7 @@ const emit = (name, more) => hooks.dispatchEvent(Object.assign(new Event(name), 
 const EditorState = new EditorView().state.constructor;
 
 // CodeMirror's search panel speaks English unless told otherwise.
-const PHRASES = {
+const PHRASES = language === 'en' ? {} : {
   Find: '查找', Replace: '替换为', next: '下一个', previous: '上一个', all: '全部选中',
   'match case': '区分大小写', 'by word': '全词匹配', regexp: '正则', replace: '替换', 'replace all': '全部替换',
   close: '关闭', 'current match': '当前匹配', 'on line': '行', 'replaced $ matches': '已替换 $ 处',
@@ -346,7 +347,7 @@ const api = async (method, path, body) => {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, data });
+  if (!res.ok) throw Object.assign(new Error(fromServer(data.error) || res.statusText), { status: res.status, data });
   return data;
 };
 
@@ -389,9 +390,9 @@ function postItem(p) {
   el.dataset.id = p.id;
   el.className = 'item' + (current?.id === p.id ? ' active' : '');
   el.innerHTML = `<div class="t"></div><div class="m"></div>`;
-  el.querySelector('.t').textContent = p.title || '无标题';
+  el.querySelector('.t').textContent = p.title || T('无标题');
   el.querySelector('.m').textContent =
-    `${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString('zh-CN')}` +
+    T`${p.wordCount} 字 · ${new Date(p.updatedAt * 1000).toLocaleDateString(locale)}` +
     (p.outside ? ` · ${p.path.split(/[\\/]/).pop()}` : '');
   if (p.outside) el.title = p.path;
   el.onclick = () => open(p.id);
@@ -399,7 +400,7 @@ function postItem(p) {
   const del = document.createElement('button');
   del.className = 'item-del';
   del.textContent = '×';
-  del.title = '删除';
+  del.title = T('删除');
   del.onclick = e => {
     e.stopPropagation();   // do not open the post we are removing
     deletePost(p);
@@ -428,12 +429,12 @@ const byName = new Intl.Collator('zh-CN', { numeric: true }).compare;
 
 // The directories a post is shown under, outermost first.
 function treePath(p) {
-  let root = { path: POSTS_ROOT, name: '我的文章' };
+  let root = { path: POSTS_ROOT, name: T('我的文章') };
   if (p.outside) {
     // Of opened folders that contain each other, the innermost.
     root = openedFolders.filter(f => inFolder(p, f.path))
       .sort((a, b) => b.path.length - a.path.length)[0];
-    if (!root) return [{ path: LOOSE_ROOT, name: '单独打开的文件' }];
+    if (!root) return [{ path: LOOSE_ROOT, name: T('单独打开的文件') }];
   }
   const dirs = [root];
   let path = root.path;
@@ -457,7 +458,7 @@ const pageAt = path => pageOfDir.get(path);
 const namesIn = path => drawnNames.get(path) || [];
 
 // What to call a directory: one with a page's subpages goes by its title.
-const dirTitle = d => { const p = pageAt(d.path); return p ? p.title || '无标题' : d.name; };
+const dirTitle = d => { const p = pageAt(d.path); return p ? p.title || T('无标题') : d.name; };
 
 function buildTree(posts) {
   const roots = new Map();
@@ -465,7 +466,7 @@ function buildTree(posts) {
     if (!siblings.has(path)) siblings.set(path, { path, name, dirs: new Map(), posts: [], count: 0 });
     return siblings.get(path);
   };
-  nodeIn(roots, { path: POSTS_ROOT, name: '我的文章' });
+  nodeIn(roots, { path: POSTS_ROOT, name: T('我的文章') });
   for (const path of emptyFolders) {
     let siblings = roots;
     const outside = path !== POSTS_ROOT && !path.startsWith(POSTS_ROOT + '/');
@@ -561,14 +562,14 @@ function renderTree(posts) {
   };
   const favorites = posts.filter(p => p.favorite);
   if (favorites.length) {
-    rows.push(sectionRow('收藏'));
+    rows.push(sectionRow(T('收藏')));
     for (const p of favorites) {
       const el = postItem(p);
       el.style.setProperty('--depth', -1);
       el.classList.add('fav');
       rows.push(el);
     }
-    rows.push(sectionRow('目录'));
+    rows.push(sectionRow(T('目录')));
   }
   const roots = buildTree(posts);
   // On its own, the top level needs no heading.
@@ -608,15 +609,15 @@ function pageRow({ name, path, post }, depth, dir, under, expanded) {
     el.insertAdjacentHTML('afterbegin',
       '<button type="button" class="fold"><svg class="ico"><use href="#i-chevron"/></svg></button>');
     const b = el.querySelector('.fold');
-    b.title = expanded ? '收起子页面' : '展开子页面';
+    b.title = expanded ? T('收起子页面') : T('展开子页面');
     b.setAttribute('aria-expanded', expanded);
     b.onclick = () => { setExpanded(path, !expanded); renderTree(treePosts); };
   }
   // Handled in library.js.
   el.querySelector('.item-del').remove();
   el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
-    <button type="button" data-act="menu" title="更多操作">⋯</button>
-    ${post.outside ? '' : '<button type="button" data-act="new" title="新建子页面">+</button>'}</span>`);
+    <button type="button" data-act="menu" title="${T('更多操作')}">⋯</button>
+    ${post.outside ? '' : `<button type="button" data-act="new" title="${T('新建子页面')}">+</button>`}</span>`);
   return el;
 }
 
@@ -641,14 +642,14 @@ function dirRow(node, depth, expanded) {
   if (node.path !== LOOSE_ROOT) {
     el.draggable = !node.opened && node.path !== POSTS_ROOT;
     el.insertAdjacentHTML('beforeend', `<span class="dir-acts">
-      <button type="button" data-act="menu" title="更多操作">⋯</button>
-      <button type="button" data-act="new" title="在这里新建文章">+</button></span>`);
+      <button type="button" data-act="menu" title="${T('更多操作')}">⋯</button>
+      <button type="button" data-act="new" title="${T('在这里新建文章')}">+</button></span>`);
   }
   if (node.opened) {
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = '×';
-    close.title = '关闭文件夹（文件不会删除）';
+    close.title = T('关闭文件夹（文件不会删除）');
     close.onclick = () => closeFolder(node.opened);
     el.querySelector('.dir-acts').append(close);
   }
@@ -683,22 +684,22 @@ function leaveArticle() {
   panesEl.style.display = 'none';
   document.body.classList.remove('editing');
   emptyEl.style.display = '';
-  setStatus('选择或新建一篇文章');
+  setStatus(T('选择或新建一篇文章'));
   updateAIButtons();
   emit('left');
 }
 
 async function deletePost(p) {
-  const name = p.title || '无标题';
+  const name = p.title || T('无标题');
   const under = allPosts.filter(o => treePath(o).some(d => d.path === subDir(p))).length;
-  const kept = under ? `\n它下面的 ${under} 个子页面会留下，放在同名文件夹里。` : '';
-  const choice = p.outside ? await ask(`从列表移除「${name}」`,
-    `文件保留在 ${p.path}，不会删除。` + kept, [
-      ['cancel', '取消'], ['hide', '从列表移除', 'primary'],
-    ]) : await ask(`删除「${name}」`,
-    `只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
-    '删除：移到回收站，可以从那里恢复。' + kept, [
-      ['cancel', '取消'], ['hide', '只从列表移除'], ['purge', '删除', 'primary'],
+  const kept = under ? T`\n它下面的 ${under} 个子页面会留下，放在同名文件夹里。` : '';
+  const choice = p.outside ? await ask(T`从列表移除「${name}」`,
+    T`文件保留在 ${p.path}，不会删除。` + kept, [
+      ['cancel', T('取消')], ['hide', T('从列表移除'), 'primary'],
+    ]) : await ask(T`删除「${name}」`,
+    T`只从列表移除：文件保留在 ${p.path}，以后编辑它会重新出现。\n` +
+    T('删除：移到回收站，可以从那里恢复。') + kept, [
+      ['cancel', T('取消')], ['hide', T('只从列表移除')], ['purge', T('删除'), 'primary'],
     ]);
   if (choice !== 'hide' && choice !== 'purge') return;
   const purge = choice === 'purge';
@@ -709,12 +710,12 @@ async function deletePost(p) {
   try {
     await api('DELETE', `/posts/${p.id}${purge ? '?purge=1' : ''}`);
   } catch (err) {
-    toast('删除失败：' + err.message);
+    toast(T('删除失败：') + err.message);
     return;
   }
   if (isOpen && current?.id === p.id) leaveArticle();
   await refreshList();
-  toast(purge ? '已移到回收站' : '已从列表移除，文件仍在');
+  toast(purge ? T('已移到回收站') : T('已从列表移除，文件仍在'));
 }
 
 let openSeq = 0;
@@ -725,7 +726,7 @@ async function open(id) {
   try {
     p = await api('GET', `/posts/${id}`);
   } catch (err) {
-    toast('打开失败：' + err.message);
+    toast(T('打开失败：') + err.message);
     return;
   }
   if (seq !== openSeq) return;   // another post was clicked meanwhile
@@ -741,7 +742,7 @@ async function open(id) {
   panesEl.style.display = '';
   document.body.classList.add('editing');
   emptyEl.style.display = 'none';
-  setStatus('已保存');
+  setStatus(T('已保存'));
   updateAIButtons();
   revealInTree(p);
   refreshList();
@@ -763,7 +764,7 @@ function markEdited(delay) {
   dirty = true;
   edits++;
   emit('content');
-  setStatus('未保存');
+  setStatus(T('未保存'));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, delay);
 }
@@ -784,7 +785,7 @@ async function saveNow() {
   // The person chose to decide later; ask again once they edit or leave.
   if (post.heldAt === edits) return false;
   const at = edits;
-  setStatus('保存中…');
+  setStatus(T('保存中…'));
   try {
     await syncRichToEditor();
     const p = await api('PUT', `/posts/${post.id}`, {
@@ -795,16 +796,16 @@ async function saveNow() {
     post.title = p.title;
   } catch (err) {
     if (err.status === 409) return resolveConflict(post, err.data);
-    setStatus('保存失败：' + err.message, true);
+    setStatus(T('保存失败：') + err.message, true);
     // The server may only be restarting; do not wait for the next key.
     if (!err.status) saveTimer = setTimeout(save, 5000);
     return false;
   }
   if (edits === at) {
     dirty = false;
-    setStatus('已保存');
+    setStatus(T('已保存'));
   } else {
-    setStatus('未保存');   // more was typed meanwhile; its own timer is set
+    setStatus(T('未保存'));   // more was typed meanwhile; its own timer is set
   }
   refreshList();
   return !dirty;
@@ -812,11 +813,11 @@ async function saveNow() {
 
 // The file changed underneath us. Never silently overwrite either side.
 async function resolveConflict(post, disk) {
-  setStatus('文件已在外部修改', true);
-  const choice = await ask('这个文件在别处被改过了',
-    '保留我的：用编辑器里的版本覆盖磁盘上的。\n' +
-    '载入磁盘版本：丢弃编辑器里没保存的内容。', [
-      ['later', '稍后决定'], ['disk', '载入磁盘版本'], ['mine', '保留我的', 'primary'],
+  setStatus(T('文件已在外部修改'), true);
+  const choice = await ask(T('这个文件在别处被改过了'),
+    T('保留我的：用编辑器里的版本覆盖磁盘上的。\n') +
+    T('载入磁盘版本：丢弃编辑器里没保存的内容。'), [
+      ['later', T('稍后决定')], ['disk', T('载入磁盘版本')], ['mine', T('保留我的'), 'primary'],
     ]);
   if (choice === 'mine') {
     post.hash = disk.diskHash;
@@ -826,7 +827,7 @@ async function resolveConflict(post, disk) {
     post.hash = disk.diskHash;
     editor.value = disk.diskBody;
     await afterLoad();
-    setStatus('已载入磁盘版本');
+    setStatus(T('已载入磁盘版本'));
     return true;
   }
   post.heldAt = edits;
@@ -840,7 +841,7 @@ async function flush() {
   while (dirty) {
     const at = edits;
     if (!await save() && edits === at) {
-      toast('还有内容没保存，先处理一下');
+      toast(T('还有内容没保存，先处理一下'));
       return false;
     }
   }
@@ -900,8 +901,8 @@ const filesOf = id => `/api/posts/${id}/files/`;
 // file is gone, must not trap the person here.
 async function flushOrDiscard() {
   if (await flush()) return true;
-  const choice = await ask('这篇还没保存成功', statusEl.textContent, [
-    ['drop', '放弃改动并离开'], ['stay', '留在这里', 'primary'],
+  const choice = await ask(T('这篇还没保存成功'), statusEl.textContent, [
+    ['drop', T('放弃改动并离开')], ['stay', T('留在这里'), 'primary'],
   ]);
   if (choice !== 'drop') return false;
   dirty = richDirty = false;
@@ -949,7 +950,7 @@ async function askInput(title, value) {
     e.preventDefault();
     $('#askActions .primary').click();
   };
-  const picked = await ask(title, input, [['cancel', '取消'], ['ok', '确定', 'primary']]);
+  const picked = await ask(title, input, [['cancel', T('取消')], ['ok', T('确定'), 'primary']]);
   return picked === 'ok' ? input.value.trim() : null;
 }
 
@@ -969,8 +970,8 @@ const pageOf = words => {
 function showWords(words) {
   const goal = Number(localStorage.getItem('cw.goal') || 0);
   const { no, filled } = pageOf(words);
-  wordsEl.textContent = goal > 0 ? `${words} / ${goal} 字` : `${words} 字`;
-  $('#sheetNo').textContent = `第 ${no} 页`;
+  wordsEl.textContent = goal > 0 ? T`${words} / ${goal} 字` : T`${words} 字`;
+  $('#sheetNo').textContent = T`第 ${no} 页`;
   $('#gauge i').style.width = (filled / PAGE) * 100 + '%';
 }
 
@@ -1066,7 +1067,7 @@ async function renderPreview() {
         `<style id="cw-style">${style}</style>` + r.html;
     }
   } catch (err) {
-    setStatus('预览失败：' + err.message, true);
+    setStatus(T('预览失败：') + err.message, true);
   }
 }
 
@@ -1094,7 +1095,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 addEventListener('keydown', async e => {
   if (e.key.toLowerCase() !== 's' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
   e.preventDefault();
-  if (current && await flush()) toast('已保存');
+  if (current && await flush()) toast(T('已保存'));
 });
 addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault(); } });
 
@@ -1102,9 +1103,9 @@ addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault();
 async function newPost(dir = '', template = '') {
   let p;
   try {
-    p = await api('POST', '/posts', { title: '', body: '# 新文章\n\n', dir, template });
+    p = await api('POST', '/posts', { title: '', body: T('# 新文章\n\n'), dir, template });
   } catch (err) {
-    toast('新建失败：' + err.message);
+    toast(T('新建失败：') + err.message);
     return;
   }
   if (folder) {   // the new article is not in it
@@ -1134,7 +1135,7 @@ themeSel.onchange = () => {
 // browsers refuse a write that comes after waiting on the network, since it
 // no longer looks like the click caused it.
 $('#copy').onclick = async () => {
-  if (!current) { toast('先打开一篇文章'); return; }
+  if (!current) { toast(T('先打开一篇文章')); return; }
   const btn = $('#copy');
   btn.disabled = true;
   let missing = [];
@@ -1156,12 +1157,12 @@ $('#copy').onclick = async () => {
       'text/plain': blob('text/plain', () => editor.value),
     })]);
     toast(missing.length
-      ? `已复制，但找不到这些图片：${missing.join('、')}`
-      : '已复制，到公众号后台编辑器里直接粘贴');
+      ? T`已复制，但找不到这些图片：${missing.join(T('、'))}`
+      : T('已复制，到公众号后台编辑器里直接粘贴'));
   } catch (err) {
     // The article's own failure says more than the clipboard's.
     const cause = await article.then(() => err, e => e);
-    toast('复制失败：' + cause.message);
+    toast(T('复制失败：') + cause.message);
   } finally {
     btn.disabled = false;
   }
@@ -1199,7 +1200,7 @@ async function loadThemes() {
   for (const t of list) {
     const o = document.createElement('option');
     o.value = t.id;
-    o.textContent = t.name;
+    o.textContent = fromServer(t.name);
     themeSel.append(o);
   }
   if (!list.some(t => t.id === theme)) theme = 'default';
@@ -1240,7 +1241,7 @@ function renderCards(box, picked, onPick, filter) {
     el.innerHTML = '<div class="n"></div><div class="d"></div>';
     const n = el.querySelector('.n');
     n.textContent = p.name;
-    const tag = running[p.id] ? '运行中' : p.auth === 'none' ? '本地' : p.free ? '免费额度' : '';
+    const tag = running[p.id] ? T('运行中') : p.auth === 'none' ? T('本地') : p.free ? T('免费额度') : '';
     if (tag) {
       const t = document.createElement('span');
       t.className = 'tag-free';
@@ -1262,13 +1263,15 @@ function setState(text, kind) {
 }
 
 function describeState() {
-  if (!aiCfg || !aiCfg.baseURL || !aiCfg.model) { setState('未配置'); return; }
+  if (!aiCfg || !aiCfg.baseURL || !aiCfg.model) { setState(T('未配置')); return; }
   setState(aiCfg.model, 'ok');
 }
 
 async function loadAI() {
   const r = await api('GET', '/ai/config');
-  providers = r.providers; commands = r.commands; aiCfg = r.config;
+  providers = r.providers.map(p => ({ ...p, name: fromServer(p.name), notes: fromServer(p.notes) }));
+  commands = r.commands.map(c => ({ ...c, label: fromServer(c.label) }));
+  aiCfg = r.config;
   describeState();
   updateAIButtons();
   showProvider(aiCfg.providerId || '', aiCfg.model, aiCfg.hasKey);
@@ -1284,20 +1287,20 @@ function showProvider(id, model = '', hasKey = false) {
   aiMessage('');
 
   const note = $('#providerNote');
-  note.textContent = p ? p.notes : '选一个服务商。想免费试用，可以选智谱 GLM、Gemini，或本机的 Ollama。';
-  if (p && p.auth === 'none' && !running[id]) note.append('现在没有检测到它在运行。');
+  note.textContent = p ? p.notes : T('选一个服务商。想免费试用，可以选智谱 GLM、Gemini，或本机的 Ollama。');
+  if (p && p.auth === 'none' && !running[id]) note.append(T('现在没有检测到它在运行。'));
   if (p?.keyURL && !running[id]) {
     const a = document.createElement('a');
     a.href = p.keyURL;
     a.target = '_blank';
     a.rel = 'noopener';
-    a.textContent = p.auth === 'none' ? '去下载' : '获取 API Key';
+    a.textContent = p.auth === 'none' ? T('去下载') : T('获取 API Key');
     note.append(' ', a);
   }
   const local = p?.auth === 'none';
   apiKeyInput.disabled = local;
-  apiKeyInput.placeholder = local ? '本地服务，不需要 key'
-    : hasKey ? '已保存，留空则不修改' : '粘贴你的 API Key';
+  apiKeyInput.placeholder = local ? T('本地服务，不需要 key')
+    : hasKey ? T('已保存，留空则不修改') : T('粘贴你的 API Key');
 
   const models = running[id] || p?.models || [];
   modelInput.value = model || models[0] || '';
@@ -1313,7 +1316,7 @@ async function pickProvider(p) {
     const r = await api('GET', '/ai/saved?provider=' + encodeURIComponent(p.id));
     // Leave alone what was typed or picked in the meantime.
     if (pickedProvider !== p.id) return;
-    if (r.hasKey) apiKeyInput.placeholder = '已保存，留空则不修改';
+    if (r.hasKey) apiKeyInput.placeholder = T('已保存，留空则不修改');
     if (r.model && modelInput.value === before) { modelInput.value = r.model; modelPicker.mark(); }
   } catch (err) { aiMessage(err.message, 'bad'); }
 }
@@ -1361,7 +1364,7 @@ async function detectLocal() {
 
 // ---- Skill 与 MCP 工具 --------------------------------------------------------
 
-const SKILL_TEMPLATE = `---
+const SKILL_TEMPLATE = T`---
 name: my-style
 description: 我的写作风格
 ---
@@ -1370,7 +1373,7 @@ description: 我的写作风格
 - 不用「赋能」「抓手」这类词
 - 英文和数字两边留空格
 `;
-const MCP_EXAMPLE = `{
+const MCP_EXAMPLE = T`{
   "mcpServers": {
     "搜索": {
       "command": "npx",
@@ -1388,7 +1391,7 @@ async function loadTools() {
   $('#mcpRefused').hidden = mcp.allowed;
   $('#mcpText').placeholder = MCP_EXAMPLE;
   $('#mcpText').value = mcp.config === EMPTY_MCP ? '' : mcp.config;
-  $('#mcpStatus').replaceChildren(...(mcp.error ? [mcpRow(mcp.error, true)] : []));
+  $('#mcpStatus').replaceChildren(...(mcp.error ? [mcpRow(fromServer(mcp.error), true)] : []));
   if (mcp.connect) {
     const { command, args } = mcp.connect;
     // Windows shells quote differently from the rest.
@@ -1409,16 +1412,16 @@ async function loadSkills() {
     const row = document.createElement('div');
     row.className = 'skill-row';
     row.innerHTML = '<input type="checkbox"><div class="txt"><div class="n"></div><div class="d"></div></div>' +
-      '<button type="button">编辑</button><button type="button">删除</button>';
+      `<button type="button">${T('编辑')}</button><button type="button">${T('删除')}</button>`;
     const [box, edit, del] = row.querySelectorAll('input, button');
     row.querySelector('.n').textContent = sk.name;
     const d = row.querySelector('.d');
-    d.textContent = d.title = sk.error || sk.description;
+    d.textContent = d.title = fromServer(sk.error) || sk.description;
     d.classList.toggle('bad', Boolean(sk.error));
     box.checked = sk.enabled;
     box.disabled = Boolean(sk.error);
-    box.title = '启用';
-    box.setAttribute('aria-label', '启用 ' + sk.name);
+    box.title = T('启用');
+    box.setAttribute('aria-label', T('启用 ') + sk.name);
     box.onchange = async () => {
       try {
         await api('PUT', '/skills/enabled', { name: sk.name, enabled: box.checked });
@@ -1426,7 +1429,7 @@ async function loadSkills() {
     };
     edit.onclick = () => editSkill(sk.name, sk.content);
     del.onclick = async () => {
-      if (await ask('删除这个 Skill？', sk.name, [['no', '取消'], ['yes', '删除', 'primary']]) !== 'yes') return;
+      if (await ask(T('删除这个 Skill？'), sk.name, [['no', T('取消')], ['yes', T('删除'), 'primary']]) !== 'yes') return;
       try {
         await api('DELETE', '/skills?name=' + encodeURIComponent(sk.name));
         if (editingSkill === sk.name) editSkill(null);
@@ -1459,7 +1462,7 @@ function stopDraft() { draft?.stop(); }
 $('#skillDraft').onclick = async () => {
   if (draft) { stopDraft(); return; }
   const text = $('#skillBrief').value.trim(), box = $('#skillText'), before = box.value;
-  if (!text) { toast('先说说想要什么样的写法'); $('#skillBrief').focus(); return; }
+  if (!text) { toast(T('先说说想要什么样的写法')); $('#skillBrief').focus(); return; }
   let es, jobId, got = '';
   const mine = draft = {
     end() {
@@ -1467,7 +1470,7 @@ $('#skillDraft').onclick = async () => {
       if (draft === mine) draft = null;
       box.readOnly = false;
       $('#skillSave').disabled = false;
-      $('#skillDraft').textContent = '起草';
+      $('#skillDraft').textContent = T('起草');
     },
     stop() {
       if (jobId) api('DELETE', `/ai/stream/${jobId}`).catch(() => {});
@@ -1478,8 +1481,8 @@ $('#skillDraft').onclick = async () => {
   box.readOnly = true;
   box.value = '';
   $('#skillSave').disabled = true;
-  $('#skillDraft').textContent = '停止';
-  const failed = msg => { mine.stop(); toast('没有写成：' + msg); };
+  $('#skillDraft').textContent = T('停止');
+  const failed = msg => { mine.stop(); toast(T('没有写成：') + msg); };
   try {
     ({ jobId } = await api('POST', '/ai/run', { command: 'skill', text }));
   } catch (err) {
@@ -1499,13 +1502,13 @@ $('#skillDraft').onclick = async () => {
     const fenced = /^```/m.test(got.slice(0, Math.max(start, 0)));
     if (start > 0) got = got.slice(start);
     if (fenced) got = got.replace(/\n```\s*$/, '\n');
-    if (!got.trim()) { failed('AI 没有返回内容'); return; }
+    if (!got.trim()) { failed(T('AI 没有返回内容')); return; }
     mine.end();
     box.value = got;
     box.scrollTop = 0;
-    toast('起草好了，看一遍再保存');
+    toast(T('起草好了，看一遍再保存'));
   });
-  es.addEventListener('error', e => failed(e.data || '连接断开'));
+  es.addEventListener('error', e => failed(fromServer(e.data) || T('连接断开')));
 };
 $('#skillCancel').onclick = () => editSkill(null);
 $('#skillSave').onclick = async () => {
@@ -1513,7 +1516,7 @@ $('#skillSave').onclick = async () => {
     await api('PUT', '/skills', { content: $('#skillText').value, replaces: editingSkill });
     editSkill(null);
     await loadSkills();
-    toast('Skill 已保存');
+    toast(T('Skill 已保存'));
   } catch (err) { toast(err.message); }
 };
 
@@ -1535,7 +1538,7 @@ function hubShow(sk, from = '') {
   hubPick = sk;
   $('#hubBrowse').hidden = Boolean(sk);
   for (const id of ['#hubDetail', '#hubBack', '#hubInstall']) $(id).hidden = !sk;
-  $('#hubTitle').textContent = sk ? sk.name : 'Skill 广场';
+  $('#hubTitle').textContent = sk ? sk.name : T('Skill 广场');
   if (!sk) return;
   $('#hubDesc').textContent = sk.description;
   $('#hubText').textContent = sk.content;
@@ -1550,12 +1553,12 @@ function hubShow(sk, from = '') {
     a.target = '_blank';
     a.rel = 'noopener';
     a.textContent = repoOf(sk.source);
-    origin.append(sk.adapted ? '根据开源 Skill 改编成适合这里使用的中文版：' : '来自 ', a);
-    if (sk.license) origin.append(` · ${sk.license} 许可证`);
-    if (sk.stars) origin.append(` · 收录时 ${stars(sk.stars)}`);
+    origin.append(sk.adapted ? T('根据开源 Skill 改编成适合这里使用的中文版：') : T('来自 '), a);
+    if (sk.license) origin.append(T` · ${sk.license} 许可证`);
+    if (sk.stars) origin.append(T` · 收录时 ${stars(sk.stars)}`);
   }
   $('#hubInstall').disabled = Boolean(sk.installed);
-  $('#hubInstall').textContent = isCreator(sk) ? '用它写一个 Skill' : sk.installed ? '已安装' : '安装并启用';
+  $('#hubInstall').textContent = isCreator(sk) ? T('用它写一个 Skill') : sk.installed ? T('已安装') : T('安装并启用');
 }
 
 async function loadHub() {
@@ -1567,15 +1570,15 @@ async function loadHub() {
   $('#hubCards').replaceChildren(...[...groups].flatMap(([name, list]) => {
     const cat = document.createElement('div');
     cat.className = 'cat';
-    cat.textContent = name;
+    cat.textContent = fromServer(name);
     const cards = document.createElement('div');
     cards.className = 'pcards';
     cards.append(...list.map(sk => {
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'pcard' + (sk.installed ? ' sel' : '');
-      hubCard(el, sk.name + (sk.installed ? '（已安装）' : ''), sk.description,
-        sk.source ? `${stars(sk.stars)} · ${repoOf(sk.source)}` : 'cowrite 自带');
+      hubCard(el, sk.name + (sk.installed ? T('（已安装）') : ''), sk.description,
+        sk.source ? `${stars(sk.stars)} · ${repoOf(sk.source)}` : T('cowrite 自带'));
       el.dataset.find = [sk.name, sk.description, sk.category, sk.source].join(' ').toLowerCase();
       el.onclick = () => hubShow(sk);
       return el;
@@ -1608,7 +1611,7 @@ function hubFilter() {
     }
     cards.hidden = cards.previousElementSibling.hidden = !any;
   }
-  $('#hubFind').textContent = link ? '查看' : '搜 GitHub';
+  $('#hubFind').textContent = link ? T('查看') : T('搜 GitHub');
 }
 
 $('#skillHub').onclick = async () => {
@@ -1631,12 +1634,12 @@ $('#hubInstall').onclick = async () => {
   btn.disabled = true;
   try {
     await api('PUT', '/skills', { content: hubPick.content, replaces: '' });
-    toast(`已安装「${hubPick.name}」`);
+    toast(T`已安装「${hubPick.name}」`);
     await Promise.all([loadHub(), loadSkills()]);
     hubShow(null);
   } catch (err) {
     btn.disabled = false;
-    ask('没有装上', err.message, [['ok', '知道了', 'primary']]);
+    ask(T('没有装上'), err.message, [['ok', T('知道了'), 'primary']]);
   }
 };
 
@@ -1658,25 +1661,25 @@ function hubGo() {
 
 async function searchGitHub(words) {
   const seq = ++hubSearch, box = $('#hubFound');
-  box.replaceChildren(mcpRow('在 GitHub 上搜索…'));
+  box.replaceChildren(mcpRow(T('在 GitHub 上搜索…')));
   box.scrollIntoView({ block: 'nearest' });
   try {
     const repos = await api('GET', '/skills/search?q=' + encodeURIComponent(words));
     if (seq !== hubSearch) return;
     if (!repos.length) {
-      showFound(mcpRow(`GitHub 上没有找到「${words}」，换个词或用英文试试`));
+      showFound(mcpRow(T`GitHub 上没有找到「${words}」，换个词或用英文试试`));
       return;
     }
     const cat = document.createElement('div');
     cat.className = 'cat';
-    cat.textContent = `GitHub 上的「${words}」，按星标排序，未经审核`;
+    cat.textContent = T`GitHub 上的「${words}」，按星标排序，未经审核`;
     const cards = document.createElement('div');
     cards.className = 'pcards';
     cards.append(...repos.map(r => {
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'pcard';
-      hubCard(el, r.name, r.description, `${stars(r.stars)} · ${r.license || '未标明许可证'}`);
+      hubCard(el, r.name, r.description, `${stars(r.stars)} · ${r.license || T('未标明许可证')}`);
       el.onclick = () => hubFind(r.url);
       return el;
     }));
@@ -1688,7 +1691,7 @@ async function searchGitHub(words) {
 
 async function hubFind(url) {
   const seq = ++hubSearch, box = $('#hubFound'), before = hubFound;
-  box.replaceChildren(mcpRow('查找中…'));
+  box.replaceChildren(mcpRow(T('查找中…')));
   box.scrollIntoView({ block: 'nearest' });
   try {
     const r = await api('POST', '/skills/find', { url });
@@ -1700,7 +1703,7 @@ async function hubFind(url) {
     }
     const back = document.createElement('button');
     back.type = 'button';
-    back.textContent = '← 回到搜索结果';
+    back.textContent = T('← 回到搜索结果');
     back.style.alignSelf = 'flex-start';
     back.onclick = () => { hubSearch++; showFound(...before); };
     const list = document.createElement('div');
@@ -1714,7 +1717,7 @@ async function hubFind(url) {
       return b;
     }));
     showFound(...(before.length ? [back] : []),
-      mcpRow(`${repoOf(url)} 里有 ${r.choices.length} 个，选一个查看：`), list);
+      mcpRow(T`${repoOf(url)} 里有 ${r.choices.length} 个，选一个查看：`), list);
   } catch (err) {
     if (seq === hubSearch) box.replaceChildren(mcpRow(err.message, true), ...before);
   }
@@ -1738,12 +1741,12 @@ $('#mcpSave').onclick = async () => {
   try {
     const saved = await api('PUT', '/mcp', { config: $('#mcpText').value });
     $('#mcpText').value = saved.config === EMPTY_MCP ? '' : saved.config;
-    box.replaceChildren(mcpRow('已保存，正在连接…首次运行可能要下载，请稍等'));
+    box.replaceChildren(mcpRow(T('已保存，正在连接…首次运行可能要下载，请稍等')));
     const servers = await api('POST', '/mcp/check');
     box.replaceChildren(...servers.map(s => s.error
-      ? mcpRow(`✕ ${s.server}：${s.error}`, true)
-      : mcpRow(`✓ ${s.server}：${s.tools.length} 个工具　${s.tools.map(t => t.name).join('、')}`)));
-    if (!servers.length) box.replaceChildren(mcpRow('已保存，没有启用的服务器'));
+      ? mcpRow('✕ ' + T`${s.server}：${fromServer(s.error)}`, true)
+      : mcpRow(T`✓ ${s.server}：${s.tools.length} 个工具　${s.tools.map(t => t.name).join(T('、'))}`)));
+    if (!servers.length) box.replaceChildren(mcpRow(T('已保存，没有启用的服务器')));
   } catch (err) {
     box.replaceChildren(mcpRow(err.message, true));
   } finally {
@@ -1755,13 +1758,13 @@ $('#mcpSave').onclick = async () => {
 // it may contain text from the article.
 async function approveTool(call) {
   const box = document.createElement('div');
-  box.append(`${call.server} · ${call.tool}\n会收到下面的内容：`);
+  box.append(T`${call.server} · ${call.tool}\n会收到下面的内容：`);
   const pre = document.createElement('pre');
   pre.className = 'tool-args';
   pre.textContent = JSON.stringify(call.args, null, 2);
   box.append(pre);
-  const picked = await ask('AI 想使用一个工具', box, [
-    ['deny', '不允许'], ['always', '总是允许这个工具'], ['once', '允许这一次', 'primary'],
+  const picked = await ask(T('AI 想使用一个工具'), box, [
+    ['deny', T('不允许')], ['always', T('总是允许这个工具')], ['once', T('允许这一次'), 'primary'],
   ]);
   await api('POST', `/ai/approve/${call.id}`, { decision: picked || 'deny' }).catch(() => {});
 }
@@ -1786,7 +1789,7 @@ async function openSettings(tab) {
   pickedProvider = '';
   try {
     await Promise.all([loadAI(), loadTools()]);
-  } catch (err) { toast('读取设置失败：' + err.message); return; }
+  } catch (err) { toast(T('读取设置失败：') + err.message); return; }
   editSkill(null);
   if (!dlg.open) dlg.showModal();
   detectLocal();
@@ -1806,15 +1809,15 @@ const OTHER_MODELS = /embed|whisper|tts|transcri|(^|[^a-z])asr|image|imagen|rera
 $('#fetchModels').onclick = async () => {
   const btn = $('#fetchModels'), id = pickedProvider;
   btn.disabled = true;
-  aiMessage('正在问服务商有哪些模型…');
+  aiMessage(T('正在问服务商有哪些模型…'));
   try {
     const models = (await api('POST', '/ai/models', draftAI())).filter(m => !OTHER_MODELS.test(m)).sort();
     if (id !== pickedProvider) return;
     modelPicker.show(models);
     const now = modelInput.value.trim();
     if (!now && models.length) { modelInput.value = models[0]; modelPicker.mark(); }
-    aiMessage(!models.length ? '服务商没有返回可用的模型' : `有 ${models.length} 个模型，点一个使用` +
-      (now && !models.includes(now) ? `。现在填的 ${now} 不在里面，可能已经下线` : ''));
+    aiMessage(!models.length ? T('服务商没有返回可用的模型') : T`有 ${models.length} 个模型，点一个使用` +
+      (now && !models.includes(now) ? T`。现在填的 ${now} 不在里面，可能已经下线` : ''));
   } catch (err) {
     if (id === pickedProvider) aiMessage(err.message, 'bad');
   } finally {
@@ -1825,12 +1828,12 @@ $('#fetchModels').onclick = async () => {
 $('#aiTest').onclick = async () => {
   const btn = $('#aiTest'), draft = draftAI();
   btn.disabled = true;
-  aiMessage('测试中…');
-  let text = `✓ ${draft.model} 连接正常`, kind = '';
+  aiMessage(T('测试中…'));
+  let text = T`✓ ${draft.model} 连接正常`, kind = '';
   try {
     await api('POST', '/ai/test', draft);
     const kept = aiCfg?.providerId === draft.providerId && aiCfg.model === draft.model && !draft.apiKey;
-    if (!kept) text += '，记得保存';
+    if (!kept) text += T('，记得保存');
   } catch (err) {
     text = err.message;
     kind = 'bad';
@@ -1860,9 +1863,9 @@ $('#aiSave').onclick = async e => {
     updateAIButtons();
     dlg.close();
     const p = providers.find(x => x.id === aiCfg.providerId);
-    toast(p?.auth === 'api_key' && !aiCfg.hasKey ? `已保存，但还没有填 ${p.name} 的 API Key` : '已保存');
+    toast(p?.auth === 'api_key' && !aiCfg.hasKey ? T`已保存，但还没有填 ${p.name} 的 API Key` : T('已保存'));
   } catch (err) {
-    toast('保存失败：' + err.message);
+    toast(T('保存失败：') + err.message);
   } finally {
     btn.disabled = false;
   }
@@ -1933,13 +1936,13 @@ async function runCommand(id, opts = {}) {
   // latest rich-text edits.
   await syncRichToEditor();
   const scope = textFor(cmd.scope);
-  if (!scope.text.trim()) { toast('没有可处理的文字'); return; }
+  if (!scope.text.trim()) { toast(T('没有可处理的文字')); return; }
   closeResult();
   lastScope = scope;
   scope.accept = opts.accept || (id === 'summary' && current && !current.outside ? summaryAccept : null);
 
-  resultTitle.textContent = cmd.label + ' 生成中…';
-  $('#resultInsert').textContent = scope.accept?.label || (scope.readonly ? '复制' : '采用');
+  resultTitle.textContent = cmd.label + T(' 生成中…');
+  $('#resultInsert').textContent = scope.accept?.label || (scope.readonly ? T('复制') : T('采用'));
   resultText.textContent = '';
   resultEl.classList.add('show');
 
@@ -1955,21 +1958,21 @@ async function runCommand(id, opts = {}) {
     // What was written before a tool call was not the answer yet.
     es.addEventListener('reset', () => { resultText.textContent = ''; });
     es.addEventListener('status', e => {
-      resultTitle.textContent = JSON.parse(e.data) || cmd.label + ' 生成中…';
+      resultTitle.textContent = fromServer(JSON.parse(e.data)) || cmd.label + T(' 生成中…');
     });
-    es.addEventListener('notice', e => toast(JSON.parse(e.data)));
+    es.addEventListener('notice', e => toast(fromServer(JSON.parse(e.data))));
     es.addEventListener('approve', e => approveTool(JSON.parse(e.data)));
     es.addEventListener('done', () => {
       resultTitle.textContent = cmd.label;
       es.close(); activeStream = null; activeJob = null;
     });
     es.addEventListener('error', e => {
-      resultTitle.textContent = cmd.label + ' 失败';
-      if (e.data) resultText.textContent += '\n\n[' + e.data + ']';
+      resultTitle.textContent = cmd.label + T(' 失败');
+      if (e.data) resultText.textContent += '\n\n[' + fromServer(e.data) + ']';
       es.close(); activeStream = null; activeJob = null;
     });
   } catch (err) {
-    resultTitle.textContent = cmd.label + ' 失败';
+    resultTitle.textContent = cmd.label + T(' 失败');
     resultText.textContent = err.message;
   }
 }
@@ -1983,7 +1986,7 @@ function stopStream() {
   if (activeJob) { api('DELETE', `/ai/stream/${activeJob}`).catch(() => {}); activeJob = null; }
 }
 
-$('#resultStop').onclick = () => { stopStream(); resultTitle.textContent = '已停止'; };
+$('#resultStop').onclick = () => { stopStream(); resultTitle.textContent = T('已停止'); };
 $('#resultDismiss').onclick = closeResult;
 
 function closeResult() {
@@ -2012,9 +2015,9 @@ $('#resultInsert').onclick = async () => {
   if (lastScope.readonly || lost) {
     try {
       await navigator.clipboard.writeText(out);
-      toast(lost ? '原来的位置已经变了，结果已复制到剪贴板' : '已复制到剪贴板');
+      toast(lost ? T('原来的位置已经变了，结果已复制到剪贴板') : T('已复制到剪贴板'));
     } catch {
-      toast('请手动复制上面的内容');
+      toast(T('请手动复制上面的内容'));
       return;
     }
     closeResult();
@@ -2080,7 +2083,7 @@ function showVoiceProvider(hasKey) {
 
 function syncVoiceKeyHint(hasKey) {
   const volc = providers.find(x => x.id === pickedVoiceProvider)?.custom === 'volcengine';
-  $('#vKey').placeholder = hasKey ? '已保存，留空则不修改' : volc ? '粘贴 Access Token' : '粘贴你的 API Key';
+  $('#vKey').placeholder = hasKey ? T('已保存，留空则不修改') : volc ? T('粘贴 Access Token') : T('粘贴你的 API Key');
 }
 
 // Chunks are transcribed while the recording is still running, so text
@@ -2131,10 +2134,10 @@ async function startRecording() {
     recorder.start(CHUNK_MS);
     recording = true;
     micBtn.classList.add('rec');
-    setStatus('录音中…');
+    setStatus(T('录音中…'));
 
-    resultTitle.textContent = '听写中…';
-    $('#resultInsert').textContent = '采用';
+    resultTitle.textContent = T('听写中…');
+    $('#resultInsert').textContent = T('采用');
     resultText.textContent = '';
     resultText.style.opacity = '.55';
     rawToggle.style.display = 'none';
@@ -2142,7 +2145,7 @@ async function startRecording() {
     resultEl.classList.add('show');
   } catch (err) {
     micWanted = false;
-    toast('无法录音：' + err.message);
+    toast(T('无法录音：') + err.message);
   }
 }
 
@@ -2182,13 +2185,13 @@ function stopRecording() {
   recording = false;
   micBtn.classList.remove('rec');
   recorder.stop();
-  setStatus('整理中…');
+  setStatus(T('整理中…'));
 }
 
 // finishRecording waits for the chunks still in flight, then cleans up the
 // assembled transcript in one pass rather than per chunk.
 async function finishRecording() {
-  resultTitle.textContent = '整理中…';
+  resultTitle.textContent = T('整理中…');
 
   for (let i = 0; i < 60 && pendingChunks > 0; i++) {
     await new Promise(r => setTimeout(r, 200));
@@ -2202,10 +2205,11 @@ async function finishRecording() {
     return;
   }
 
-  setStatus(dirty ? '未保存' : '已保存');
+  setStatus(dirty ? T('未保存') : T('已保存'));
   rawText.textContent = transcript;
   rawToggle.style.display = '';
-  rawToggle.textContent = '查看原始转写';
+  rawToggle.textContent = T('查看原始转写');
+  rawToggle.dataset.of = 'speech';
 
   const picked = selectionScope();
   const sel = picked?.text || '';
@@ -2219,16 +2223,16 @@ async function finishRecording() {
   try {
     const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
     r = await res.json();
-    if (!res.ok) throw new Error(r.error || res.statusText);
+    if (!res.ok) throw new Error(fromServer(r.error) || res.statusText);
   } catch (err) {
-    resultTitle.textContent = '整理失败，已保留原始转写';
+    resultTitle.textContent = T('整理失败，已保留原始转写');
     resultText.textContent = transcript;
     resultText.style.opacity = '';
     return;
   }
 
   if (!r.jobId) {
-    resultTitle.textContent = '转写结果（未整理）';
+    resultTitle.textContent = T('转写结果（未整理）');
     resultText.textContent = r.raw || transcript;
     resultText.style.opacity = '';
     return;
@@ -2239,10 +2243,13 @@ async function finishRecording() {
 
 // streamCleanup renders the cleaned text as it arrives.
 function streamCleanup(r, transcript) {
-  resultTitle.textContent = r.instruction ? '按语音指令修改中…' : '整理中…';
+  resultTitle.textContent = r.instruction ? T('按语音指令修改中…') : T('整理中…');
   // The spoken words were the command, so showing them as "raw transcript"
   // would be confusing.
-  if (r.instruction) rawToggle.textContent = '查看你说的指令';
+  if (r.instruction) {
+    rawToggle.textContent = T('查看你说的指令');
+    rawToggle.dataset.of = 'command';
+  }
 
   let first = true;
   const es = new EventSource(`/api/ai/stream/${r.jobId}`);
@@ -2259,13 +2266,13 @@ function streamCleanup(r, transcript) {
   });
   es.addEventListener('done', () => {
     resultText.style.opacity = '';
-    resultTitle.textContent = r.instruction ? '语音指令结果' : '语音整理';
+    resultTitle.textContent = r.instruction ? T('语音指令结果') : T('语音整理');
     es.close(); activeStream = null; activeJob = null;
   });
   es.addEventListener('error', () => {
     // Cleanup failed, but the transcript is good: show it rather than
     // losing what was just said.
-    resultTitle.textContent = '整理失败，已保留原始转写';
+    resultTitle.textContent = T('整理失败，已保留原始转写');
     if (!resultText.textContent) resultText.textContent = transcript;
     resultText.style.opacity = '';
     es.close(); activeStream = null; activeJob = null;
@@ -2273,7 +2280,7 @@ function streamCleanup(r, transcript) {
 }
 
 async function sendAudio(blob) {
-  if (!blob.size) { setStatus('没有录到声音', true); return; }
+  if (!blob.size) { setStatus(T('没有录到声音'), true); return; }
 
   const fd = new FormData();
   fd.append('audio', blob, 'clip.webm');
@@ -2283,8 +2290,8 @@ async function sendAudio(blob) {
   const sel = picked?.text || '';
   if (sel) fd.append('selection', sel);
 
-  resultTitle.textContent = '转写中…';
-  $('#resultInsert').textContent = '采用';
+  resultTitle.textContent = T('转写中…');
+  $('#resultInsert').textContent = T('采用');
   resultText.textContent = '';
   rawText.textContent = '';
   rawText.classList.remove('show');
@@ -2296,19 +2303,19 @@ async function sendAudio(blob) {
   try {
     const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
     r = await res.json();
-    if (!res.ok) throw new Error(r.error || res.statusText);
+    if (!res.ok) throw new Error(fromServer(r.error) || res.statusText);
   } catch (err) {
-    resultTitle.textContent = '转写失败';
+    resultTitle.textContent = T('转写失败');
     resultText.textContent = err.message;
-    setStatus('转写失败', true);
+    setStatus(T('转写失败'), true);
     return;
   }
 
-  setStatus(dirty ? '未保存' : '已保存');
+  setStatus(dirty ? T('未保存') : T('已保存'));
   if (!r.raw) {
-    resultTitle.textContent = '没有识别到内容';
+    resultTitle.textContent = T('没有识别到内容');
     resultEl.classList.remove('show');
-    toast('没有识别到内容');
+    toast(T('没有识别到内容'));
     return;
   }
 
@@ -2318,7 +2325,7 @@ async function sendAudio(blob) {
   rawToggle.style.display = '';
 
   if (!r.jobId) {
-    resultTitle.textContent = '转写结果（未整理）';
+    resultTitle.textContent = T('转写结果（未整理）');
     resultText.textContent = r.raw;
     return;
   }
@@ -2336,10 +2343,10 @@ async function sendAudio(blob) {
 rawToggle.onclick = () => {
   const open = !rawText.classList.contains('show');
   rawText.classList.toggle('show', open);
-  const isCmd = resultTitle.textContent.includes('指令');
+  const isCmd = rawToggle.dataset.of === 'command';
   rawToggle.textContent = open
-    ? (isCmd ? '收起指令' : '收起原始转写')
-    : (isCmd ? '查看你说的指令' : '查看原始转写');
+    ? (isCmd ? T('收起指令') : T('收起原始转写'))
+    : (isCmd ? T('查看你说的指令') : T('查看原始转写'));
 };
 
 micBtn.onclick = () => micWanted ? stopRecording() : startRecording();
@@ -2368,8 +2375,8 @@ const histDlg = $('#histDialog'), vlist = $('#vlist'),
 let selectedVersion = null;
 
 const KIND_LABEL = {
-  auto: '自动', manual: '手动',
-  'pre-publish': '发布前', 'pre-merge': '冲突前', 'pre-ai': 'AI 修改前',
+  auto: T('自动'), manual: T('手动'),
+  'pre-publish': T('发布前'), 'pre-merge': T('冲突前'), 'pre-ai': T('AI 修改前'),
 };
 
 async function loadVersions() {
@@ -2381,19 +2388,19 @@ async function loadVersions() {
   const list = await api('GET', `/posts/${current.id}/versions`);
   vlist.innerHTML = '';
   if (!list.length) {
-    histNote.textContent = '还没有快照。编辑一段时间后会自动存，也可以手动存一个。';
+    histNote.textContent = T('还没有快照。编辑一段时间后会自动存，也可以手动存一个。');
     return;
   }
-  histNote.textContent = '点一个版本可以先预览，再决定要不要恢复。';
+  histNote.textContent = T('点一个版本可以先预览，再决定要不要恢复。');
 
   for (const v of list) {
     const el = document.createElement('div');
     el.className = 'ver';
     el.innerHTML = '<span class="when"></span><span class="meta"></span>';
     el.querySelector('.when').textContent =
-      new Date(v.createdAt * 1000).toLocaleString('zh-CN');
+      new Date(v.createdAt * 1000).toLocaleString(locale);
     el.querySelector('.meta').innerHTML =
-      `${v.wordCount} 字 <span class="tag">${KIND_LABEL[v.kind] || v.kind}</span>`;
+      `${v.wordCount} ${T('字')} <span class="tag">${KIND_LABEL[v.kind] || v.kind}</span>`;
     el.onclick = async () => {
       const r = await api('GET', `/posts/${current.id}/versions/${v.id}`);
       selectedVersion = v.id;
@@ -2406,7 +2413,7 @@ async function loadVersions() {
 }
 
 $('#hist').onclick = async () => {
-  if (!current) { toast('先打开一篇文章'); return; }
+  if (!current) { toast(T('先打开一篇文章')); return; }
   await loadVersions();
   histDlg.showModal();
 };
@@ -2418,9 +2425,9 @@ $('#histSnapshot').onclick = async () => {
   try {
     await api('POST', `/posts/${current.id}/versions`);
     await loadVersions();
-    toast('已存快照');
+    toast(T('已存快照'));
   } catch (err) {
-    toast('失败：' + err.message);
+    toast(T('失败：') + err.message);
   }
 };
 
@@ -2435,11 +2442,11 @@ $('#histRestore').onclick = async () => {
     histDlg.close();
     editor.value = r.body;
     await afterLoad();
-    setStatus('已保存');
+    setStatus(T('已保存'));
     refreshList();
-    toast('已恢复（当前内容也存了快照）');
+    toast(T('已恢复（当前内容也存了快照）'));
   } catch (err) {
-    toast('恢复失败：' + err.message);
+    toast(T('恢复失败：') + err.message);
   }
 };
 
@@ -2452,24 +2459,24 @@ async function loadPublish() {
   const r = await api('GET', '/publish/config');
   wxAppId.value = r.wechat.appId || '';
   wxAuthor.value = r.wechat.author || '';
-  wxSecret.placeholder = r.wechat.hasSecret ? '已保存，留空则不修改' : '粘贴 AppSecret';
+  wxSecret.placeholder = r.wechat.hasSecret ? T('已保存，留空则不修改') : T('粘贴 AppSecret');
 
   if (!current) { pubRecords.innerHTML = ''; return; }
   await loadBridge();
 
   const recs = await api('GET', `/posts/${current.id}/publishes`);
-  const PLATFORM_LABEL = { wechat: '公众号', zhihu: '知乎', juejin: '掘金' };
-  const STATUS_LABEL = { draft: '已进草稿箱', filled: '已填进编辑器', failed: '失败' };
+  const PLATFORM_LABEL = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金') };
+  const STATUS_LABEL = { draft: T('已进草稿箱'), filled: T('已填进编辑器'), failed: T('失败') };
   pubRecords.innerHTML = recs.length
-    ? '<div class="dlg-note">最近发布：<br>' + recs.slice(0, 4).map(x =>
-        `${new Date(x.createdAt * 1000).toLocaleString('zh-CN')} · ` +
+    ? `<div class="dlg-note">${T('最近发布：')}<br>` + recs.slice(0, 4).map(x =>
+        `${new Date(x.createdAt * 1000).toLocaleString(locale)} · ` +
         `${PLATFORM_LABEL[x.platform] || x.platform} · ` +
         `${STATUS_LABEL[x.status] || x.status}`).join('<br>') + '</div>'
     : '';
 }
 
 $('#pub').onclick = async () => {
-  if (!current) { toast('先打开一篇文章'); return; }
+  if (!current) { toast(T('先打开一篇文章')); return; }
   if (!await flush()) return;
   await loadPublish();
   pubDigest.value = (await api('GET', `/posts/${current.id}/meta`)).summary;
@@ -2483,8 +2490,8 @@ async function loadBridge() {
 
   const state = $('#bridgeState');
   state.textContent = b.connected
-    ? '扩展已连接。文章会填进平台编辑器，最后一步由你自己点发布。'
-    : '扩展未连接。装好扩展并填入配对码后，这里会变成已连接。';
+    ? T('扩展已连接。文章会填进平台编辑器，最后一步由你自己点发布。')
+    : T('扩展未连接。装好扩展并填入配对码后，这里会变成已连接。');
   state.style.color = b.connected ? '' : 'var(--accent)';
 
   const box = $('#bridgePlatforms');
@@ -2492,21 +2499,21 @@ async function loadBridge() {
   for (const p of b.platforms) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = '填到' + p.name;
+    btn.textContent = T('填到') + fromServer(p.name);
     btn.disabled = !b.connected;
     btn.onclick = async () => {
       btn.disabled = true;
-      btn.textContent = '发送中…';
+      btn.textContent = T('发送中…');
       try {
         await api('POST', `/posts/${current.id}/publish/extension`,
           { platform: p.id, theme });
-        toast(`已填进${p.name}编辑器，检查后自己点发布`);
+        toast(T`已填进${fromServer(p.name)}编辑器，检查后自己点发布`);
         await loadPublish();
       } catch (err) {
         toast(err.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = '填到' + p.name;
+        btn.textContent = T('填到') + fromServer(p.name);
       }
     };
     box.append(btn);
@@ -2524,17 +2531,17 @@ $('#pubSave').onclick = async () => {
     });
     wxSecret.value = '';
     await loadPublish();
-    toast('已保存');
+    toast(T('已保存'));
   } catch (err) {
-    toast('保存失败：' + err.message);
+    toast(T('保存失败：') + err.message);
   }
 };
 
 $('#pubTest').onclick = async () => {
-  toast('测试中…');
+  toast(T('测试中…'));
   try {
     await api('POST', '/publish/wechat/validate');
-    toast('连接正常');
+    toast(T('连接正常'));
   } catch (err) {
     toast(err.message);
   }
@@ -2543,20 +2550,20 @@ $('#pubTest').onclick = async () => {
 $('#pubGo').onclick = async () => {
   const btn = $('#pubGo');
   btn.disabled = true;
-  btn.textContent = '发送中…';
+  btn.textContent = T('发送中…');
   try {
     const r = await api('POST', `/posts/${current.id}/publish/wechat`, {
       digest: pubDigest.value.trim(),
       theme,
     });
     await loadPublish();
-    toast('已进草稿箱，去公众号后台确认后群发');
+    toast(T('已进草稿箱，去公众号后台确认后群发'));
     if (r.remoteUrl) window.open(r.remoteUrl, '_blank');
   } catch (err) {
     toast(err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = '发到草稿箱';
+    btn.textContent = T('发到草稿箱');
   }
 };
 
@@ -2569,6 +2576,16 @@ $('#add').onclick = $('#emptyAdd').onclick = () => {
 };
 $('#addClose').onclick = () => addDlg.close();
 // The desktop app catches these addresses and shows its own file dialog.
+const languageSel = $('#language');
+languageSel.value = languageChoice;
+languageSel.onchange = async () => {
+  if (!await flush()) { languageSel.value = languageChoice; return; }
+  setLanguage(languageSel.value);
+  // The desktop app's menus follow.
+  if (IN_DESKTOP_APP) window.open('/desktop/language?set=' + languageSel.value);
+  location.reload();
+};
+
 $('#openFile').onclick = () => { addDlg.close(); window.open('/desktop/open-file'); };
 $('#openFolder').onclick = () => { addDlg.close(); window.open('/desktop/open-folder'); };
 
@@ -2585,7 +2602,7 @@ addEventListener('cowrite-opened', async e => {
   if (postId) await open(postId);
   else {
     const posts = await api('GET', '/posts');
-    toast(posts.some(p => inFolder(p, path)) ? '已打开文件夹' : '这个文件夹里没有 Markdown 文件');
+    toast(posts.some(p => inFolder(p, path)) ? T('已打开文件夹') : T('这个文件夹里没有 Markdown 文件'));
     [...listEl.querySelectorAll('.dir')].find(el => el.dataset.path === path)?.scrollIntoView({ block: 'nearest' });
   }
 });
@@ -2605,7 +2622,7 @@ async function loadFolders() {
     const name = document.createElement('button');
     name.type = 'button';
     name.textContent = f.name;
-    name.title = f.path + '\n点击只看这个文件夹，再点一次看全部';
+    name.title = f.path + T('\n点击只看这个文件夹，再点一次看全部');
     name.onclick = async () => {
       folder = folder === f.path ? null : f.path;
       searchEl.value = '';
@@ -2615,7 +2632,7 @@ async function loadFolders() {
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = '×';
-    close.title = '关闭文件夹（文件不会删除）';
+    close.title = T('关闭文件夹（文件不会删除）');
     close.onclick = () => closeFolder(f);
     el.append(name, close);
     return el;
@@ -2663,16 +2680,16 @@ async function readText(file) {
 
 let importing = false;
 async function importFiles(files) {
-  if (importing) { toast('上一次导入还没结束'); return; }
+  if (importing) { toast(T('上一次导入还没结束')); return; }
   files = files.filter(f => !ignoredPath(f.path));
   // In a folder, .txt files are kept too: the person chose to copy it all.
   const texts = files.filter(f => TEXT_NAME.test(f.path));
   if (!texts.length) {
-    ask('没有可导入的文章', '支持 .md、.markdown 和 .txt 文件。', [['ok', '知道了', 'primary']]);
+    ask(T('没有可导入的文章'), T('支持 .md、.markdown 和 .txt 文件。'), [['ok', T('知道了'), 'primary']]);
     return;
   }
   importing = true;
-  setStatus('导入中…');
+  setStatus(T('导入中…'));
   try {
     // Of the images, only those some article mentions.
     let mentioned = '';
@@ -2712,7 +2729,7 @@ async function importFiles(files) {
       for (const f of list) fd.append('file', f.file, 'file');
       const res = await fetch('/api/import', { method: 'POST', body: fd }).catch(err => err);
       const data = res instanceof Response ? await res.json().catch(() => ({})) : {};
-      if (!res.ok) { failure = data.error || res.message || res.statusText; break; }
+      if (!res.ok) { failure = fromServer(data.error) || res.message || res.statusText; break; }
       total.posts.push(...data.posts);
       total.skipped.push(...data.skipped);
       total.images += data.images;
@@ -2723,24 +2740,24 @@ async function importFiles(files) {
     searchEl.value = '';
     await loadFolders();
     await refreshList();
-    const lines = [`导入了 ${total.posts.length} 篇文章` + (total.images ? `、${total.images} 张图片。` : '。')];
-    if (failure) lines.push('后面的没有导入：' + failure);
+    const lines = [T`导入了 ${total.posts.length} 篇文章` + (total.images ? T`、${total.images} 张图片。` : T('。'))];
+    if (failure) lines.push(T('后面的没有导入：') + failure);
     if (total.missingImages) {
-      lines.push(`有 ${total.missingImages} 处图片没找到。导入整个文件夹可以带上图片；文章所在目录以外的图片（../ 开头）暂不支持。`);
+      lines.push(T`有 ${total.missingImages} 处图片没找到。导入整个文件夹可以带上图片；文章所在目录以外的图片（../ 开头）暂不支持。`);
     }
     if (total.skipped.length) {
-      lines.push(`跳过 ${total.skipped.length} 个文件：`,
-        ...total.skipped.slice(0, 8).map(s => `${s.path}：${s.reason}`));
+      lines.push(T`跳过 ${total.skipped.length} 个文件：`,
+        ...total.skipped.slice(0, 8).map(s => T`${s.path}：${fromServer(s.reason)}`));
       if (total.skipped.length > 8) lines.push('……');
     }
     if (total.posts.length === 1) await open(total.posts[0].id);
-    if (lines.length > 1) await ask(failure ? '导入没有全部完成' : '导入完成', lines.join('\n'), [['ok', '知道了', 'primary']]);
+    if (lines.length > 1) await ask(failure ? T('导入没有全部完成') : T('导入完成'), lines.join('\n'), [['ok', T('知道了'), 'primary']]);
     else toast(lines[0]);
   } catch (err) {
-    ask('导入失败', err.message, [['ok', '知道了', 'primary']]);
+    ask(T('导入失败'), err.message, [['ok', T('知道了'), 'primary']]);
   } finally {
     importing = false;
-    if (statusEl.textContent === '导入中…') setStatus(current ? (dirty ? '未保存' : '已保存') : '选择或新建一篇文章');
+    if (statusEl.textContent === T('导入中…')) setStatus(current ? (dirty ? T('未保存') : T('已保存')) : T('选择或新建一篇文章'));
   }
 }
 
@@ -2780,7 +2797,7 @@ addEventListener('drop', async e => {
   try {
     for (const entry of entries) await collect(entry, files);
   } catch (err) {
-    toast('读取失败：' + err.message);
+    toast(T('读取失败：') + err.message);
     return;
   }
   importFiles(files);
@@ -2824,7 +2841,7 @@ events.addEventListener('change', async e => {
   if (!current || !(c.postIds || [c.postId]).includes(current.id)) return;
 
   if (c.kind === 'removed') {
-    setStatus('这篇文章的文件已被删除', true);
+    setStatus(T('这篇文章的文件已被删除'), true);
     return;
   }
   const post = current;
@@ -2832,8 +2849,8 @@ events.addEventListener('change', async e => {
   // alone and the choice is deferred to the save, which detects the
   // conflict and asks.
   const warn = () => {
-    setStatus('文件已在外部修改（你有未保存的改动）', true);
-    toast('文件在别处被改了，保存时会让你选择');
+    setStatus(T('文件已在外部修改（你有未保存的改动）'), true);
+    toast(T('文件在别处被改了，保存时会让你选择'));
   };
   if (dirty) return warn();
   const p = await api('GET', `/posts/${post.id}`);
@@ -2842,7 +2859,7 @@ events.addEventListener('change', async e => {
   post.hash = p.hash;
   editor.value = p.body;
   await afterLoad();
-  setStatus('已载入外部修改');
+  setStatus(T('已载入外部修改'));
 });
 
 // ---- 环境音 -------------------------------------------------------------
@@ -2867,7 +2884,7 @@ const Ambience = (() => {
   async function buffer(url) {
     if (cache.has(url)) return cache.get(url);
     const res = await fetch(url);
-    if (!res.ok) throw new Error('读取音频失败');
+    if (!res.ok) throw new Error(T('读取音频失败'));
     const buf = await audio().decodeAudioData(await res.arrayBuffer());
     cache.set(url, buf);
     return buf;
@@ -2916,14 +2933,14 @@ async function runSearch(q) {
   if (searchEl.value !== q) return;   // typed on; newer results are coming
   listEl.innerHTML = '';
   if (!hits.length) {
-    listEl.innerHTML = '<div class="item"><div class="m">没有匹配的文章</div></div>';
+    listEl.innerHTML = `<div class="item"><div class="m">${T('没有匹配的文章')}</div></div>`;
     return;
   }
   for (const h of hits) {
     const el = document.createElement('div');
     el.className = 'item' + (current?.id === h.postId ? ' active' : '');
     el.innerHTML = '<div class="t"></div><div class="snip"></div>';
-    el.querySelector('.t').textContent = h.title || '无标题';
+    el.querySelector('.t').textContent = h.title || T('无标题');
     el.querySelector('.snip').textContent = h.snippet;
     el.onclick = () => open(h.postId);
     listEl.append(el);
@@ -2943,12 +2960,12 @@ searchEl.addEventListener('search', () => runSearch(searchEl.value));
 const statsDlg = $('#statsDialog');
 
 const STAT_FIELDS = [
-  ['words',      '字数',   '中文按字、西文按词'],
-  ['characters', '字符数', '含空格'],
-  ['noSpaces',   '字符数', '不含空格'],
-  ['paragraphs', '段落'],
-  ['sentences',  '句子'],
-  ['readMinutes','阅读时长', '分钟'],
+  ['words',      T('字数'),   T('中文按字、西文按词')],
+  ['characters', T('字符数'), T('含空格')],
+  ['noSpaces',   T('字符数'), T('不含空格')],
+  ['paragraphs', T('段落')],
+  ['sentences',  T('句子')],
+  ['readMinutes',T('阅读时长'), T('分钟')],
 ];
 
 // The page being written, as a 20 by 20 sheet with the used cells filled.
@@ -2965,7 +2982,7 @@ function drawSheet(words) {
   $('#statSheet').innerHTML =
     `<svg viewBox="-.5 -.5 ${SIDE * CELL + 1} ${SIDE * ROW - ROW + CELL + 1}" aria-hidden="true">` +
     `<path class="used" d="${used}"/><path class="lines" d="${lines}"/></svg><figcaption></figcaption>`;
-  $('#statSheet figcaption').textContent = `第 ${no} 页，写了 ${filled} 格，共 ${PAGE} 格`;
+  $('#statSheet figcaption').textContent = T`第 ${no} 页，写了 ${filled} 格，共 ${PAGE} 格`;
 }
 
 function renderStats() {
@@ -2976,15 +2993,15 @@ function renderStats() {
   for (const [key, label, hint] of STAT_FIELDS) {
     const row = document.createElement('div');
     row.innerHTML = '<dt></dt><dd></dd>';
-    row.querySelector('dt').textContent = hint ? `${label}（${hint}）` : label;
+    row.querySelector('dt').textContent = hint ? T`${label}（${hint}）` : label;
     row.querySelector('dd').textContent = lastStats[key];
     grid.append(row);
   }
   drawSheet(lastStats.words);
 
   $('#statNote').textContent =
-    `中文 ${lastStats.cjk} 字，西文 ${lastStats.latin} 词。` +
-    `阅读时长按每分钟 400 字估算。`;
+    T`中文 ${lastStats.cjk} 字，西文 ${lastStats.latin} 词。` +
+    T`阅读时长按每分钟 400 字估算。`;
 
   renderGoal();
 }
@@ -3008,7 +3025,7 @@ $('#goalInput').addEventListener('input', () => {
 });
 
 $('#count').onclick = async () => {
-  if (!current) { toast('先打开一篇文章'); return; }
+  if (!current) { toast(T('先打开一篇文章')); return; }
   $('#goalInput').value = localStorage.getItem('cw.goal') || '';
   await refreshStats();
   renderStats();
@@ -3021,11 +3038,11 @@ $('#statsClose').onclick = () => statsDlg.close();
 const IN_DESKTOP_APP = navigator.userAgent.includes('Electron/');
 
 const EXPORT_FORMATS = [
-  ['md',   'Markdown', '源文件，含 front matter，可无损再导入'],
-  ['html', 'HTML',     '独立网页，样式和公式都内嵌，双击即可打开'],
-  ['docx', 'Word',     '.docx 文档，标题、列表、引用都保留样式'],
-  ['pdf',  'PDF',      IN_DESKTOP_APP ? '版式固定，适合打印和发送'
-    : '在浏览器打印对话框里选「存储为 PDF」'],
+  ['md',   'Markdown', T('源文件，含 front matter，可无损再导入')],
+  ['html', 'HTML',     T('独立网页，样式和公式都内嵌，双击即可打开')],
+  ['docx', 'Word',     T('.docx 文档，标题、列表、引用都保留样式')],
+  ['pdf',  'PDF',      IN_DESKTOP_APP ? T('版式固定，适合打印和发送')
+    : T('在浏览器打印对话框里选「存储为 PDF」')],
 ];
 
 const exportDlg = $('#exportDialog');
@@ -3041,7 +3058,7 @@ function renderExportCards() {
     el.querySelector('.d').textContent = desc;
     el.onclick = () => {
       const url = `/api/posts/${current.id}/export` +
-        `?format=${fmt}&theme=${encodeURIComponent(theme)}`;
+        `?format=${fmt}&theme=${encodeURIComponent(theme)}&lang=${language}`;
       // PDF renders through the browser's print engine, so it opens;
       // the rest are downloads.
       if (fmt === 'pdf') window.open(url, '_blank');
@@ -3053,7 +3070,7 @@ function renderExportCards() {
 }
 
 $('#export').onclick = async () => {
-  if (!current) { toast('先打开一篇文章'); return; }
+  if (!current) { toast(T('先打开一篇文章')); return; }
   if (!await flush()) return;
   renderExportCards();
   exportDlg.showModal();
@@ -3067,9 +3084,9 @@ const richEl = $('#rich'), modeSel = $('#mode'), skinSel = $('#skin');
 let mode = localStorage.getItem('cw.mode') || 'markdown';
 
 const SKINS = [
-  ['paper', '纸白'], ['sepia', '米黄'], ['mint', '薄荷'],
-  ['sage', '淡绿'], ['sky', '天青'],
-  ['dark', '深褐'], ['nord', '极夜'], ['ink', '墨蓝'],
+  ['paper', T('纸白')], ['sepia', T('米黄')], ['mint', T('薄荷')],
+  ['sage', T('淡绿')], ['sky', T('天青')],
+  ['dark', T('深褐')], ['nord', T('极夜')], ['ink', T('墨蓝')],
 ];
 
 function applySkin(id) {
@@ -3242,7 +3259,7 @@ async function applyMode(next) {
       await syncRichToEditor();
     } catch (err) {
       modeSel.value = mode;
-      toast('切换失败，内容还在：' + err.message);
+      toast(T('切换失败，内容还在：') + err.message);
       return;
     }
   }
@@ -3289,7 +3306,7 @@ async function uploadImage(postId, file) {
   fd.append('image', file, file.name || 'image');
   const res = await fetch(`/api/posts/${postId}/images`, { method: 'POST', body: fd });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw new Error(fromServer(data.error) || res.statusText);
   return data.path;
 }
 
@@ -3318,12 +3335,12 @@ async function insertImages(files) {
   } finally {
     pendingPastes.delete(at);
   }
-  if (failed) toast('粘贴图片失败：' + failed.message);
+  if (failed) toast(T('粘贴图片失败：') + failed.message);
   if (!paths.length) return;
   // The place it was meant for is gone.
   if (current !== post || (mode === 'rich') !== wasRich ||
       (wasRich && !(range && richEl.contains(range.commonAncestorContainer)))) {
-    toast('文章或模式已切换，图片没有插入，请重新粘贴');
+    toast(T('文章或模式已切换，图片没有插入，请重新粘贴'));
     return;
   }
 
@@ -3349,8 +3366,8 @@ async function insertImages(files) {
 const soundDlg = $('#soundDialog'), soundList = $('#soundList'), volEl = $('#vol');
 
 const SOUND_NAMES = {
-  waves: '海浪', rain: '雨声', stream: '溪流',
-  wind: '风声', forest: '森林',
+  waves: T('海浪'), rain: T('雨声'), stream: T('溪流'),
+  wind: T('风声'), forest: T('森林'),
 };
 
 async function loadSounds() {
@@ -3359,7 +3376,7 @@ async function loadSounds() {
   try { files = await api('GET', '/sounds'); } catch {}
 
   if (!files.length) {
-    soundList.innerHTML = '<div class="dlg-note">还没有音频，用下面的方式添加。</div>';
+    soundList.innerHTML = `<div class="dlg-note">${T('还没有音频，用下面的方式添加。')}</div>`;
     return;
   }
 
@@ -3380,7 +3397,7 @@ async function loadSounds() {
       else {
         try {
           await Ambience.play(id, '/api/sounds/' + encodeURIComponent(f.file));
-        } catch (err) { toast('播放失败：' + err.message); }
+        } catch (err) { toast(T('播放失败：') + err.message); }
       }
       updateSoundBadge();
       loadSounds();
@@ -3390,15 +3407,15 @@ async function loadSounds() {
     del.type = 'button';
     del.className = 'del';
     del.textContent = '×';
-    del.title = '移除';
+    del.title = T('移除');
     del.onclick = async () => {
-      if (!confirm(`移除「${SOUND_NAMES[f.name] || f.name}」？文件会从音频目录删除。`)) return;
+      if (!confirm(T`移除「${SOUND_NAMES[f.name] || f.name}」？文件会从音频目录删除。`)) return;
       if (Ambience.playing() === id) Ambience.stop();
       try {
         await api('DELETE', '/sounds/' + encodeURIComponent(f.file));
         updateSoundBadge();
         loadSounds();
-      } catch (err) { toast('删除失败：' + err.message); }
+      } catch (err) { toast(T('删除失败：') + err.message); }
     };
 
     row.append(b, del);
@@ -3417,13 +3434,13 @@ async function uploadSounds(fileList) {
     try {
       const res = await fetch('/api/sounds', { method: 'POST', body: fd });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok) throw new Error(fromServer(data.error) || res.statusText);
       ok++;
     } catch (err) {
-      toast(`${file.name}：${err.message}`);
+      toast(T`${file.name}：${err.message}`);
     }
   }
-  if (ok) toast(`已导入 ${ok} 个音频`);
+  if (ok) toast(T`已导入 ${ok} 个音频`);
   await loadSounds();
 }
 
@@ -3475,15 +3492,15 @@ const HILITE_COLORS = [
   '#fde2e4', '#e0f2f1', '#f5f5f5', '#ffd6d6', '#e3f2c1',
 ];
 const FONTS = [
-  ['', '字体'],
-  ['__clear', '默认字体'],
-  ['"Songti SC", "SimSun", serif', '宋体'],
-  ['"Kaiti SC", "STKaiti", "KaiTi", serif', '楷体'],
-  ['"PingFang SC", "Microsoft YaHei", sans-serif', '黑体'],
-  ['ui-monospace, Menlo, monospace', '等宽'],
+  ['', T('字体')],
+  ['__clear', T('默认字体')],
+  ['"Songti SC", "SimSun", serif', T('宋体')],
+  ['"Kaiti SC", "STKaiti", "KaiTi", serif', T('楷体')],
+  ['"PingFang SC", "Microsoft YaHei", sans-serif', T('黑体')],
+  ['ui-monospace, Menlo, monospace', T('等宽')],
 ];
 const SIZES = [
-  ['', '字号'], ['__clear', '默认字号'],
+  ['', T('字号')], ['__clear', T('默认字号')],
   ['13px', '13'], ['14px', '14'], ['16px', '16'],
   ['18px', '18'], ['20px', '20'], ['24px', '24'], ['28px', '28'],
 ];
@@ -3648,7 +3665,7 @@ const rich = {
   },
   image: url => exec('insertImage', url),
   code: () => {
-    const text = getSelection().toString() || '代码';
+    const text = getSelection().toString() || T('代码');
     exec('insertHTML', `<code>${escapeHTML(text)}</code>${AFTER_CODE}`);
   },
   codeblock: () => exec('formatBlock', '<pre>'),
@@ -3683,7 +3700,7 @@ const rich = {
 };
 
 // Commands that need an address first.
-const RICH_ASKS = { link: '链接地址', image: '图片地址' };
+const RICH_ASKS = { link: T('链接地址'), image: T('图片地址') };
 
 // A table cell in markdown is one line of text, so nothing that makes a
 // block of its own can go in one.
@@ -3701,7 +3718,7 @@ function richChanged() {
 
 async function runRich(name, arg) {
   if (BLOCK_COMMANDS.has(name) && inRichCell()) {
-    toast('单元格里只能放文字、链接和图片');
+    toast(T('单元格里只能放文字、链接和图片'));
     syncFormatState();
     return;
   }
@@ -3725,7 +3742,7 @@ function mdView() { return editor.view; }
 
 // Wraps the selection in markers, or unwraps it when it already is, so the
 // same button turns bold on and off.
-function mdWrap(before, after = before, placeholder = '文字') {
+function mdWrap(before, after = before, placeholder = T('文字')) {
   const v = mdView(), st = v.state, { from, to } = st.selection.main;
   const text = st.sliceDoc(from, to);
   const outerBefore = st.sliceDoc(Math.max(0, from - before.length), from);
@@ -3870,23 +3887,23 @@ const md = {
   hr: () => mdBlock('---'),
   link: () => {
     const v = mdView(), st = v.state, { from, to } = st.selection.main;
-    const text = st.sliceDoc(from, to) || '链接文字';
+    const text = st.sliceDoc(from, to) || T('链接文字');
     const insert = `[${text}](https://)`;
     // Leave the address selected, since it is what has to be typed next.
     const urlAt = from + text.length + 3;
     v.dispatch({ changes: { from, to, insert }, selection: { anchor: urlAt, head: urlAt + 8 } });
     v.focus();
   },
-  image: () => mdBlock('![图片描述](https://)', 8, 8),
-  code: () => mdWrap('`', '`', '代码'),
+  image: () => mdBlock(T('![图片描述](https://)'), 8, 8),
+  code: () => mdWrap('`', '`', T('代码')),
   codeblock: () => {
     const v = mdView(), st = v.state, { from, to } = st.selection.main;
-    const body = st.sliceDoc(from, to) || '代码';
+    const body = st.sliceDoc(from, to) || T('代码');
     mdBlock('```\n' + body + '\n```', 4, body.length, true);
   },
   table: ({ rows = 3, cols = 3 } = {}) => {
     const row = cell => `|${Array.from({ length: cols }, (_, i) => ` ${cell(i)} |`).join('')}`;
-    mdBlock([row(i => `列 ${i + 1}`), row(() => '---'),
+    mdBlock([row(i => T`列 ${i + 1}`), row(() => '---'),
       ...Array(rows - 1).fill(row(() => ''))].join('\n'), 2, 3);
   },
   clear: () => mdClear(),
@@ -4002,8 +4019,8 @@ function togglePalette(btn, pal) {
 buildPalette($('#palColor'), TEXT_COLORS, c => {
   if (c) $('#fmtColorBar').style.background = c;
   formatCommand('color', c);
-}, '清除颜色');
-buildPalette($('#palHilite'), HILITE_COLORS, c => formatCommand('hilite', c), '清除高亮');
+}, T('清除颜色'));
+buildPalette($('#palHilite'), HILITE_COLORS, c => formatCommand('hilite', c), T('清除高亮'));
 
 $('#fmtColor').onclick = e => { e.stopPropagation(); togglePalette($('#fmtColor'), $('#palColor')); };
 $('#fmtHilite').onclick = e => { e.stopPropagation(); togglePalette($('#fmtHilite'), $('#palHilite')); };

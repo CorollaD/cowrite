@@ -2,6 +2,7 @@
 // trash, templates, properties and the publishing board.
 
 import * as app from './app.js';
+import { T, fromServer, locale } from './i18n.js';
 import { choose, el, icon, isMod, pointRect, showMenu, toggleSetting, widthHandle } from './ui.js';
 
 const { $, api, ask, askInput, hooks, listEl, toast, POSTS_ROOT } = app;
@@ -10,8 +11,8 @@ const stem = name => name.replace(/\.[^.]+$/, '');
 const parentOf = path => path.replace(/[\\/][^\\/]*$/, '');
 const slashed = path => path.replaceAll('\\', '/');
 const post = id => app.allPosts.find(p => p.id === id);
-const titleOf = p => p.title || '无标题';
-const day = t => new Date(t * 1000).toLocaleDateString('zh-CN');
+const titleOf = p => p.title || T('无标题');
+const day = t => new Date(t * 1000).toLocaleDateString(locale);
 
 // Runs something that may fail, and says why if it does.
 async function attempt(fn) {
@@ -32,7 +33,7 @@ function drawCrumbs() {
   const dirs = app.treePath(p).filter(d => d.path !== POSTS_ROOT);
   box.replaceChildren(...dirs.flatMap(d => {
     const page = app.pageAt(d.path);
-    const b = el('button', { type: 'button', textContent: app.dirTitle(d), title: page ? '打开' : '在目录中显示' });
+    const b = el('button', { type: 'button', textContent: app.dirTitle(d), title: page ? T('打开') : T('在目录中显示') });
     b.onclick = () => page ? app.open(page.id) : showInTree(p);
     return [b, el('span', { textContent: '/' })];
   }), el('strong', { textContent: titleOf(p), title: p.path }));
@@ -61,26 +62,26 @@ hooks.addEventListener('moved', ({ ids }) => {
 
 const press = sel => () => $(sel).click();
 const COMMANDS = [
-  ['新建文章', 'plus', 'new xinjian', () => app.newPost()],
-  ['从模板新建…', 'file', 'template moban', () => chooseTemplate()],
-  ['新建文件夹…', 'folder', 'folder wenjianjia', () => makeFolder(POSTS_ROOT)],
-  ['打开或导入…', 'folder', 'open import daoru', press('#add')],
-  ['发布看板', 'board', 'board kanban', () => showBoard()],
-  ['回收站', 'trash', 'trash huishouzhan', () => showTrash()],
-  ['收起 / 展开侧栏', 'side', 'sidebar celan', press('#sideToggle')],
-  ['收起 / 展开本页目录', 'toc', 'outline toc mulu dagang', press('#outlineToggle')],
-  ['格式工具栏', 'brush', 'format geshi', press('#fmtToggle')],
-  ['分栏预览', 'columns', 'preview yulan', press('#toggle')],
-  ['设置…', 'sliders', 'settings shezhi ai skill mcp 语音 yuyin', press('#aiSettings')],
+  [T('新建文章'), 'plus', 'new xinjian', () => app.newPost()],
+  [T('从模板新建…'), 'file', 'template moban', () => chooseTemplate()],
+  [T('新建文件夹…'), 'folder', 'folder wenjianjia', () => makeFolder(POSTS_ROOT)],
+  [T('打开或导入…'), 'folder', 'open import daoru', press('#add')],
+  [T('发布看板'), 'board', 'board kanban', () => showBoard()],
+  [T('回收站'), 'trash', 'trash huishouzhan', () => showTrash()],
+  [T('收起 / 展开侧栏'), 'side', 'sidebar celan', press('#sideToggle')],
+  [T('收起 / 展开本页目录'), 'toc', 'outline toc mulu dagang', press('#outlineToggle')],
+  [T('格式工具栏'), 'brush', 'format geshi', press('#fmtToggle')],
+  [T('分栏预览'), 'columns', 'preview yulan', press('#toggle')],
+  [T('设置…'), 'sliders', 'settings shezhi ai skill mcp 语音 yuyin language yuyan', press('#aiSettings')],
 ];
 const HERE = [
-  ['新建子页面', 'plus', 'subpage ziyemian', () => newSubpage(post(app.current.id))],
-  ['发布…', 'send', 'publish fabu', press('#pub')],
-  ['导出…', 'download', 'export daochu', press('#export')],
-  ['复制到公众号', 'copy', 'wechat fuzhi gongzhonghao', press('#copy')],
-  ['版本历史…', 'history', 'history lishi', press('#hist')],
-  ['移动到…', 'folder', 'move yidong', () => moveTo(post(app.current.id))],
-  ['收藏 / 取消收藏', 'star', 'favorite shoucang', () => favorite(post(app.current.id))],
+  [T('新建子页面'), 'plus', 'subpage ziyemian', () => newSubpage(post(app.current.id))],
+  [T('发布…'), 'send', 'publish fabu', press('#pub')],
+  [T('导出…'), 'download', 'export daochu', press('#export')],
+  [T('复制到公众号'), 'copy', 'wechat fuzhi gongzhonghao', press('#copy')],
+  [T('版本历史…'), 'history', 'history lishi', press('#hist')],
+  [T('移动到…'), 'folder', 'move yidong', () => moveTo(post(app.current.id))],
+  [T('收藏 / 取消收藏'), 'star', 'favorite shoucang', () => favorite(post(app.current.id))],
 ];
 const command = group => ([title, ic, keys, run]) => ({ group, title, icon: ic, keys, run });
 
@@ -89,14 +90,14 @@ const postChoice = group => p => ({ group, title: titleOf(p), sub: placeOf(p), r
 
 let searchTimer = 0;
 function palette() {
-  choose('搜标题、正文或命令…', (q, more) => {
+  choose(T('搜标题、正文或命令…'), (q, more) => {
     const commands = [
-      ...(app.current ? HERE.map(command('当前文章')) : []), ...COMMANDS.map(command('命令')),
+      ...(app.current ? HERE.map(command(T('当前文章'))) : []), ...COMMANDS.map(command(T('命令'))),
     ];
     clearTimeout(searchTimer);
     if (!q) {
       const list = [...new Set([...recent.map(post), ...app.allPosts])].filter(p => p && p.id !== app.current?.id);
-      return [...list.slice(0, 7).map(postChoice('最近')), ...commands];
+      return [...list.slice(0, 7).map(postChoice(T('最近'))), ...commands];
     }
     const low = q.toLowerCase();
     const byTitle = app.allPosts.filter(p => titleOf(p).toLowerCase().includes(low) ||
@@ -105,11 +106,11 @@ function palette() {
       const hits = await api('GET', `/search?q=${encodeURIComponent(q)}`).catch(() => []);
       const seen = new Set(byTitle.map(p => p.id));
       more(hits.filter(h => !seen.has(h.postId)).slice(0, 20).map(h => ({
-        group: '正文里有', title: h.title || '无标题', sub: h.snippet, run: () => app.open(h.postId),
+        group: T('正文里有'), title: h.title || T('无标题'), sub: h.snippet, run: () => app.open(h.postId),
       })));
     }, 150);
     return [
-      ...byTitle.slice(0, 20).map(postChoice('文章')),
+      ...byTitle.slice(0, 20).map(postChoice(T('文章'))),
       ...commands.filter(c => c.title.toLowerCase().includes(low) || c.keys.split(' ').some(k => k.startsWith(low))),
     ];
   });
@@ -152,7 +153,7 @@ function places(outside) {
     .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true }));
 }
 function folderLabel(path) {
-  if (path === POSTS_ROOT) return '最上层';
+  if (path === POSTS_ROOT) return T('最上层');
   const root = inPosts(path) ? null : openedAt(path);
   let at = root ? root.path : POSTS_ROOT;
   const names = path.slice(at.length + 1).split('/').filter(Boolean).map(name => {
@@ -170,8 +171,8 @@ function choosePlace(placeholder, outside, leaveOut, run) {
 }
 
 // What to say about the links that led to something moved.
-const linkNote = r => (r.relinked ? `，更新了 ${r.relinked} 篇里的链接` : '') +
-  (r.linksLeft ? '，有些链接没能更新' : '');
+const linkNote = r => (r.relinked ? T`，更新了 ${r.relinked} 篇里的链接` : '') +
+  (r.linksLeft ? T('，有些链接没能更新') : '');
 
 // Puts a page or a folder into dir, and beside another item there if spot
 // says so: { name, after }.
@@ -196,41 +197,41 @@ async function put(what, dir, spot) {
   }
   app.setExpanded(dir, true);
   await app.refreshList();
-  if (from !== dir) toast(`已移动到「${folderLabel(dir)}」${linkNote(moved)}`);
+  if (from !== dir) toast(T`已移动到「${folderLabel(dir)}」${linkNote(moved)}`);
 }
 async function resetOrder(dir) {
   if (await attempt(() => api('PUT', '/order', { dir, names: [] }))) await app.refreshList();
 }
 const resetItem = dir => app.order[dir]
-  ? [{ label: '恢复默认排序', icon: 'ul', run: () => resetOrder(dir) }] : [];
+  ? [{ label: T('恢复默认排序'), icon: 'ul', run: () => resetOrder(dir) }] : [];
 
 function moveTo(p) {
   if (!p) return;
-  if (p.outside && !app.openedFolders.length) { toast('先打开一个文件夹，才有地方可以移动'); return; }
-  choosePlace(`把「${titleOf(p)}」移动到…`, Boolean(p.outside),
+  if (p.outside && !app.openedFolders.length) { toast(T('先打开一个文件夹，才有地方可以移动')); return; }
+  choosePlace(T`把「${titleOf(p)}」移动到…`, Boolean(p.outside),
     f => f === slashed(parentOf(p.path)) || isIn(f, app.subDir(p)), f => put({ post: p }, f));
 }
 function newSubpage(p) {
   if (!p) return;
-  if (p.outside) { toast('从别处打开的文件不能新建子页面'); return; }
+  if (p.outside) { toast(T('从别处打开的文件不能新建子页面')); return; }
   app.newPost(app.subDir(p));
 }
 
 async function renamePost(p) {
   const old = stem(nameOf(p.path));
-  const name = await askInput('重命名文件（标题在正文里改）', old);
+  const name = await askInput(T('重命名文件（标题在正文里改）'), old);
   if (!name || name === old) return;
   if (!await attempt(async () => {
     const moved = await app.moveFiles(() => api('POST', `/posts/${p.id}/move`, { name }));
     if (!moved) return;
     app.moveExpanded(app.subDir(p), `${slashed(parentOf(p.path))}/${stem(nameOf(moved.path))}`);
-    if (linkNote(moved)) toast('已重命名' + linkNote(moved));
+    if (linkNote(moved)) toast(T('已重命名') + linkNote(moved));
   })) return;
   await app.refreshList();
 }
 
 async function makeFolder(parent) {
-  const name = await askInput(parent === POSTS_ROOT ? '新建文件夹' : `在「${lastLabel(parent)}」里新建文件夹`, '新文件夹');
+  const name = await askInput(parent === POSTS_ROOT ? T('新建文件夹') : T`在「${lastLabel(parent)}」里新建文件夹`, T('新文件夹'));
   if (!name) return;
   let made;
   if (!await attempt(async () => { made = await api('POST', '/folders', { parent, name }); })) return;
@@ -246,13 +247,13 @@ async function makeFolder(parent) {
 $('#newFolder').onclick = () => makeFolder(POSTS_ROOT);
 
 async function renameFolder(path) {
-  const name = await askInput('重命名文件夹', nameOf(path));
+  const name = await askInput(T('重命名文件夹'), nameOf(path));
   if (!name || name === nameOf(path)) return;
   if (!await attempt(async () => {
     const moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
     if (!moved) return;
     app.moveExpanded(path, moved.path);
-    if (linkNote(moved)) toast('已重命名' + linkNote(moved));
+    if (linkNote(moved)) toast(T('已重命名') + linkNote(moved));
   })) return;
   await app.refreshList();
 }
@@ -269,15 +270,15 @@ async function favorite(p) {
 
 function postMenu(p, rect) {
   showMenu(rect, [
-    { label: '打开', icon: 'file', run: () => app.open(p.id) },
-    { label: p.favorite ? '取消收藏' : '收藏', icon: 'star', run: () => favorite(p) },
+    { label: T('打开'), icon: 'file', run: () => app.open(p.id) },
+    { label: p.favorite ? T('取消收藏') : T('收藏'), icon: 'star', run: () => favorite(p) },
     null,
-    ...(p.outside ? [] : [{ label: '新建子页面', icon: 'plus', run: () => newSubpage(p) }]),
+    ...(p.outside ? [] : [{ label: T('新建子页面'), icon: 'plus', run: () => newSubpage(p) }]),
     ...resetItem(app.subDir(p)),
-    { label: '重命名文件…', icon: 'pen', run: () => renamePost(p) },
-    { label: '移动到…', icon: 'folder', run: () => moveTo(p) },
+    { label: T('重命名文件…'), icon: 'pen', run: () => renamePost(p) },
+    { label: T('移动到…'), icon: 'folder', run: () => moveTo(p) },
     null,
-    { label: p.outside ? '从列表移除…' : '删除…', icon: 'trash', danger: true, run: () => app.deletePost(p) },
+    { label: p.outside ? T('从列表移除…') : T('删除…'), icon: 'trash', danger: true, run: () => app.deletePost(p) },
   ]);
 }
 
@@ -285,19 +286,19 @@ function dirMenu(path, rect) {
   const opened = app.openedFolders.find(f => f.path === path);
   const top = path === POSTS_ROOT || Boolean(opened);
   showMenu(rect, [
-    { label: '新建文章', icon: 'plus', run: () => app.newPost(path) },
-    { label: '从模板新建…', icon: 'file', run: () => chooseTemplate(path) },
-    { label: '新建文件夹…', icon: 'folder', run: () => makeFolder(path) },
+    { label: T('新建文章'), icon: 'plus', run: () => app.newPost(path) },
+    { label: T('从模板新建…'), icon: 'file', run: () => chooseTemplate(path) },
+    { label: T('新建文件夹…'), icon: 'folder', run: () => makeFolder(path) },
     ...(!top ? [
       null,
-      { label: '重命名…', icon: 'pen', run: () => renameFolder(path) },
-      { label: '移动到…', icon: 'folder', run: () => choosePlace(`把「${nameOf(path)}」移动到…`, !inPosts(path),
+      { label: T('重命名…'), icon: 'pen', run: () => renameFolder(path) },
+      { label: T('移动到…'), icon: 'folder', run: () => choosePlace(T`把「${nameOf(path)}」移动到…`, !inPosts(path),
         f => isIn(f, path) || f === parentOf(path), f => put({ folder: path }, f)) },
     ] : []),
     ...resetItem(path),
     ...(app.emptyFolders.includes(path)
-      ? [null, { label: '删除空文件夹', icon: 'trash', danger: true, run: () => removeFolder(path) }] : []),
-    ...(opened ? [null, { label: '关闭文件夹', icon: 'folder', run: () => app.closeFolder(opened) }] : []),
+      ? [null, { label: T('删除空文件夹'), icon: 'trash', danger: true, run: () => removeFolder(path) }] : []),
+    ...(opened ? [null, { label: T('关闭文件夹'), icon: 'folder', run: () => app.closeFolder(opened) }] : []),
   ]);
 }
 
@@ -376,7 +377,7 @@ listEl.addEventListener('drop', e => {
   markDrop(null);
   if (!to) return;
   e.preventDefault();
-  if (to.apart) toast('「我的文章」和打开的文件夹之间不能直接移动');
+  if (to.apart) toast(T('「我的文章」和打开的文件夹之间不能直接移动'));
   else put(what, to.dir, to.spot);
 });
 listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
@@ -386,14 +387,17 @@ listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
 async function chooseTemplate(dir = '') {
   let list;
   if (!await attempt(async () => { list = await api('GET', '/templates'); })) return;
-  for (const t of list) t.group ||= '我的模板';
-  choose('选一个模板新建，可搜名称或分类…', q => [
-    ...list.filter(t => `${t.group} ${t.name}`.toLowerCase().includes(q.toLowerCase())).map(t => ({
-      group: t.group, title: t.name, run: () => app.newPost(dir, t.name),
+  for (const t of list) {
+    t.group = fromServer(t.group) || T('我的模板');
+    t.label = t.builtin ? fromServer(t.name) : t.name;
+  }
+  choose(T('选一个模板新建，可搜名称或分类…'), q => [
+    ...list.filter(t => `${t.group} ${t.label} ${t.name}`.toLowerCase().includes(q.toLowerCase())).map(t => ({
+      group: t.group, title: t.label, run: () => app.newPost(dir, t.name),
     })),
     ...(q ? [] : list.filter(t => !t.builtin).map(t => ({
-      group: '管理', title: `删除模板「${t.name}」`, icon: 'trash', run: async () => {
-        if (await attempt(() => api('DELETE', '/templates', { name: t.name }))) toast('已移到回收站');
+      group: T('管理'), title: T`删除模板「${t.name}」`, icon: 'trash', run: async () => {
+        if (await attempt(() => api('DELETE', '/templates', { name: t.name }))) toast(T('已移到回收站'));
       },
     }))),
   ]);
@@ -401,11 +405,11 @@ async function chooseTemplate(dir = '') {
 $('#tplBtn').onclick = () => chooseTemplate();
 $('#saveTemplate').onclick = async () => {
   const p = app.current && post(app.current.id);
-  if (!p) { toast('先打开一篇文章'); return; }
+  if (!p) { toast(T('先打开一篇文章')); return; }
   if (!await app.flush()) return;
-  const name = await askInput('存为模板，起个名字', titleOf(p));
+  const name = await askInput(T('存为模板，起个名字'), titleOf(p));
   if (!name) return;
-  if (await attempt(() => api('POST', '/templates', { name, body: app.editor.value, tags: p.tags }))) toast('已存为模板');
+  if (await attempt(() => api('POST', '/templates', { name, body: app.editor.value, tags: p.tags }))) toast(T('已存为模板'));
 };
 
 // ---- 回收站 -------------------------------------------------------------
@@ -420,41 +424,41 @@ async function drawTrash() {
   $('#trashList').replaceChildren(...list.map(t => {
     const row = el('div', { className: 'trash-row' });
     row.innerHTML = '<div class="txt"><div class="n"></div><div class="d"></div></div>';
-    row.querySelector('.n').textContent = t.title || '无标题';
-    row.querySelector('.d').textContent = `${t.path} · ${day(t.deletedAt)}删除`;
-    const look = el('button', { type: 'button', textContent: '查看' });
+    row.querySelector('.n').textContent = t.title.replace(/^模板：/, () => T('模板：')) || T('无标题');
+    row.querySelector('.d').textContent = T`${t.path} · ${day(t.deletedAt)}删除`;
+    const look = el('button', { type: 'button', textContent: T('查看') });
     look.onclick = () => attempt(async () => {
       const old = row.querySelector('pre');
       if (old) { old.remove(); return; }
       const { body } = await api('GET', `/trash/${t.id}`);
       row.append(el('pre', { className: 'tool-args', textContent: body }));
     });
-    const back = el('button', { type: 'button', textContent: '恢复' });
+    const back = el('button', { type: 'button', textContent: T('恢复') });
     back.onclick = () => attempt(async () => {
       const { postId } = await api('POST', `/trash/${t.id}/restore`);
       await app.refreshList();
       await drawTrash();
-      toast('已恢复');
+      toast(T('已恢复'));
       if (postId && !app.current) { trashDlg.close(); app.open(postId); }
     });
-    const gone = el('button', { type: 'button', textContent: '彻底删除', className: 'danger' });
+    const gone = el('button', { type: 'button', textContent: T('彻底删除'), className: 'danger' });
     gone.onclick = async () => {
-      if (await ask(`彻底删除「${t.title || '无标题'}」？`, '文件会从磁盘上删掉，不能恢复。',
-        [['no', '取消'], ['yes', '彻底删除', 'primary']]) !== 'yes') return;
+      if (await ask(T`彻底删除「${t.title || T('无标题')}」？`, T('文件会从磁盘上删掉，不能恢复。'),
+        [['no', T('取消')], ['yes', T('彻底删除'), 'primary']]) !== 'yes') return;
       await attempt(() => api('DELETE', `/trash/${t.id}`));
       await attempt(drawTrash);
     };
     row.append(look, back, gone);
     return row;
   }));
-  if (!list.length) $('#trashList').append(el('div', { className: 'dlg-note', textContent: '回收站是空的。' }));
+  if (!list.length) $('#trashList').append(el('div', { className: 'dlg-note', textContent: T('回收站是空的。') }));
 }
 $('#trashBtn').onclick = showTrash;
 $('#trashClose').onclick = () => trashDlg.close();
 $('#trashEmpty').onclick = () => attempt(async () => {
   const list = await api('GET', '/trash');
-  if (await ask('清空回收站？', `${list.length} 个文件会从磁盘上删掉，不能恢复。`,
-    [['no', '取消'], ['yes', '清空', 'primary']]) !== 'yes') return;
+  if (await ask(T('清空回收站？'), T`${list.length} 个文件会从磁盘上删掉，不能恢复。`,
+    [['no', T('取消')], ['yes', T('清空'), 'primary']]) !== 'yes') return;
   for (const t of list) await api('DELETE', `/trash/${t.id}`);
   await drawTrash();
 });
@@ -509,13 +513,13 @@ function drawProps() {
   const tags = el('div', { className: 'prop tags' });
   tags.innerHTML = icon('tag');
   for (const t of meta.tags) {
-    const x = el('button', { type: 'button', textContent: '×', title: `去掉「${t}」` });
+    const x = el('button', { type: 'button', textContent: '×', title: T`去掉「${t}」` });
     x.onclick = () => saveProps({ tags: meta.tags.filter(o => o !== t) });
     tags.append(el('span', { className: 'chip' }, t, x));
   }
-  const add = el('input', { placeholder: '添加标签', size: 8 });
+  const add = el('input', { placeholder: T('添加标签'), size: 8 });
   add.setAttribute('list', 'allTags');
-  add.setAttribute('aria-label', '添加标签');
+  add.setAttribute('aria-label', T('添加标签'));
   const take = () => {
     const added = add.value.split(/[,，\s]+/).map(t => t.replace(/^#/, '')).filter(t => t && !meta.tags.includes(t));
     add.value = '';
@@ -532,20 +536,20 @@ function drawProps() {
   if (meta.cover) {
     const url = '/api/posts/' + app.current.id + '/files/' + meta.cover.split('/').map(encodeURIComponent).join('/');
     const img = el('img', { src: url, alt: '' });
-    img.onerror = () => { img.remove(); pick.append('封面图找不到了'); };
+    img.onerror = () => { img.remove(); pick.append(T('封面图找不到了')); };
     pick.append(img);
-    pick.title = '更换封面';
-    const x = el('button', { type: 'button', textContent: '×', title: '去掉封面' });
+    pick.title = T('更换封面');
+    const x = el('button', { type: 'button', textContent: '×', title: T('去掉封面') });
     x.onclick = () => saveProps({ cover: '' });
     cover.append(pick, x);
   } else {
-    pick.innerHTML = icon('image') + '添加封面';
+    pick.innerHTML = icon('image') + T('添加封面');
     cover.append(pick);
   }
 
   const sum = el('button', { type: 'button', className: 'prop summary' });
   sum.innerHTML = icon('quote');
-  sum.append(el('span', { textContent: meta.summary || '添加摘要' }));
+  sum.append(el('span', { textContent: meta.summary || T('添加摘要') }));
   sum.onclick = editSummary;
   props.replaceChildren(tags, cover, sum);
 }
@@ -553,14 +557,14 @@ function drawProps() {
 async function editSummary() {
   const cur = app.current;
   const text = el('textarea', { value: meta.summary, rows: 4, maxLength: 500 });
-  const picked = await ask('摘要（公众号最多用 120 字）', text, [
-    ['cancel', '取消'], ...(app.aiCfg?.model ? [['ai', '用 AI 写']] : []), ['ok', '保存', 'primary'],
+  const picked = await ask(T('摘要（公众号最多用 120 字）'), text, [
+    ['cancel', T('取消')], ...(app.aiCfg?.model ? [['ai', T('用 AI 写')]] : []), ['ok', T('保存'), 'primary'],
   ]);
   if (app.current !== cur) return;
   if (picked === 'ok') saveProps({ summary: text.value.trim() });
   if (picked === 'ai') app.runCommand('summary');
 }
-app.setSummaryAccept({ label: '存为摘要', run: summary => saveProps({ summary }) });
+app.setSummaryAccept({ label: T('存为摘要'), run: summary => saveProps({ summary }) });
 
 hooks.addEventListener('opened', loadProps);
 hooks.addEventListener('left', loadProps);
@@ -569,8 +573,8 @@ toggleSetting($('#propsToggle'), 'cw.props', 'props', true);
 // ---- 发布看板 -----------------------------------------------------------
 
 const boardDlg = $('#boardDialog');
-const STAGES = [['draft', '草稿'], ['ready', '待发布'], ['published', '已发布']];
-const PLATFORMS = { wechat: '公众号', zhihu: '知乎', juejin: '掘金', csdn: 'CSDN', segmentfault: '思否' };
+const STAGES = [['draft', T('草稿')], ['ready', T('待发布')], ['published', T('已发布')]];
+const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), csdn: 'CSDN', segmentfault: T('思否') };
 
 async function showBoard() {
   await app.refreshList();
@@ -606,12 +610,12 @@ function drawBoard() {
 function card(p) {
   const c = el('div', { className: 'board-card', draggable: true, tabIndex: 0 });
   c.append(el('div', { className: 't', textContent: titleOf(p) }),
-    el('div', { className: 'm', textContent: [`${p.wordCount} 字`, day(p.updatedAt), ...p.tags.map(t => '#' + t)].join(' · ') }));
+    el('div', { className: 'm', textContent: [T`${p.wordCount} 字`, day(p.updatedAt), ...p.tags.map(t => '#' + t)].join(' · ') }));
   if (p.published?.length) {
     c.append(el('div', { className: 'on' }, ...p.published.map(r => el('span', {
       className: 'chip' + (r.changed ? ' changed' : ''),
-      textContent: (PLATFORMS[r.platform] || r.platform) + (r.changed ? ' · 之后有改动' : ''),
-      title: new Date(r.at * 1000).toLocaleString('zh-CN') + ' 送到平台',
+      textContent: (PLATFORMS[r.platform] || r.platform) + (r.changed ? T(' · 之后有改动') : ''),
+      title: new Date(r.at * 1000).toLocaleString(locale) + T(' 送到平台'),
     }))));
   }
   const openIt = () => { boardDlg.close(); app.open(p.id); };
@@ -621,9 +625,9 @@ function card(p) {
   c.oncontextmenu = e => {
     e.preventDefault();
     showMenu(pointRect(e), [
-      { label: '打开', icon: 'file', run: openIt }, null,
+      { label: T('打开'), icon: 'file', run: openIt }, null,
       ...STAGES.filter(([s]) => s !== p.stage).map(([s, label]) => (
-        { label: '移到「' + label + '」', icon: 'board', run: () => setStage(p, s) })),
+        { label: T`移到「${label}」`, icon: 'board', run: () => setStage(p, s) })),
     ]);
   };
   return c;

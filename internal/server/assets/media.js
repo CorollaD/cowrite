@@ -2,6 +2,7 @@
 // images as something that can be selected.
 
 import * as app from './app.js';
+import { T } from './i18n.js';
 import { changeRich } from './rich.js';
 import { el, icon, isMod, place } from './ui.js';
 
@@ -37,7 +38,7 @@ export function follow(href) {
   if (path.startsWith('#')) {
     const to = richEl.querySelector('#' + CSS.escape(path.slice(1)));
     if (to) to.scrollIntoView({ block: 'start' });
-    else toast('没有找到这个位置');
+    else toast(T('没有找到这个位置'));
     return;
   }
   const parts = app.current.path.split('/').slice(0, -1);
@@ -47,26 +48,26 @@ export function follow(href) {
   }
   const post = app.allPosts.find(p => p.path === parts.join('/'));
   if (post) app.open(post.id);
-  else toast('没有找到链接的文章');
+  else toast(T('没有找到链接的文章'));
 }
 
 function showLink(a) {
   const href = a.getAttribute('href');
   show(a,
     el('span', { className: 'address', textContent: href, title: href }), line(),
-    button('打开', () => { hide(); follow(href); }, { title: '也可以按住 ⌘ / Ctrl 点击链接' }),
-    button('编辑', async () => {
+    button(T('打开'), () => { hide(); follow(href); }, { title: T('也可以按住 ⌘ / Ctrl 点击链接') }),
+    button(T('编辑'), async () => {
       const post = app.current;
       hide();
-      const next = await askInput('链接地址', href);
+      const next = await askInput(T('链接地址'), href);
       if (!next || app.current !== post || !a.isConnected) return;
       changeRich(() => a.setAttribute('href', next));
     }),
-    button('复制', async () => {
+    button(T('复制'), async () => {
       hide();
-      try { await navigator.clipboard.writeText(href); toast('已复制链接'); } catch { toast('复制失败'); }
+      try { await navigator.clipboard.writeText(href); toast(T('已复制链接')); } catch { toast(T('复制失败')); }
     }),
-    button('取消链接', () => {
+    button(T('取消链接'), () => {
       hide();
       changeRich(() => a.replaceWith(...a.childNodes));
     }));
@@ -82,12 +83,12 @@ function showImage(img) {
   const remove = button('', () => {
     hide();
     changeRich(() => { img.remove(); if (!p.childNodes.length) p.append(el('br')); });
-    toast('已删除图片，⌘Z 可以撤销');
-  }, { title: '删除图片' });
+    toast(T('已删除图片，⌘Z 可以撤销'));
+  }, { title: T('删除图片') });
   remove.innerHTML = icon('trash');
   show(img,
     ...SIZES.map(size => {
-      const b = button(size || '原始', () => change(() => {
+      const b = button(size || T('原始'), () => change(() => {
         img.removeAttribute('height');
         if (size) img.setAttribute('width', size);
         else img.removeAttribute('width');
@@ -95,17 +96,17 @@ function showImage(img) {
       b.setAttribute('aria-pressed', now === size);
       return b;
     }), line(),
-    button('图注', async () => {
+    button(T('图注'), async () => {
       const post = app.current;
       hide();
-      const title = await askInput('图注（显示在图片下方，发布时也有；留空则去掉）', img.title);
+      const title = await askInput(T('图注（显示在图片下方，发布时也有；留空则去掉）'), img.title);
       if (title === null || app.current !== post || !img.isConnected) return;
       changeRich(() => {
         if (title) img.title = title;
         else img.removeAttribute('title');
         app.showCaption(img);
       });
-      if (title && !p.dataset.caption) toast('图片和文字在同一段里，单独成段才会显示图注');
+      if (title && !p.dataset.caption) toast(T('图片和文字在同一段里，单独成段才会显示图注'));
     }), line(), remove);
 }
 

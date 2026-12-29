@@ -1,4 +1,5 @@
-// Desktop-only settings: where the articles are, the port, the window size.
+// Desktop-only settings: where the articles are, the port, the window size,
+// the language if one was chosen.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -13,6 +14,7 @@ function openSettings(dir, defaults) {
   const data = { ...defaults };
   if (typeof stored.workspace === 'string' && path.isAbsolute(stored.workspace)) data.workspace = stored.workspace;
   if (Number.isInteger(stored.port) && stored.port > 0 && stored.port <= 65535) data.port = stored.port;
+  if (['zh', 'en'].includes(stored.language)) data.language = stored.language;
   if (stored.bounds && ['x', 'y', 'width', 'height'].every(k => Number.isInteger(stored.bounds[k]))) {
     data.bounds = stored.bounds;
   }
