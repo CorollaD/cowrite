@@ -104,8 +104,9 @@ func (p *Publisher) Publish(ctx context.Context, a publish.Article) (*publish.Re
 
 	return &publish.Result{
 		RemoteID: mediaID,
-		// The draft box has no per-draft URL, so this points at the list.
-		RemoteURL: "https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit",
+		// Drafts have no URL of their own, and the console's inner pages need
+		// a session token, so this is its front page.
+		RemoteURL: "https://mp.weixin.qq.com/",
 		Status:    "draft",
 	}, nil
 }

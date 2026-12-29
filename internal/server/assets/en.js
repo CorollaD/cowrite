@@ -636,6 +636,7 @@ export default {
   '发到草稿箱': 'Send to drafts',
   '发送中…': 'Sending…',
   '已进草稿箱，去公众号后台确认后群发': 'It is in your drafts. Check it in the WeChat admin pages and send it from there',
+  '打开公众号后台': 'Open WeChat admin',
   '失败：': 'Failed: ',
   '已进草稿箱': 'In drafts',
   '已填进编辑器': 'Filled in',

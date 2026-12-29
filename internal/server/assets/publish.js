@@ -177,7 +177,11 @@ function platformRow(p) {
     row.append(el('div', { className: 'note' + (f.mild || !channel ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text }));
   }
   const s = said.get(p.id);
-  if (s) row.append(el('div', { className: 'note ' + s.kind, textContent: s.text, role: 'status' }));
+  if (s) {
+    const note = el('div', { className: 'note ' + s.kind, textContent: s.text, role: 'status' });
+    if (s.url) note.append(' ', el('a', { href: s.url, target: '_blank', rel: 'noopener', textContent: T('打开公众号后台') }));
+    row.append(note);
+  }
   return row;
 }
 
@@ -235,8 +239,7 @@ async function send(p, channel) {
     if (!await saveDigest()) throw new Error(T('摘要没有保存，没有发送'));
     if (channel === 'api') {
       const r = await api('POST', `/posts/${cur.id}/publish/wechat`, { digest: digest.value.trim(), theme: app.theme });
-      result = { kind: 'ok', text: T('已进草稿箱，去公众号后台确认后群发') };
-      if (r.remoteUrl) window.open(r.remoteUrl, '_blank');
+      result = { kind: 'ok', text: T('已进草稿箱，去公众号后台确认后群发'), url: r.remoteUrl };
     } else {
       const r = await api('POST', `/posts/${cur.id}/publish/extension`, { platform: p.id, theme: app.theme });
       result = { kind: 'ok', text: T`已填进${name}编辑器，检查后自己点发布` };
