@@ -255,10 +255,8 @@ func Slugify(title string) string {
 	return s
 }
 
-// NewPostPath allocates a path for a new post, dated so the tree stays
-// browsable, and suffixed if that slug is already taken.
-func (w *Workspace) NewPostPath(title string, now time.Time) string {
-	slug := Slugify(title)
-	dir := filepath.Join(w.PostsDir(), now.Format("2006"), now.Format("01"))
-	return freePage(dir, slug)
+// NewPostPath allocates a path for a new post at the top of the posts tree,
+// suffixed if that slug is already taken. Folders are the user's to make.
+func (w *Workspace) NewPostPath(title string) string {
+	return freePage(w.PostsDir(), Slugify(title))
 }

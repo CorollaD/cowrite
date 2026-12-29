@@ -232,11 +232,18 @@ async function renamePost(p) {
 async function makeFolder(parent) {
   const name = await askInput(parent === POSTS_ROOT ? '新建文件夹' : `在「${lastLabel(parent)}」里新建文件夹`, '新文件夹');
   if (!name) return;
-  if (await attempt(() => api('POST', '/folders', { parent, name }))) {
-    app.setExpanded(parent, true);
-    await app.refreshList();
-  }
+  let made;
+  if (!await attempt(async () => { made = await api('POST', '/folders', { parent, name }); })) return;
+  // Show it, whatever the list was showing.
+  app.setExpanded(parent, true);
+  app.applyListView('tree');
+  app.searchEl.value = '';
+  await app.refreshList();
+  const row = listEl.querySelector(`.dir[data-path="${CSS.escape(made.path)}"]`);
+  row?.scrollIntoView({ block: 'nearest' });
+  row?.querySelector('.dir-name').focus({ preventScroll: true });
 }
+$('#newFolder').onclick = () => makeFolder(POSTS_ROOT);
 
 async function renameFolder(path) {
   const name = await askInput('重命名文件夹', nameOf(path));

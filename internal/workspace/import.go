@@ -171,7 +171,7 @@ func (im *Import) Finish() (entries []*Entry, missing int, err error) {
 
 	if im.name == "" {
 		for _, p := range im.posts {
-			e, err := im.w.Save(im.w.NewPostPath(p.post.Meta.Title, time.Now()), p.post, "")
+			e, err := im.w.Save(im.w.NewPostPath(p.post.Meta.Title), p.post, "")
 			if err != nil {
 				return entries, missing, err
 			}

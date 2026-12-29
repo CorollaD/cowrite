@@ -106,8 +106,8 @@ func (s *Server) createPost(title, body string, tags []string) (*postDetail, err
 	return s.createIn("", &workspace.Post{Meta: workspace.Meta{Title: title, Tags: tags}, Body: body})
 }
 
-// createIn writes a new post into a folder, or files it by date if none is
-// given.
+// createIn writes a new post into a folder, or at the top of the posts tree
+// if none is given.
 func (s *Server) createIn(folder string, post *workspace.Post) (*postDetail, error) {
 	// Finding a free name and taking it are two steps. Without the lock, two
 	// posts of the same title got the same file, and the second one's text
@@ -119,7 +119,7 @@ func (s *Server) createIn(folder string, post *workspace.Post) (*postDetail, err
 	var e *workspace.Entry
 	var err error
 	if folder == "" {
-		e, err = s.ws.Save(s.ws.NewPostPath(post.Meta.Title, now), post, "")
+		e, err = s.ws.Save(s.ws.NewPostPath(post.Meta.Title), post, "")
 	} else {
 		var dir string
 		if dir, err = s.ws.Dir(folder); err == nil {

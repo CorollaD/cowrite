@@ -33,7 +33,7 @@ func writePost(t *testing.T, ws *workspace.Workspace, body string) string {
 	now := time.Now()
 	p := &workspace.Post{Body: body}
 	p.EnsureIDs(now)
-	path := ws.NewPostPath(p.Meta.Title, now)
+	path := ws.NewPostPath(p.Meta.Title)
 	if _, err := ws.Save(path, p, ""); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

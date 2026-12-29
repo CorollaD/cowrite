@@ -22,7 +22,7 @@ func TestSaveAndScan(t *testing.T) {
 
 	p := &Post{Body: "# First\n\nhello\n"}
 	p.EnsureIDs(now)
-	path := w.NewPostPath(p.Meta.Title, now)
+	path := w.NewPostPath(p.Meta.Title)
 
 	e, err := w.Save(path, p, "")
 	if err != nil {
@@ -55,7 +55,7 @@ func TestSaveConflictDetection(t *testing.T) {
 
 	p := &Post{Body: "# Original\n"}
 	p.EnsureIDs(now)
-	path := w.NewPostPath(p.Meta.Title, now)
+	path := w.NewPostPath(p.Meta.Title)
 	e, err := w.Save(path, p, "")
 	if err != nil {
 		t.Fatalf("Save: %v", err)
@@ -96,7 +96,7 @@ func TestSaveRefusesToClobberOnCreate(t *testing.T) {
 	now := time.Now()
 	p := &Post{Body: "# A\n"}
 	p.EnsureIDs(now)
-	path := w.NewPostPath(p.Meta.Title, now)
+	path := w.NewPostPath(p.Meta.Title)
 
 	if _, err := w.Save(path, p, ""); err != nil {
 		t.Fatalf("first save: %v", err)
@@ -112,7 +112,7 @@ func TestSelfWrittenTracking(t *testing.T) {
 	now := time.Now()
 	p := &Post{Body: "# X\n"}
 	p.EnsureIDs(now)
-	path := w.NewPostPath(p.Meta.Title, now)
+	path := w.NewPostPath(p.Meta.Title)
 
 	e, err := w.Save(path, p, "")
 	if err != nil {
@@ -134,14 +134,14 @@ func TestNewPostPathAvoidsCollisions(t *testing.T) {
 	w := newTestWorkspace(t)
 	now := time.Now()
 
-	first := w.NewPostPath("Same Title", now)
+	first := w.NewPostPath("Same Title")
 	p := &Post{Body: "# Same Title\n"}
 	p.EnsureIDs(now)
 	if _, err := w.Save(first, p, ""); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
-	second := w.NewPostPath("Same Title", now)
+	second := w.NewPostPath("Same Title")
 	if first == second {
 		t.Fatalf("NewPostPath reused an occupied path: %s", first)
 	}

@@ -489,9 +489,7 @@ const isExpanded = (path, depth) => treeOpen[path] ?? depth === 0;
 // The rows in a directory, in order: folders, and pages with what is
 // under them.
 function contentsOf(node) {
-  // Years and months newest first, everything else by name.
-  const dirs = [...node.dirs.values()].sort((a, b) =>
-    /^\d+$/.test(a.name) && /^\d+$/.test(b.name) ? b.name - a.name : byName(a.name, b.name));
+  const dirs = [...node.dirs.values()].sort((a, b) => byName(a.name, b.name));
   const plain = new Map(dirs.map(d => [d.path, d]));
   // By file name: titles change while they are being typed.
   const pages = node.posts.sort((a, b) => byName(a.path, b.path)).map(p => {
@@ -1100,7 +1098,7 @@ addEventListener('keydown', async e => {
 });
 addEventListener('beforeunload', e => { if (dirty) { save(); e.preventDefault(); } });
 
-// dir is the folder to create it in, by default one for this month.
+// dir is the folder to create it in, by default the top of the posts tree.
 async function newPost(dir = '', template = '') {
   let p;
   try {
@@ -4250,6 +4248,6 @@ export {
   open, newPost, flush, changeFile, moveFiles, refreshList, leaveArticle, deletePost, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
-  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
+  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, edits, painter, allPosts, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT,
 };

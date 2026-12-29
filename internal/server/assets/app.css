@@ -159,8 +159,9 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 }
 #postCount { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
 #listView { display: flex; gap: 2px; }
-#listView button { width: 26px; height: 24px; border-radius: 6px; }
-#listView .ico { width: 14px; height: 14px; }
+#newFolder { margin-left: auto; margin-right: 2px; }
+:is(#listView button, #newFolder) { width: 26px; height: 24px; border-radius: 6px; }
+:is(#listView, #newFolder) .ico { width: 14px; height: 14px; }
 #listView [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
 #folders { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 16px 8px; }
 #folders[hidden], body.tree #folders { display: none; }

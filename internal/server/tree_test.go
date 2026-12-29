@@ -270,3 +270,15 @@ func TestTitleChangeUpdatesLinks(t *testing.T) {
 		t.Error("not updated on quitting")
 	}
 }
+
+// A new article goes to the top of the tree, not into folders by date, and
+// does not take over a folder that has its name.
+func TestNewArticleGoesToTheTop(t *testing.T) {
+	e := newTestEnv(t)
+	e.must(201, "POST", "/api/folders", map[string]string{"parent": "posts", "name": "读书"})
+	for title, want := range map[string]string{"随笔": "posts/随笔.md", "读书": "posts/读书-2.md"} {
+		if got := filepath.ToSlash(e.createPost(title, "正文").Path); got != want {
+			t.Errorf("%s is at %s, want %s", title, got, want)
+		}
+	}
+}

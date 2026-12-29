@@ -67,7 +67,7 @@ func TestWatcherIgnoresOwnWrites(t *testing.T) {
 
 	post := &workspace.Post{Body: "# Written by the server\n"}
 	post.EnsureIDs(time.Now())
-	path := ws.NewPostPath(post.Meta.Title, time.Now())
+	path := ws.NewPostPath(post.Meta.Title)
 	if _, err := ws.Save(path, post, ""); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

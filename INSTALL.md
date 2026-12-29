@@ -207,8 +207,7 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 
 ```
 ~/cowrite/
-├── posts/              ← 你的文章都在这里，普通 .md 文件
-│   └── 2026/09/
+├── posts/              ← 你的文章都在这里，普通 .md 文件；文件夹自己建
 ├── templates/          ← 你存的模板
 └── .cowrite/           ← 程序自己用的，平时不用管
     ├── index.db        ← 搜索索引、设置、版本和发布记录
