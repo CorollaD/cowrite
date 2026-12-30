@@ -128,6 +128,27 @@ func TestCommandRejectsEmptyText(t *testing.T) {
 	}
 }
 
+// Polishing with too low a temperature or only preservation rules makes fast
+// models copy the input back verbatim.
+func TestPolishPromptGuidesRewriting(t *testing.T) {
+	cmd, ok := FindCommand("polish")
+	if !ok {
+		t.Fatal("polish command missing")
+	}
+	if cmd.Temperature < 0.5 {
+		t.Errorf("polish temperature = %v, want >= 0.5 so models do not copy input verbatim", cmd.Temperature)
+	}
+	parts, err := cmd.Parts("这是一段需要润色的原文。", "")
+	if err != nil {
+		t.Fatalf("Parts: %v", err)
+	}
+	for _, must := range []string{"不要原样照抄", "Markdown"} {
+		if !strings.Contains(parts[0].Prompt, must) {
+			t.Errorf("polish prompt missing %q", must)
+		}
+	}
+}
+
 func TestTruncateKeepsHeadAndTail(t *testing.T) {
 	long := strings.Repeat("头", 100) + strings.Repeat("中", maxContext) + strings.Repeat("尾", 100)
 	got := Truncate(long)

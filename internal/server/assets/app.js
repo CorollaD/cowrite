@@ -2073,7 +2073,8 @@ async function runCommand(id, opts = {}) {
     es.addEventListener('approve', e => approveTool(JSON.parse(e.data)));
     es.addEventListener('done', () => {
       resultTitle.textContent = cmd.label;
-      setResult('done');
+      const same = replaces(lastScope) && resultText.textContent.trim() === lastScope.text.trim();
+      setResult('done', same ? T('结果和原文没有变化，可以再试一次，或选中文字说明具体改法。') : '');
       es.close(); activeStream = null; activeJob = null;
     });
     es.addEventListener('error', e => {
@@ -2395,7 +2396,8 @@ function streamCleanup(r, transcript) {
   es.addEventListener('done', () => {
     resultText.style.opacity = '';
     resultTitle.textContent = r.instruction ? T('语音指令结果') : T('语音整理');
-    setResult('done');
+    const same = r.instruction && replaces(lastScope) && resultText.textContent.trim() === lastScope.text.trim();
+    setResult('done', same ? T('结果和原文没有变化，可以再试一次，或选中文字说明具体改法。') : '');
     es.close(); activeStream = null; activeJob = null;
   });
   es.addEventListener('error', e => {

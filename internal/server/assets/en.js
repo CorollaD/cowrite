@@ -387,6 +387,7 @@ export default {
   ' 生成中…': ': writing…',
   ' 失败': ': failed',
   ' 没写完': ': unfinished',
+  '结果和原文没有变化，可以再试一次，或选中文字说明具体改法。': 'The result is the same as your text. Try again, or select the passage and say how you want it changed.',
   '结果不完整，不会替换原文，只能复制。': 'The result is incomplete, so it will not replace your text. You can only copy it.',
   '文字较长，正在处理第 {0} / {1} 部分…': 'Long text: working on part {0} of {1}…',
   '模型写到长度上限就停了，后面的没有写完。选短一点的文字，或换一个模型再试': 'The model stopped at its length limit before finishing. Select less text, or try another model',

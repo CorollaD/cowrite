@@ -305,7 +305,7 @@ func (s *Server) finishTranscript(w http.ResponseWriter, r *http.Request,
 	if instruction {
 		req.System = voice.CommandSystem
 		req.Prompt = voice.BuildCommandPrompt(raw, selection)
-		req.Temperature = 0.3
+		req.Temperature = 0.5
 		req.NoThinking = true
 	}
 
