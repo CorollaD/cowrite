@@ -27,17 +27,18 @@ const FONTS = [
 const OTHER = 'name:';   // followed by the name of a font on this computer
 const SIZES = ['14', '16', '18', '20', '22', '24'];
 const LEADINGS = [['1.6', T('紧凑')], ['1.85', T('标准')], ['2.1', T('宽松')], ['2.4', T('很宽')]];
-const WIDTHS = [['620px', T('窄')], ['760px', T('标准')], ['920px', T('宽')], ['100vw', T('全宽')]];
+const WIDTHS = [['720px', T('窄')], ['1040px', T('标准')], ['1280px', T('宽')], ['100vw', T('全宽')]];
+const WIDTH_MIGRATE = { '620px': '720px', '760px': '1040px', '920px': '1280px' };
 
-const DEFAULTS = { skin: 'paper', font: 'sans', ui: 'sans', size: '16', leading: '1.85', width: '760px' };
+const DEFAULTS = { skin: 'paper', font: 'sans', ui: 'sans', size: '16', leading: '1.85', width: '1040px' };
 const KEYS = { skin: 'cw.skin', font: 'cw.font', ui: 'cw.uifont', size: 'cw.size', leading: 'cw.leading', width: 'cw.width' };
 const STYLES = [
-  [T('简洁'), { skin: 'paper', font: 'sans', leading: '1.85', width: '760px' }],
-  [T('书卷'), { skin: 'sepia', font: 'song', leading: '2.1', width: '620px' }],
-  [T('手札'), { skin: 'mint', font: 'kai', leading: '2.1', width: '760px' }],
-  [T('清新'), { skin: 'sky', font: 'round', leading: '1.85', width: '760px' }],
-  [T('夜读'), { skin: 'dark', font: 'song', leading: '2.1', width: '760px' }],
-  [T('终端'), { skin: 'nord', font: 'mono', leading: '1.85', width: '920px' }],
+  [T('简洁'), { skin: 'paper', font: 'sans', leading: '1.85', width: '1040px' }],
+  [T('书卷'), { skin: 'sepia', font: 'song', leading: '2.1', width: '720px' }],
+  [T('手札'), { skin: 'mint', font: 'kai', leading: '2.1', width: '1040px' }],
+  [T('清新'), { skin: 'sky', font: 'round', leading: '1.85', width: '1040px' }],
+  [T('夜读'), { skin: 'dark', font: 'song', leading: '2.1', width: '1040px' }],
+  [T('终端'), { skin: 'nord', font: 'mono', leading: '1.85', width: '1280px' }],
 ];
 
 const has = list => v => list.some(x => (Array.isArray(x) ? x[0] : x) === v);
@@ -51,7 +52,11 @@ function familyOf(font) {
 
 const look = {};
 for (const [k, key] of Object.entries(KEYS)) {
-  const saved = localStorage.getItem(key);
+  let saved = localStorage.getItem(key);
+  if (k === 'width' && saved && WIDTH_MIGRATE[saved]) {
+    saved = WIDTH_MIGRATE[saved];
+    localStorage.setItem(key, saved);
+  }
   look[k] = saved && VALID[k](saved) ? saved : DEFAULTS[k];
 }
 

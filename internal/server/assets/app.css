@@ -321,7 +321,7 @@ body.focus #newInBar { display: inline-flex; }
 
 /* How wide a line of text may run, set from the line-width menu. */
 body {
-  --measure: 760px;
+  --measure: 1040px;
   /* Size of the text while writing, set from the text-size menu. */
   --scale: 1;
   /* Where the text column starts, so that the row of article properties
@@ -334,7 +334,7 @@ body {
 body.noside, body.focus { --side-now: 0px; }
 body.toc { --toc-now: var(--toc, 220px); }
 body.solo { --text-left: max(76px, calc((var(--paper) - var(--measure)) / 2)); }
-body.rich { --text-left: max(52px, calc((var(--paper) - var(--measure)) / 2)); }
+body.rich { --text-left: max(48px, calc((var(--paper) - var(--measure)) / 2)); }
 
 /* Shown only while a post is open, and never in focus mode, which exists
    to keep the screen empty. */
@@ -503,7 +503,7 @@ body.painting #rich, body.painting #editor .cm-content {
 body.solo #preview { display: none; }
 body.solo #editor { width: 100%; }
 body.solo:not(.focus) #editor .cm-scroller { padding-left: calc(var(--text-left) - 76px); }
-body.solo #rich, body.rich #rich { padding-inline: max(52px, calc((100cqw - var(--measure)) / 2)); }
+body.solo #rich, body.rich #rich { padding-inline: max(48px, calc((100cqw - var(--measure)) / 2)); }
 body.rich #preview { display: none; }
 /* The toggle does nothing while the mode itself hides the preview. */
 body.rich #toggle, body.focus #toggle { display: none; }
@@ -512,7 +512,7 @@ body.rich #toggle, body.focus #toggle { display: none; }
    shown as syntax. */
 #rich {
   flex: 1 1 50%; min-width: 0; border: 0; outline: 0; overflow-y: auto;
-  padding: 22px 40px 40vh;
+  padding: 22px 48px 40vh;
   background: var(--bg); color: var(--text);
   font: 16px/var(--leading) var(--write-font);
 }
