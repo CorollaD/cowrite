@@ -234,14 +234,17 @@ aiBox.innerHTML = `
   <div class="ai-out" hidden></div>
   <div class="ai-note" role="status" hidden></div>
   <div class="ai-acts" hidden>
+    <button type="button" class="primary" data-act="file" hidden></button>
     <button type="button" class="primary" data-act="insert">${T('插入到光标处')}</button>
     <button type="button" data-act="replace">${T('替换全文')}</button>
     <button type="button" data-act="retry">${T('重新生成')}</button>
     <button type="button" data-act="copy">${T('复制')}</button>
     <button type="button" data-act="stop" hidden>${T('停止')}</button>
   </div>
+  <div class="ai-refs" hidden></div>
+  <div class="ai-mention menu" role="listbox" hidden></div>
   <div class="ai-prompt">
-    <textarea rows="1" placeholder="${T('告诉 AI 想写什么，按回车发送（Shift+Enter 换行）')}" aria-label="${T('向 AI 提问')}"></textarea>
+    <textarea rows="1" placeholder="${T('输入指令（可用 @文件名 引用或修改文件），按回车发送')}" aria-label="${T('向 AI 提问')}"></textarea>
     <button type="button" class="primary ai-send">${T('发送')}</button>
   </div>
   <div class="ai-chips"></div>`;
@@ -251,6 +254,8 @@ const aiTitleEl = aiBox.querySelector('.ai-title'),
       aiOutEl = aiBox.querySelector('.ai-out'),
       aiNoteEl = aiBox.querySelector('.ai-note'),
       aiActsEl = aiBox.querySelector('.ai-acts'),
+      aiRefsEl = aiBox.querySelector('.ai-refs'),
+      aiMentionEl = aiBox.querySelector('.ai-mention'),
       aiPromptEl = aiBox.querySelector('textarea'),
       aiSendBtn = aiBox.querySelector('.ai-send'),
       aiChipsEl = aiBox.querySelector('.ai-chips');
@@ -261,9 +266,153 @@ aiChipsEl.append(...AI_PROMPTS.map(([label, prompt]) => {
   return b;
 }));
 
+const MENTION_RE = /(^|[\s，。；：、！？（(【\[])@([^\s@]{0,40})$/;
+const MENTION_TOKEN_RE = /(?:^|[\s，。；：、！？（(【\[])@([^\s@，。；：！？（(【\])）】]+)/g;
+const MAX_REF_CHARS = 24000;
+
 let aiAnchor = null, aiRect = null, aiStream = null, aiJobId = null;
 let aiState = 'idle';   // 'idle' | 'running' | 'done' | 'partial'
-let aiLastPrompt = '', aiLastCmd = 'ask', aiLastBase = '';
+let aiLastPrompt = '', aiLastCmd = 'ask', aiLastBase = '', aiLastRefs = [];
+let aiMentioned = [];   // [{ id, title, path }] picked or resolved via @
+let aiLoadedRefs = [];  // [{ id, title, path, body, hash, truncated }] sent in current session
+let mentionRows = [], mentionAt = 0;
+
+const postStem = path => (path || '').split(/[\\/]/).pop().replace(/\.md$/i, '');
+const postLabel = p => p.title || postStem(p.path) || T('无标题');
+
+function renderAIRefs() {
+  const shown = aiMentioned.length ? aiMentioned : aiLoadedRefs;
+  aiRefsEl.hidden = !shown.length;
+  aiRefsEl.replaceChildren(...shown.map(r => {
+    const chip = el('span', { className: 'ai-ref-chip' }, '@' + r.title);
+    if (aiState !== 'running') {
+      const x = el('button', { type: 'button', textContent: '×', title: T('移除引用') });
+      x.onclick = () => {
+        aiMentioned = aiMentioned.filter(m => m.id !== r.id);
+        aiLoadedRefs = aiLoadedRefs.filter(m => m.id !== r.id);
+        renderAIRefs();
+        syncAIBoxUI(aiNoteEl.textContent);
+      };
+      chip.append(x);
+    }
+    return chip;
+  }));
+}
+
+function mentionQuery() {
+  const pos = aiPromptEl.selectionStart ?? aiPromptEl.value.length;
+  const before = aiPromptEl.value.slice(0, pos);
+  const m = before.match(MENTION_RE);
+  if (!m) return null;
+  return { q: m[2], start: pos - m[2].length - 1, end: pos };
+}
+
+function matchMentionPosts(q) {
+  const low = q.trim().toLowerCase();
+  const list = app.allPosts || [];
+  const scored = [];
+  for (const p of list) {
+    const label = postLabel(p), stem = postStem(p.path), path = p.path || '';
+    const ll = label.toLowerCase(), sl = stem.toLowerCase(), pl = path.toLowerCase();
+    let score = 0;
+    if (!low) score = p.id === app.current?.id ? 4 : 1;
+    else if (ll === low || sl === low) score = 5;
+    else if (ll.startsWith(low) || sl.startsWith(low)) score = 4;
+    else if (ll.includes(low) || sl.includes(low)) score = 3;
+    else if (pl.includes(low)) score = 2;
+    if (score) scored.push({ p, label, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 12);
+}
+
+function closeMention() {
+  aiMentionEl.hidden = true;
+  mentionRows = [];
+}
+
+function markMention(scroll = true) {
+  aiMentionEl.querySelectorAll('button').forEach((b, i) => {
+    b.classList.toggle('on', i === mentionAt);
+    if (i === mentionAt && scroll) b.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function updateMention() {
+  const found = mentionQuery();
+  if (!found || aiState === 'running') { closeMention(); return; }
+  mentionRows = matchMentionPosts(found.q);
+  if (!mentionRows.length) { closeMention(); return; }
+  mentionAt = 0;
+  aiMentionEl.replaceChildren(...mentionRows.map(({ p, label }, i) => {
+    const sub = p.id === app.current?.id ? T('当前文档') : (p.path || '').replace(/^posts\//, '');
+    const b = el('button', { type: 'button' });
+    b.innerHTML = icon('file');
+    b.append(el('span', { className: 'm-name', textContent: label }), el('small', { textContent: sub }));
+    b.onclick = () => pickMention(i);
+    b.onmousemove = () => { if (mentionAt !== i) { mentionAt = i; markMention(false); } };
+    return b;
+  }));
+  aiMentionEl.hidden = false;
+  aiMentionEl.scrollTop = 0;
+  markMention();
+  placeAIBox();
+}
+
+function pickMention(i) {
+  const row = mentionRows[i], found = mentionQuery();
+  closeMention();
+  if (!row || !found) return;
+  const { p, label } = row;
+  const insert = '@' + label + ' ';
+  const v = aiPromptEl.value;
+  aiPromptEl.value = v.slice(0, found.start) + insert + v.slice(found.end);
+  const caret = found.start + insert.length;
+  aiPromptEl.setSelectionRange(caret, caret);
+  if (!aiMentioned.some(m => m.id === p.id)) {
+    aiMentioned.push({ id: p.id, title: label, path: p.path });
+    renderAIRefs();
+  }
+  fitAIBoxPrompt();
+  aiPromptEl.focus();
+  placeAIBox();
+}
+
+aiMentionEl.addEventListener('mousedown', e => e.preventDefault());
+
+function resolveTypedMentions(text) {
+  const list = app.allPosts || [];
+  for (const m of text.matchAll(MENTION_TOKEN_RE)) {
+    const tok = m[1].trim();
+    if (!tok) continue;
+    const low = tok.toLowerCase();
+    if (aiMentioned.some(r => r.title.toLowerCase() === low || postStem(r.path).toLowerCase() === low)) continue;
+    let found = list.find(p => postLabel(p).toLowerCase() === low || postStem(p.path).toLowerCase() === low ||
+      (p.path || '').split(/[\\/]/).pop().toLowerCase() === low);
+    if (!found) {
+      const partial = list.filter(p => postLabel(p).toLowerCase().includes(low) || postStem(p.path).toLowerCase().includes(low));
+      if (partial.length === 1) found = partial[0];
+    }
+    if (found && !aiMentioned.some(r => r.id === found.id)) {
+      aiMentioned.push({ id: found.id, title: postLabel(found), path: found.path });
+    }
+  }
+}
+
+async function loadReferencedPosts(list) {
+  const out = [];
+  for (const m of list) {
+    if (m.id === app.current?.id) {
+      const body = editor.value;
+      out.push({ id: m.id, title: m.title, path: m.path, body, hash: app.current.hash, truncated: [...body].length > MAX_REF_CHARS });
+    } else {
+      const p = await api('GET', `/posts/${m.id}`);
+      const body = p.body || '';
+      out.push({ id: p.id, title: p.title || m.title, path: p.path, body, hash: p.hash, truncated: [...body].length > MAX_REF_CHARS });
+    }
+  }
+  return out;
+}
 
 function stopAIBoxStream() {
   if (aiStream) { aiStream.close(); aiStream = null; }
@@ -307,33 +456,47 @@ function syncAIBoxUI(note = '') {
   const hasOut = Boolean(aiOutEl.textContent);
   const running = aiState === 'running';
   const hasDoc = Boolean(editor.value.trim());
+  const singleRef = aiLoadedRefs.length === 1 ? aiLoadedRefs[0] : null;
+  const canApplyFile = Boolean(singleRef && !singleRef.truncated && !running && hasOut && aiState === 'done');
+  if (singleRef?.truncated && !running && hasOut && !note) {
+    note = T`「${singleRef.title}」较长，已省略中间内容，不会直接覆盖原文件。`;
+  }
+
   aiOutEl.hidden = !hasOut;
   aiNoteEl.hidden = !note;
   aiNoteEl.textContent = note;
   aiActsEl.hidden = !running && !hasOut;
-  aiChipsEl.hidden = running || hasOut;
+  aiChipsEl.hidden = running || hasOut || aiMentioned.length > 0;
   aiSendBtn.disabled = running;
   aiPromptEl.placeholder = hasOut
     ? T('继续告诉 AI 怎么改（例如：再精简一点），按回车')
-    : T('告诉 AI 想写什么，按回车发送（Shift+Enter 换行）');
+    : T('输入指令（可用 @文件名 引用或修改文件），按回车发送');
 
   const btn = act => aiActsEl.querySelector(`[data-act="${act}"]`);
   btn('stop').hidden = !running;
+  btn('file').hidden = !canApplyFile;
+  if (canApplyFile) btn('file').textContent = T`应用到「${singleRef.title}」`;
   btn('insert').hidden = running || !hasOut;
-  btn('replace').hidden = running || !hasOut || !hasDoc || aiState !== 'done';
+  btn('insert').classList.toggle('primary', !canApplyFile);
+  btn('replace').hidden = running || !hasOut || !hasDoc || aiState !== 'done' || Boolean(singleRef);
   btn('retry').hidden = running || !aiLastPrompt;
   btn('copy').hidden = running || !hasOut;
+  renderAIRefs();
   placeAIBox();
 }
 
 function closeAIBox(restoreFocus = false) {
   stopAIBoxStream();
+  closeMention();
   aiBox.hidden = true;
   aiAnchor = null;
   aiRect = null;
   aiState = 'idle';
   aiLastPrompt = '';
   aiLastBase = '';
+  aiLastRefs = [];
+  aiMentioned = [];
+  aiLoadedRefs = [];
   if (restoreFocus && app.current) {
     if (isRich()) app.restoreRich(); else editor.focus();
   }
@@ -349,6 +512,7 @@ function openAIBox({ rect, prompt = '' } = {}) {
   hideBubble();
   closeSlash();
   stopAIBoxStream();
+  closeMention();
   const captured = captureAnchor();
   aiAnchor = captured;
   aiRect = rect || captured.rect;
@@ -356,6 +520,9 @@ function openAIBox({ rect, prompt = '' } = {}) {
   aiLastPrompt = '';
   aiLastCmd = 'ask';
   aiLastBase = '';
+  aiLastRefs = [];
+  aiMentioned = [];
+  aiLoadedRefs = [];
   aiTitleEl.textContent = T('问 AI');
   aiStatusEl.textContent = '';
   aiOutEl.textContent = '';
@@ -370,16 +537,37 @@ function openAIBox({ rect, prompt = '' } = {}) {
 async function sendAI(prompt, { retry = false } = {}) {
   const instruction = (prompt ?? aiPromptEl.value).trim();
   if (!instruction || aiState === 'running') return;
+  closeMention();
   stopAIBoxStream();
 
   await app.syncRichToEditor();
   const prevOut = aiOutEl.textContent.trim();
-  const cmd = retry ? aiLastCmd : (prevOut ? 'edit' : 'ask');
+  const hadMentions = aiMentioned.length;
+  resolveTypedMentions(instruction);
+  const newMentionAdded = aiMentioned.length > hadMentions;
+  const cmd = retry ? aiLastCmd : (prevOut && !newMentionAdded ? 'edit' : 'ask');
+
+  let refsToSend = [];
+  if (retry) {
+    refsToSend = aiLastRefs;
+  } else if (cmd === 'ask' && aiMentioned.length) {
+    try {
+      aiLoadedRefs = await loadReferencedPosts(aiMentioned);
+    } catch (err) {
+      toast(T('读取引用文件失败：') + err.message);
+      return;
+    }
+    refsToSend = aiLoadedRefs.map(({ title, path, body }) => ({ title, path, body }));
+  } else if (cmd === 'ask') {
+    aiLoadedRefs = [];
+  }
+
   const baseText = retry ? aiLastBase : (cmd === 'edit' ? prevOut : editor.value);
 
   aiLastPrompt = instruction;
   aiLastCmd = cmd;
   aiLastBase = baseText;
+  aiLastRefs = refsToSend;
   aiPromptEl.value = '';
   fitAIBoxPrompt();
   aiState = 'running';
@@ -393,6 +581,7 @@ async function sendAI(prompt, { retry = false } = {}) {
       command: cmd,
       text: baseText,
       instruction,
+      refs: refsToSend.length ? refsToSend : undefined,
     });
     aiJobId = jobId;
     const es = new EventSource(`/api/ai/stream/${jobId}`);
@@ -435,13 +624,35 @@ async function sendAI(prompt, { retry = false } = {}) {
 
 aiBox.querySelector('.ai-close').onclick = () => closeAIBox(true);
 aiSendBtn.onclick = () => sendAI();
-aiPromptEl.addEventListener('input', fitAIBoxPrompt);
+aiPromptEl.addEventListener('input', () => { fitAIBoxPrompt(); updateMention(); });
+aiPromptEl.addEventListener('click', updateMention);
 aiPromptEl.addEventListener('keydown', e => {
   if (e.isComposing) return;
+  if (!aiMentionEl.hidden) {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) {
+      e.preventDefault();
+      mentionAt = (mentionAt + step + mentionRows.length) % mentionRows.length;
+      markMention();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      pickMention(mentionAt);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMention();
+      return;
+    }
+  }
   if (e.key === 'Escape') { e.preventDefault(); closeAIBox(true); return; }
   if (e.key === 'Enter' && isMod(e) && !aiPromptEl.value.trim() && aiState !== 'running' && aiOutEl.textContent) {
     e.preventDefault();
-    applyAIBox('insert');
+    const fileBtn = aiActsEl.querySelector('[data-act="file"]');
+    applyAIBox(!fileBtn.hidden ? 'file' : 'insert');
     return;
   }
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -453,6 +664,34 @@ aiPromptEl.addEventListener('keydown', e => {
 async function applyAIBox(how) {
   const out = aiOutEl.textContent;
   if (!out) return;
+  if (how === 'file') {
+    const target = aiLoadedRefs[0];
+    if (!target || target.truncated) return;
+    if (target.id === app.current?.id) {
+      closeAIBox(false);
+      await app.replaceDocument(out);
+      toast(T`已更新「${target.title}」`);
+      return;
+    }
+    const btn = aiActsEl.querySelector('[data-act="file"]');
+    btn.disabled = true;
+    try {
+      await api('POST', `/posts/${target.id}/versions`).catch(() => {});
+      await api('PUT', `/posts/${target.id}`, { body: out, baseHash: target.hash });
+      await app.refreshList();
+      closeAIBox(false);
+      toast(T`已更新「${target.title}」（可在版本历史中恢复）`);
+    } catch (err) {
+      if (err.status === 409) {
+        toast(T`「${target.title}」在别处被改过，未能覆盖，请重试或复制结果`);
+      } else {
+        toast(T('保存失败：') + err.message);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
   const anchor = aiAnchor;
   closeAIBox(false);
   if (how === 'replace') await app.replaceDocument(out);
@@ -470,7 +709,7 @@ aiActsEl.addEventListener('click', async e => {
     aiTitleEl.textContent = T('已停止');
     aiStatusEl.textContent = '';
     syncAIBoxUI();
-  } else if (act === 'insert' || act === 'replace') {
+  } else if (act === 'file' || act === 'insert' || act === 'replace') {
     await applyAIBox(act);
   } else if (act === 'retry') {
     sendAI(aiLastPrompt, { retry: true });

@@ -633,6 +633,24 @@
     </div>
   </dialog>
 
+  <dialog id="materialDialog" style="width:740px">
+    <div class="dlg-body">
+      <div class="mat-head">
+        <h2>封面素材库</h2>
+        <div class="mat-head-acts">
+          <button id="matUploadLocal" type="button">从本地上传…</button>
+          <button id="matUploadLib" type="button" class="primary">上传到素材库</button>
+        </div>
+      </div>
+      <div id="matTabs" class="dlg-tabs"></div>
+      <div id="matGrid"></div>
+      <div class="dlg-note">点击任意图片即可设为当前文章封面；也可上传常用图片到素材库，方便反复使用。</div>
+      <div class="dlg-actions">
+        <button id="matClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="ctx" class="menu" popover></div>
   <div id="slash" class="menu" role="listbox" hidden></div>
   <div id="aiBox" role="dialog" aria-label="AI 对话" hidden></div>

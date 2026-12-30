@@ -639,8 +639,102 @@ coverInput.onchange = async () => {
   });
 };
 
-export const pickCover = () => coverInput.click();
+export const uploadCover = () => coverInput.click();
 export const coverURL = (id, cover) => `/api/posts/${id}/files/` + cover.split('/').map(encodeURIComponent).join('/');
+
+// ---- 封面素材库 ---------------------------------------------------------
+
+const matDlg = $('#materialDialog'), matTabs = $('#matTabs'), matGrid = $('#matGrid');
+const matLibInput = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
+let materials = [], matGroup = 'all';
+
+async function loadMaterials() {
+  materials = await api('GET', '/materials');
+  drawMaterials();
+}
+
+function drawMaterials() {
+  const groups = ['all', '我的素材', ...new Set(materials.filter(m => m.builtin).map(m => m.group))];
+  if (!groups.includes(matGroup)) matGroup = 'all';
+  matTabs.replaceChildren(...groups.map(g => {
+    const b = el('button', {
+      type: 'button',
+      className: g === matGroup ? 'on' : '',
+      textContent: g === 'all' ? T('全部') : fromServer(g),
+    });
+    b.onclick = () => { matGroup = g; drawMaterials(); };
+    return b;
+  }));
+
+  const shown = matGroup === 'all' ? materials : materials.filter(m => m.group === matGroup);
+  if (!shown.length) {
+    matGrid.replaceChildren(el('div', {
+      className: 'mat-empty',
+      textContent: T('还没有上传素材，点右上角「上传到素材库」添加。'),
+    }));
+    return;
+  }
+
+  matGrid.replaceChildren(...shown.map(m => {
+    const card = el('div', { className: 'mat-card' });
+    const pick = el('button', { type: 'button', className: 'mat-pick', title: fromServer(m.name) },
+      el('img', { src: m.url, alt: fromServer(m.name), loading: 'lazy' }),
+      el('span', { className: 'mat-name', textContent: fromServer(m.name) }));
+    pick.onclick = async () => {
+      const cur = app.current;
+      if (!cur) return;
+      pick.disabled = true;
+      await attempt(async () => {
+        const { path } = await api('POST', `/posts/${cur.id}/cover/material`, { id: m.id });
+        if (app.current === cur && await saveProps({ cover: path })) {
+          matDlg.close();
+          toast(T('已设为封面'));
+        }
+      });
+      pick.disabled = false;
+    };
+    card.append(pick);
+    if (!m.builtin) {
+      const del = el('button', { type: 'button', className: 'mat-del', textContent: '×', title: T('删除素材') });
+      del.onclick = async e => {
+        e.stopPropagation();
+        await attempt(async () => {
+          await api('DELETE', m.url.replace(/^\/api/, ''));
+          await loadMaterials();
+        });
+      };
+      card.append(del);
+    }
+    return card;
+  }));
+}
+
+matLibInput.onchange = async () => {
+  const file = matLibInput.files[0];
+  matLibInput.value = '';
+  if (!file) return;
+  await attempt(async () => {
+    const fd = new FormData();
+    fd.append('image', file);
+    const res = await fetch('/api/materials', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(fromServer(data.error) || res.statusText);
+    matGroup = '我的素材';
+    await loadMaterials();
+    toast(T('已加入素材库'));
+  });
+};
+
+$('#matUploadLocal').onclick = () => { matDlg.close(); uploadCover(); };
+$('#matUploadLib').onclick = () => matLibInput.click();
+$('#matClose').onclick = () => matDlg.close();
+matDlg.addEventListener('click', e => { if (e.target === matDlg) matDlg.close(); });
+
+export async function pickCover() {
+  if (!app.current) return;
+  if (!await attempt(loadMaterials)) return;
+  if (!matDlg.open) matDlg.showModal();
+}
 
 function drawProps() {
   const tags = el('div', { className: 'prop tags' });

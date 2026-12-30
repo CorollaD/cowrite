@@ -31,6 +31,17 @@ type Command struct {
 // survive. Commands that rewrite it work in parts; see Command.Parts.
 const maxContext = 6000
 
+// maxRefContext bounds a single @-referenced file sent in full to ask so
+// normal articles can be edited without losing the middle.
+const maxRefContext = 24000
+
+// Ref is a file referenced with @filename in an ask prompt.
+type Ref struct {
+	Title string `json:"title"`
+	Path  string `json:"path,omitempty"`
+	Body  string `json:"body"`
+}
+
 // Commands are the actions the editor exposes.
 //
 // Each prompt is explicit about preserving markdown and the author's
@@ -178,11 +189,20 @@ func FindCommand(id string) (Command, bool) {
 // from the article. The other commands only read the text, and make do with
 // its beginning and end.
 func (c Command) Parts(text, instruction string) ([]Part, error) {
+	return c.PartsWithRefs(text, instruction, nil)
+}
+
+// PartsWithRefs fills in the command's template, optionally including files
+// referenced with @filename in the AI dialog.
+func (c Command) PartsWithRefs(text, instruction string, refs []Ref) ([]Part, error) {
 	text = strings.TrimSpace(text)
 	if c.ID == AskCommand {
 		inst := strings.TrimSpace(instruction)
 		if inst == "" {
 			return nil, fmt.Errorf("没有说要写什么")
+		}
+		if len(refs) > 0 {
+			return []Part{{Prompt: buildAskWithRefs(text, inst, refs)}}, nil
 		}
 		if text == "" {
 			return []Part{{Prompt: inst}}, nil
@@ -214,15 +234,48 @@ func (c Command) Parts(text, instruction string) ([]Part, error) {
 // whole article.
 const partNote = "这是一篇长文，分成 %d 部分处理，下面是第 %d 部分。只处理这一部分，不要补开头、结尾或总结。\n\n"
 
+func buildAskWithRefs(current, instruction string, refs []Ref) string {
+	var sb strings.Builder
+	limit := maxContext
+	if len(refs) == 1 {
+		limit = maxRefContext
+	}
+	for i, r := range refs {
+		if i > 0 {
+			sb.WriteString("\n\n")
+		}
+		label := strings.TrimSpace(r.Title)
+		if label == "" {
+			label = strings.TrimSpace(r.Path)
+		}
+		fmt.Fprintf(&sb, "以下是通过 @ 引用的文件「%s」的内容：\n\n%s", label, truncateTo(strings.TrimSpace(r.Body), limit))
+	}
+	if current != "" && (len(refs) != 1 || current != strings.TrimSpace(refs[0].Body)) {
+		fmt.Fprintf(&sb, "\n\n以下是当前打开文章的内容，供参考：\n\n%s", Truncate(current))
+	}
+	fmt.Fprintf(&sb, `
+
+请按下面的要求处理：
+- 如果用户要求修改或重写上面 @ 引用的文件，请直接输出修改后的该文件完整 Markdown 正文，保留原有结构与 Markdown 标记，不要漏掉未要求改动的部分，也不要原样照抄需要改动的内容
+- 如果用户只是参考该文件在当前文章中生成一段内容，请只输出可直接插入当前文章的 Markdown 正文
+- 只输出正文内容，不要解释、不要加引号
+
+用户要求：
+%s`, instruction)
+	return sb.String()
+}
+
 // Truncate keeps a long document within the context budget, cutting from
 // the middle and saying so rather than silently losing the ending.
-func Truncate(s string) string {
+func Truncate(s string) string { return truncateTo(s, maxContext) }
+
+func truncateTo(s string, limit int) string {
 	r := []rune(s)
-	if len(r) <= maxContext {
+	if len(r) <= limit {
 		return s
 	}
-	head := maxContext / 2
-	tail := maxContext - head
+	head := limit / 2
+	tail := limit - head
 	return string(r[:head]) +
 		"\n\n……（此处省略中间部分）……\n\n" +
 		string(r[len(r)-tail:])

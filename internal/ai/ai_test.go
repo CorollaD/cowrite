@@ -168,6 +168,16 @@ func TestAskCommandAllowsEmptyDocument(t *testing.T) {
 	if !strings.Contains(parts[0].Prompt, "已有文章内容") || !strings.Contains(parts[0].Prompt, "补一段结尾") {
 		t.Errorf("prompt missing context or instruction: %s", parts[0].Prompt)
 	}
+
+	// Single @-referenced file up to maxRefContext is kept whole so edits do not lose the middle.
+	big := strings.Repeat("段", 8000)
+	parts, err = cmd.PartsWithRefs("当前草稿", "@周报 润色一下", []Ref{{Title: "周报", Body: big}})
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("with ref ask = %+v, %v", parts, err)
+	}
+	if !strings.Contains(parts[0].Prompt, big) || !strings.Contains(parts[0].Prompt, "周报") || !strings.Contains(parts[0].Prompt, "当前草稿") {
+		t.Errorf("ref prompt incomplete")
+	}
 }
 
 func TestTruncateKeepsHeadAndTail(t *testing.T) {

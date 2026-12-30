@@ -3,7 +3,7 @@
 
 import * as app from './app.js';
 import { T, fromServer, locale } from './i18n.js';
-import { coverURL, pickCover, saveProps } from './library.js';
+import { coverURL, pickCover, saveProps, uploadCover } from './library.js';
 import { el, icon } from './ui.js';
 
 const { $, api, confirmPublish, hooks, toast } = app;
@@ -374,7 +374,9 @@ function drawCover() {
   const face = button('', pickCover, { className: 'face', title: shown ? T('更换封面') : T('添加封面') });
   if (shown) face.append(el('img', { src: coverURL(article.id, info.cover), alt: '' }));
   else face.innerHTML = icon('image');
-  const acts = el('div', { className: 'acts' }, button(shown ? T('更换封面') : T('添加封面'), pickCover));
+  const acts = el('div', { className: 'acts' },
+    button(T('从素材库选'), pickCover),
+    button(T('本地上传'), uploadCover));
   if (info.firstImage && info.firstImage !== info.cover) {
     let path = info.firstImage;
     try { path = decodeURIComponent(path); } catch { /* a percent sign of its own */ }

@@ -347,6 +347,8 @@ type aiRunRequest struct {
 	Text    string `json:"text"`
 	// Instruction is what the edit command should do with the text.
 	Instruction string `json:"instruction"`
+	// Refs lists files mentioned with @filename in the AI dialog.
+	Refs []ai.Ref `json:"refs,omitempty"`
 	// Skill is applied to this run even if it is not enabled.
 	Skill string `json:"skill"`
 	// Plain leaves out skills and tools, for testing the connection.
@@ -381,7 +383,7 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "没有说要怎么改", nil)
 		return
 	}
-	parts, err := cmd.Parts(req.Text, req.Instruction)
+	parts, err := cmd.PartsWithRefs(req.Text, req.Instruction, req.Refs)
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err.Error(), err)
 		return

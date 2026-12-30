@@ -128,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/posts/{id}", s.handleGetPost)
 		r.Get("/posts/{id}/export", s.handleExport)
 		r.Post("/posts/{id}/images", s.handleUploadImage)
+		r.Post("/posts/{id}/cover/material", s.handleUseMaterialCover)
 		r.Get("/posts/{id}/files/*", s.handleGetPostFile)
 		r.Get("/posts/{id}/versions", s.handleListVersions)
 		r.Post("/posts/{id}/versions", s.handleSnapshot)
@@ -208,6 +209,10 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/sounds", s.handleUploadSound)
 		r.Get("/sounds/{name}", s.handleGetSound)
 		r.Delete("/sounds/{name}", s.handleDeleteSound)
+		r.Get("/materials", s.handleListMaterials)
+		r.Post("/materials", s.handleUploadMaterial)
+		r.Get("/materials/{id}", s.handleGetMaterial)
+		r.Delete("/materials/{id}", s.handleDeleteMaterial)
 		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		})

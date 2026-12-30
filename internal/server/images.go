@@ -72,27 +72,43 @@ func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusRequestEntityTooLarge, "图片太大（上限 20MB）", nil)
 		return
 	}
+	ref, err := s.savePostImage(p, data, r.FormValue("use") == "cover")
+	if err != nil {
+		if errors.Is(err, errUnsupportedImage) {
+			s.fail(w, http.StatusBadRequest, err.Error(), nil)
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "保存图片失败", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"path": ref})
+}
+
+var errUnsupportedImage = errors.New("只支持 PNG / JPEG / GIF / WebP 图片")
+
+// savePostImage validates an image by content, stores it beside the post
+// (or in cowrite's cover store for files opened from outside), and returns
+// the reference path.
+func (s *Server) savePostImage(p *store.Post, data []byte, asCover bool) (string, error) {
 	// Judged by content: the declared type and name are only claims.
 	ext, ok := pastedImageExts[http.DetectContentType(data)]
 	if !ok {
-		s.fail(w, http.StatusBadRequest, "只支持 PNG / JPEG / GIF / WebP 图片", nil)
-		return
+		return "", errUnsupportedImage
 	}
 
 	// Named by content, so pasting the same image twice keeps one file and
 	// a name can never belong to a different image.
 	name := workspace.HashContent(data)[:16] + ext
 	dest, ref := filepath.Join(filepath.Dir(s.ws.Abs(p.Path)), imageDir, name), imageDir+"/"+name
-	if r.FormValue("use") == "cover" && workspace.IsOutside(p.Path) {
+	if asCover && workspace.IsOutside(p.Path) {
 		dest, ref = filepath.Join(s.coversDir(), name), keptCoverPrefix+name
 	}
 	if _, err := os.Stat(dest); err != nil {
 		if err := workspace.WriteAtomic(dest, data, 0o644); err != nil {
-			s.fail(w, http.StatusInternalServerError, "保存图片失败", err)
-			return
+			return "", err
 		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"path": ref})
+	return ref, nil
 }
 
 // handleGetPostFile serves an image stored beside a post, for display in
