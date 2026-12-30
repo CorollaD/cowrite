@@ -70,6 +70,24 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+func (s *Server) handlePreviewTemplate(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		s.fail(w, http.StatusBadRequest, "invalid request body", nil)
+		return
+	}
+	post, err := s.fromTemplate(name, time.Now())
+	if err != nil {
+		s.failUser(w, "读取模板失败", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":  name,
+		"title": post.Meta.Title,
+		"body":  post.Body,
+	})
+}
+
 // fromTemplate makes a post from a template, with today's date filled in.
 func (s *Server) fromTemplate(name string, now time.Time) (*workspace.Post, error) {
 	list, err := s.listTemplates()

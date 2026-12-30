@@ -78,6 +78,9 @@ const COMMANDS = [
 ];
 const HERE = [
   [T('新建子页面'), 'plus', 'subpage ziyemian', () => newSubpage(post(app.current.id))],
+  [T('从素材库插图…'), 'image', 'material sucai image tupian', () => pickBodyImage()],
+  [T('选择文档分栏对照…'), 'columns', 'reference duizhao split fenlan', () => chooseReference()],
+  [T('在文件管理器中显示'), 'folder', 'reveal finder explorer wenjian', () => revealPost(post(app.current.id))],
   [T('发布…'), 'send', 'publish fabu', press('#pub')],
   [T('导出…'), 'download', 'export daochu', press('#export')],
   [T('复制到公众号'), 'copy', 'wechat fuzhi gongzhonghao', press('#copy')],
@@ -330,10 +333,174 @@ async function favorite(p) {
   await app.refreshList();
 }
 
+async function revealPost(p) {
+  if (!p) return;
+  await attempt(() => api('POST', `/posts/${p.id}/reveal`));
+}
+
+// ---- 文档标签栏与分栏对照 -----------------------------------------------
+
+const tabsEl = $('#tabs'), refPane = $('#refPane'), refTitle = $('#refTitle'),
+      refFrame = $('#refFrame');
+let openTabs = [];
+let refPostId = null;
+try { openTabs = JSON.parse(localStorage.getItem('cw.tabs')) || []; } catch { openTabs = []; }
+
+function saveTabs() {
+  localStorage.setItem('cw.tabs', JSON.stringify(openTabs));
+}
+
+function drawTabs() {
+  const existing = openTabs.filter(id => post(id));
+  if (existing.length !== openTabs.length) { openTabs = existing; saveTabs(); }
+  const curId = app.current?.id;
+  if (curId && post(curId) && !openTabs.includes(curId)) {
+    openTabs.push(curId);
+    if (openTabs.length > 10) openTabs = openTabs.slice(-10);
+    saveTabs();
+  }
+  tabsEl.hidden = openTabs.length < 2 && !refPostId;
+  if (tabsEl.hidden) { tabsEl.replaceChildren(); return; }
+
+  const nodes = openTabs.map(id => {
+    const p = post(id);
+    const active = id === curId;
+    const pinned = id === refPostId;
+    const tab = el('div', {
+      className: 'doc-tab' + (active ? ' on' : '') + (pinned ? ' pinned' : ''),
+      role: 'tab',
+      tabIndex: 0,
+      title: p.path,
+    });
+    tab.setAttribute('aria-selected', String(active));
+    const name = el('span', { className: 'tab-name', textContent: titleOf(p) });
+    const close = el('button', { type: 'button', className: 'tab-x', textContent: '×', title: T('关闭标签') });
+    close.onclick = e => { e.stopPropagation(); closeTab(id); };
+    tab.append(name, close);
+    tab.onclick = () => { if (!active) app.open(id); };
+    tab.onauxclick = e => { if (e.button === 1) { e.preventDefault(); closeTab(id); } };
+    tab.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!active) app.open(id); } };
+    tab.oncontextmenu = e => {
+      e.preventDefault();
+      showMenu(pointRect(e), [
+        { label: pinned ? T('关闭分栏对照') : T('右侧分栏对照'), icon: 'columns',
+          run: () => pinned ? closeReference() : openReference(id) },
+        { label: T('在文件管理器中显示'), icon: 'folder', run: () => revealPost(p) },
+        null,
+        { label: T('关闭标签'), icon: 'eraser', run: () => closeTab(id) },
+        ...(openTabs.length > 1 ? [{ label: T('关闭其他标签'), icon: 'eraser', run: () => {
+          openTabs = [id];
+          saveTabs();
+          if (app.current?.id !== id) app.open(id);
+          drawTabs();
+        } }] : []),
+      ]);
+    };
+    return tab;
+  });
+
+  const refBtn = el('button', {
+    type: 'button',
+    className: 'tab-act' + (refPostId ? ' on' : ''),
+    title: refPostId ? T('关闭右侧分栏对照') : T('选择另一篇文档在右侧分栏对照'),
+  });
+  refBtn.innerHTML = icon('columns');
+  refBtn.append(refPostId ? T('关闭对照') : T('对照'));
+  refBtn.onclick = () => {
+    if (refPostId) closeReference();
+    else {
+      const other = openTabs.find(id => id !== curId);
+      if (other) openReference(other);
+      else chooseReference();
+    }
+  };
+  tabsEl.replaceChildren(...nodes, el('span', { className: 'tab-spacer' }), refBtn);
+}
+
+function closeTab(id) {
+  const idx = openTabs.indexOf(id);
+  if (idx < 0) return;
+  openTabs.splice(idx, 1);
+  saveTabs();
+  if (refPostId === id) closeReference();
+  if (app.current?.id === id) {
+    const next = openTabs[idx] || openTabs[idx - 1];
+    if (next) app.open(next);
+    else app.leaveArticle();
+  }
+  drawTabs();
+}
+
+async function openReference(id) {
+  const p = post(id);
+  if (!p) return;
+  await attempt(async () => {
+    const detail = await api('GET', `/posts/${id}`);
+    const rendered = await api('POST', '/render', {
+      body: detail.body || '',
+      profile: 'preview',
+      theme: app.theme,
+      linkFor: id,
+    });
+    refPostId = id;
+    refTitle.textContent = detail.title || titleOf(p);
+    refFrame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>
+      body{margin:0;padding:22px 24px 48px;background:#fff;color:#1a1f24;}
+      ${rendered.css || ''}
+    </style></head><body>${rendered.html || ''}</body></html>`;
+    refPane.hidden = false;
+    document.body.classList.add('has-ref');
+    drawTabs();
+  });
+}
+
+function closeReference() {
+  refPostId = null;
+  refPane.hidden = true;
+  refFrame.srcdoc = '';
+  document.body.classList.remove('has-ref');
+  drawTabs();
+}
+
+function chooseReference() {
+  const list = (app.allPosts || []).filter(p => p.id !== app.current?.id);
+  if (!list.length) { toast(T('没有其他文章可供对照')); return; }
+  choose(T('选择一篇文章在右侧分栏对照…'), q => {
+    const low = q.trim().toLowerCase();
+    return list.filter(p => !low || titleOf(p).toLowerCase().includes(low) || p.path.toLowerCase().includes(low))
+      .slice(0, 20)
+      .map(p => ({ title: titleOf(p), sub: placeOf(p), icon: 'columns', run: () => openReference(p.id) }));
+  });
+}
+
+$('#refClose').onclick = closeReference;
+$('#refSwitch').onclick = () => {
+  const id = refPostId;
+  if (!id) return;
+  const prev = app.current?.id;
+  app.open(id);
+  if (prev && prev !== id) openReference(prev);
+  else closeReference();
+};
+
+hooks.addEventListener('opened', drawTabs);
+hooks.addEventListener('left', drawTabs);
+hooks.addEventListener('list', () => {
+  if (refPostId && !post(refPostId)) closeReference();
+  drawTabs();
+});
+hooks.addEventListener('moved', ({ ids }) => {
+  openTabs = openTabs.map(id => ids[id] || id);
+  if (refPostId && ids[refPostId]) refPostId = ids[refPostId];
+  saveTabs();
+  drawTabs();
+});
+
 function postMenu(p, rect, row) {
   const loose = p.outside && !openedAt(slashed(p.path));
   showMenu(rect, [
     { label: T('打开'), icon: 'file', run: () => app.open(p.id) },
+    ...(p.id !== app.current?.id ? [{ label: T('右侧分栏对照'), icon: 'columns', run: () => openReference(p.id) }] : []),
     { label: p.favorite ? T('取消收藏') : T('收藏'), icon: 'star', run: () => favorite(p) },
     null,
     ...(p.outside ? [] : [{ label: T('新建子页面'), icon: 'plus', run: () => newSubpage(p) }]),
@@ -341,6 +508,7 @@ function postMenu(p, rect, row) {
     { label: T('重命名'), icon: 'pen', run: () => askName(row, titleOf(p), title => renamePost(p, title)) },
     { label: T('重命名文件…'), icon: 'pen', run: () => renameFile(p) },
     { label: T('移动到…'), icon: 'folder', run: () => moveTo(p) },
+    { label: T('在文件管理器中显示'), icon: 'folder', run: () => revealPost(p) },
     null,
     { label: T('从列表移除…'), icon: 'eraser', run: () => app.hidePost(p) },
     ...(loose ? [] : [{ label: T('删除'), icon: 'trash', danger: true, run: () => app.deletePost(p) }]),
@@ -503,24 +671,103 @@ bin.addEventListener('drop', e => {
 
 // ---- 模板 ---------------------------------------------------------------
 
+const tplDlg = $('#tplDialog'), tplSearch = $('#tplSearch'), tplListEl = $('#tplList'),
+      tplPreviewName = $('#tplPreviewName'), tplPreviewBody = $('#tplPreviewBody'),
+      tplUseBtn = $('#tplUse'), tplDeleteBtn = $('#tplDelete');
+const tplCache = new Map();
+let tplAll = [], tplDir = '', tplPicked = null;
+
+async function previewTemplate(t) {
+  tplPicked = t;
+  tplPreviewName.textContent = t ? t.label : '';
+  tplUseBtn.disabled = !t;
+  tplDeleteBtn.hidden = !t || t.builtin;
+  for (const row of tplListEl.querySelectorAll('button.tpl-item')) {
+    row.classList.toggle('on', row.dataset.name === t?.name);
+  }
+  if (!t) { tplPreviewBody.textContent = ''; return; }
+  if (tplCache.has(t.name)) {
+    tplPreviewBody.textContent = tplCache.get(t.name);
+    return;
+  }
+  tplPreviewBody.textContent = T('加载中…');
+  try {
+    const r = await api('GET', `/templates/preview?name=${encodeURIComponent(t.name)}`);
+    tplCache.set(t.name, r.body || '');
+    if (tplPicked?.name === t.name) tplPreviewBody.textContent = r.body || '';
+  } catch (err) {
+    if (tplPicked?.name === t.name) tplPreviewBody.textContent = err.message;
+  }
+}
+
+function drawTemplates() {
+  const q = tplSearch.value.trim().toLowerCase();
+  const filtered = tplAll.filter(t => !q || `${t.group} ${t.label} ${t.name}`.toLowerCase().includes(q));
+  const groups = new Map();
+  for (const t of filtered) {
+    if (!groups.has(t.group)) groups.set(t.group, []);
+    groups.get(t.group).push(t);
+  }
+  const nodes = [];
+  for (const [group, items] of groups) {
+    nodes.push(el('div', { className: 'tpl-group', textContent: group }));
+    for (const t of items) {
+      const b = el('button', {
+        type: 'button',
+        className: 'tpl-item' + (tplPicked?.name === t.name ? ' on' : ''),
+        textContent: t.label,
+      });
+      b.dataset.name = t.name;
+      b.onclick = () => previewTemplate(t);
+      b.ondblclick = () => { tplDlg.close(); app.newPost(tplDir, t.name); };
+      nodes.push(b);
+    }
+  }
+  if (!nodes.length) {
+    nodes.push(el('div', { className: 'dlg-note', textContent: T('没有匹配的模板') }));
+  }
+  tplListEl.replaceChildren(...nodes);
+  if (!filtered.some(t => t.name === tplPicked?.name)) {
+    previewTemplate(filtered[0] || null);
+  }
+}
+
 async function chooseTemplate(dir = '') {
   let list;
   if (!await attempt(async () => { list = await api('GET', '/templates'); })) return;
+  tplDir = dir;
+  tplCache.clear();
   for (const t of list) {
     t.group = fromServer(t.group) || T('我的模板');
     t.label = t.builtin ? fromServer(t.name) : t.name;
   }
-  choose(T('选一个模板新建，可搜名称或分类…'), q => [
-    ...list.filter(t => `${t.group} ${t.label} ${t.name}`.toLowerCase().includes(q.toLowerCase())).map(t => ({
-      group: t.group, title: t.label, run: () => app.newPost(dir, t.name),
-    })),
-    ...(q ? [] : list.filter(t => !t.builtin).map(t => ({
-      group: T('管理'), title: T`删除模板「${t.name}」`, icon: 'trash', run: async () => {
-        if (await attempt(() => api('DELETE', '/templates', { name: t.name }))) toast(T('已移到回收站'));
-      },
-    }))),
-  ]);
+  tplAll = list;
+  tplPicked = null;
+  tplSearch.value = '';
+  drawTemplates();
+  if (!tplDlg.open) tplDlg.showModal();
+  tplSearch.focus();
 }
+
+tplSearch.oninput = drawTemplates;
+tplUseBtn.onclick = () => {
+  if (!tplPicked) return;
+  const name = tplPicked.name;
+  tplDlg.close();
+  app.newPost(tplDir, name);
+};
+tplDeleteBtn.onclick = async () => {
+  if (!tplPicked || tplPicked.builtin) return;
+  const name = tplPicked.name;
+  if (await attempt(() => api('DELETE', '/templates', { name }))) {
+    toast(T('已移到回收站'));
+    tplAll = tplAll.filter(t => t.name !== name);
+    tplPicked = null;
+    drawTemplates();
+  }
+};
+$('#tplClose').onclick = () => tplDlg.close();
+tplDlg.addEventListener('click', e => { if (e.target === tplDlg) tplDlg.close(); });
 $('#tplBtn').onclick = () => chooseTemplate();
 $('#saveTemplate').onclick = async () => {
   const p = app.current && post(app.current.id);
@@ -640,13 +887,161 @@ coverInput.onchange = async () => {
 };
 
 export const uploadCover = () => coverInput.click();
-export const coverURL = (id, cover) => `/api/posts/${id}/files/` + cover.split('/').map(encodeURIComponent).join('/');
+export const coverURL = (id, cover) => cover.includes('..')
+  ? `/api/posts/${id}/files/?p=${encodeURIComponent(cover)}`
+  : `/api/posts/${id}/files/` + cover.split('/').map(encodeURIComponent).join('/');
 
-// ---- 封面素材库 ---------------------------------------------------------
+// ---- 图片与封面素材库（含裁切预览与文字封面生成） ------------------------
 
-const matDlg = $('#materialDialog'), matTabs = $('#matTabs'), matGrid = $('#matGrid');
+const matDlg = $('#materialDialog'), matTitle = $('#matTitle'), matTabs = $('#matTabs'),
+      matGrid = $('#matGrid'), matHint = $('#matHint'), matStudio = $('#matStudio'),
+      matCanvas = $('#matCanvas'), matOverlayTitle = $('#matOverlayTitle'),
+      matRatios = $('#matRatios'), matStyles = $('#matStyles'),
+      matUseRaw = $('#matUseRaw'), matApplyCover = $('#matApplyCover');
 const matLibInput = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
-let materials = [], matGroup = 'all';
+const matBodyLocalInput = el('input', { type: 'file', accept: 'image/*', multiple: true });
+
+const COVER_RATIOS = {
+  '16:9':   { w: 1200, h: 675 },
+  '2.35:1': { w: 1200, h: 511 },
+  '1:1':    { w: 1080, h: 1080 },
+  '3:4':    { w: 1080, h: 1440 },
+};
+
+let materials = [], matGroup = 'all', matMode = 'cover';
+let matPicked = null, matImg = null, matRatio = '16:9', matStyle = 'none';
+
+function wrapCanvasLines(ctx, text, maxW, maxLines = 3) {
+  const chars = [...text.trim()];
+  if (!chars.length) return [];
+  const lines = [];
+  let line = '';
+  for (const ch of chars) {
+    if (ch === '\n') {
+      lines.push(line);
+      line = '';
+      if (lines.length >= maxLines) break;
+      continue;
+    }
+    const next = line + ch;
+    if (ctx.measureText(next).width > maxW && line) {
+      lines.push(line);
+      line = ch;
+      if (lines.length >= maxLines - 1) {
+        // Fill last line with remaining text truncated by ellipsis.
+        const rest = chars.slice(chars.indexOf(ch)).join('');
+        let tail = '';
+        for (const c of [...rest]) {
+          if (ctx.measureText(tail + c + '…').width > maxW) break;
+          tail += c;
+        }
+        lines.push(tail + (tail.length < rest.length ? '…' : ''));
+        return lines;
+      }
+    } else {
+      line = next;
+    }
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  return lines;
+}
+
+function drawCoverCanvas() {
+  if (!matImg) return;
+  const { w, h } = COVER_RATIOS[matRatio] || COVER_RATIOS['16:9'];
+  matCanvas.width = w;
+  matCanvas.height = h;
+  const ctx = matCanvas.getContext('2d');
+  // Center-crop source image to target aspect ratio.
+  const srcRatio = matImg.naturalWidth / Math.max(1, matImg.naturalHeight);
+  const dstRatio = w / h;
+  let sx = 0, sy = 0, sw = matImg.naturalWidth, sh = matImg.naturalHeight;
+  if (srcRatio > dstRatio) {
+    sw = matImg.naturalHeight * dstRatio;
+    sx = (matImg.naturalWidth - sw) / 2;
+  } else {
+    sh = matImg.naturalWidth / dstRatio;
+    sy = (matImg.naturalHeight - sh) / 2;
+  }
+  ctx.drawImage(matImg, sx, sy, sw, sh, 0, 0, w, h);
+
+  const text = matOverlayTitle.value.trim();
+  if (!text || matStyle === 'none') return;
+
+  const fontSize = Math.round(Math.min(w, h) * (matRatio === '2.35:1' ? 0.115 : 0.088));
+  const lineH = Math.round(fontSize * 1.32);
+  ctx.font = `700 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+  ctx.textBaseline = 'middle';
+
+  const padX = Math.round(w * 0.08);
+  const maxW = w - padX * 2;
+  const lines = wrapCanvasLines(ctx, text, maxW, 3);
+  if (!lines.length) return;
+
+  if (matStyle === 'band') {
+    const grad = ctx.createLinearGradient(0, h * 0.35, 0, h);
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0)');
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0.82)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 12;
+    const baseY = h - Math.round(h * 0.11) - (lines.length - 1) * lineH;
+    lines.forEach((l, i) => ctx.fillText(l, padX, baseY + i * lineH));
+    ctx.shadowBlur = 0;
+  } else if (matStyle === 'card') {
+    const boxW = Math.min(w - padX * 1.4, Math.max(...lines.map(l => ctx.measureText(l).width)) + padX * 1.1);
+    const boxH = lines.length * lineH + fontSize * 1.05;
+    const bx = (w - boxW) / 2, by = (h - boxH) / 2;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 18);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.textAlign = 'center';
+    const startY = by + (boxH - (lines.length - 1) * lineH) / 2;
+    lines.forEach((l, i) => ctx.fillText(l, w / 2, startY + i * lineH));
+  } else if (matStyle === 'dim') {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,0.4)';
+    ctx.shadowBlur = 16;
+    const startY = (h - (lines.length - 1) * lineH) / 2;
+    lines.forEach((l, i) => ctx.fillText(l, w / 2, startY + i * lineH));
+    ctx.shadowBlur = 0;
+  }
+}
+
+function selectCoverMaterial(m) {
+  matPicked = m;
+  for (const c of matGrid.querySelectorAll('.mat-card')) {
+    c.classList.toggle('on', c.dataset.id === m.id);
+  }
+  const img = new Image();
+  img.onload = () => {
+    if (matPicked?.id !== m.id) return;
+    matImg = img;
+    matStudio.hidden = false;
+    drawCoverCanvas();
+  };
+  img.src = m.url;
+}
+
+async function applyRawCover(m) {
+  const cur = app.current;
+  if (!cur || !m) return;
+  await attempt(async () => {
+    const { path } = await api('POST', `/posts/${cur.id}/cover/material`, { id: m.id });
+    if (app.current === cur && await saveProps({ cover: path })) {
+      matDlg.close();
+      toast(T('已设为封面'));
+    }
+  });
+}
 
 async function loadMaterials() {
   materials = await api('GET', '/materials');
@@ -676,23 +1071,30 @@ function drawMaterials() {
   }
 
   matGrid.replaceChildren(...shown.map(m => {
-    const card = el('div', { className: 'mat-card' });
+    const card = el('div', { className: 'mat-card' + (matPicked?.id === m.id ? ' on' : '') });
+    card.dataset.id = m.id;
     const pick = el('button', { type: 'button', className: 'mat-pick', title: fromServer(m.name) },
       el('img', { src: m.url, alt: fromServer(m.name), loading: 'lazy' }),
       el('span', { className: 'mat-name', textContent: fromServer(m.name) }));
     pick.onclick = async () => {
       const cur = app.current;
       if (!cur) return;
-      pick.disabled = true;
-      await attempt(async () => {
-        const { path } = await api('POST', `/posts/${cur.id}/cover/material`, { id: m.id });
-        if (app.current === cur && await saveProps({ cover: path })) {
-          matDlg.close();
-          toast(T('已设为封面'));
-        }
-      });
-      pick.disabled = false;
+      if (matMode === 'body') {
+        pick.disabled = true;
+        await attempt(async () => {
+          const { path } = await api('POST', `/posts/${cur.id}/images/material`, { id: m.id });
+          if (app.current === cur) {
+            matDlg.close();
+            app.insertImagePath(path);
+            toast(T('已插入图片'));
+          }
+        });
+        pick.disabled = false;
+        return;
+      }
+      selectCoverMaterial(m);
     };
+    pick.ondblclick = () => { if (matMode === 'cover') applyRawCover(m); };
     card.append(pick);
     if (!m.builtin) {
       const del = el('button', { type: 'button', className: 'mat-del', textContent: '×', title: T('删除素材') });
@@ -700,6 +1102,7 @@ function drawMaterials() {
         e.stopPropagation();
         await attempt(async () => {
           await api('DELETE', m.url.replace(/^\/api/, ''));
+          if (matPicked?.id === m.id) { matPicked = null; matImg = null; matStudio.hidden = true; }
           await loadMaterials();
         });
       };
@@ -708,6 +1111,59 @@ function drawMaterials() {
     return card;
   }));
 }
+
+matRatios.addEventListener('click', e => {
+  const b = e.target.closest('button[data-ratio]');
+  if (!b) return;
+  matRatio = b.dataset.ratio;
+  for (const x of matRatios.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+  drawCoverCanvas();
+});
+
+matStyles.addEventListener('click', e => {
+  const b = e.target.closest('button[data-style]');
+  if (!b) return;
+  matStyle = b.dataset.style;
+  for (const x of matStyles.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+  if (matStyle !== 'none' && !matOverlayTitle.value.trim()) {
+    const p = app.current && post(app.current.id);
+    if (p?.title) matOverlayTitle.value = p.title;
+  }
+  drawCoverCanvas();
+});
+
+matOverlayTitle.addEventListener('input', () => {
+  if (matOverlayTitle.value.trim() && matStyle === 'none') {
+    matStyle = 'band';
+    for (const x of matStyles.querySelectorAll('button')) {
+      x.setAttribute('aria-pressed', String(x.dataset.style === matStyle));
+    }
+  }
+  drawCoverCanvas();
+});
+
+matUseRaw.onclick = () => applyRawCover(matPicked);
+
+matApplyCover.onclick = async () => {
+  const cur = app.current;
+  if (!cur || !matPicked || !matImg) return;
+  if (matRatio === '16:9' && (matStyle === 'none' || !matOverlayTitle.value.trim())) {
+    await applyRawCover(matPicked);
+    return;
+  }
+  matApplyCover.disabled = true;
+  await attempt(async () => {
+    const blob = await new Promise(res => matCanvas.toBlob(res, 'image/jpeg', 0.92));
+    if (!blob) throw new Error(T('生成封面失败'));
+    const file = new File([blob], 'cover.jpg', { type: 'image/jpeg' });
+    const cover = await app.uploadImage(cur.id, file, 'cover');
+    if (app.current === cur && await saveProps({ cover })) {
+      matDlg.close();
+      toast(T('已生成并设为封面'));
+    }
+  });
+  matApplyCover.disabled = false;
+};
 
 matLibInput.onchange = async () => {
   const file = matLibInput.files[0];
@@ -725,16 +1181,46 @@ matLibInput.onchange = async () => {
   });
 };
 
-$('#matUploadLocal').onclick = () => { matDlg.close(); uploadCover(); };
+matBodyLocalInput.onchange = () => {
+  const files = [...matBodyLocalInput.files];
+  matBodyLocalInput.value = '';
+  if (files.length) app.insertImages(files);
+};
+
+$('#matUploadLocal').onclick = () => {
+  matDlg.close();
+  if (matMode === 'body') matBodyLocalInput.click();
+  else uploadCover();
+};
 $('#matUploadLib').onclick = () => matLibInput.click();
 $('#matClose').onclick = () => matDlg.close();
 matDlg.addEventListener('click', e => { if (e.target === matDlg) matDlg.close(); });
 
-export async function pickCover() {
-  if (!app.current) return;
+async function openMaterials(mode) {
+  if (!app.current) { toast(T('先打开一篇文章')); return; }
+  matMode = mode;
+  matPicked = null;
+  matImg = null;
+  matStudio.hidden = true;
+  matRatio = '16:9';
+  matStyle = 'none';
+  for (const x of matRatios.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x.dataset.ratio === '16:9'));
+  for (const x of matStyles.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x.dataset.style === 'none'));
+  const p = post(app.current.id);
+  matOverlayTitle.value = p?.title || '';
+  matTitle.textContent = mode === 'body' ? T('图片素材库') : T('封面素材库');
+  matHint.textContent = mode === 'body'
+    ? T('点击任意图片即可插入到当前光标位置；也可上传常用配图（如二维码、尾图）反复使用。')
+    : T('点选素材可预览各平台裁切效果或叠字生成封面，双击可直接使用原图；也可上传常用图片到素材库反复使用。');
   if (!await attempt(loadMaterials)) return;
   if (!matDlg.open) matDlg.showModal();
 }
+
+export const pickCover = () => openMaterials('cover');
+export const pickBodyImage = () => openMaterials('body');
+
+hooks.addEventListener('pick-body-image', pickBodyImage);
+$('#fmtMaterial').onclick = pickBodyImage;
 
 function drawProps() {
   const tags = el('div', { className: 'prop tags' });

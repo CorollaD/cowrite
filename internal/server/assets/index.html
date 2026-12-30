@@ -89,6 +89,7 @@
       <button id="boardBtn"><svg class="ico"><use href="#i-board"/></svg>发布看板</button>
       <button id="tplBtn"><svg class="ico"><use href="#i-file"/></svg>模板</button>
       <button id="trashBtn"><svg class="ico"><use href="#i-trash"/></svg>回收站</button>
+      <a id="updateBadge" target="_blank" rel="noopener" hidden></a>
     </footer>
     <div id="sideResize" title="拖动调整宽度，双击恢复"></div>
   </aside>
@@ -110,6 +111,7 @@
         <button id="newInBar" class="icon" title="新建文章"><svg class="ico"><use href="#i-plus"/></svg></button>
       </div>
     </div>
+    <div id="tabs" role="tablist" aria-label="已打开文档" hidden></div>
     <div id="ai" class="menu" popover>
       <button id="aiAskBtn"><svg class="ico"><use href="#i-spark"/></svg>问 AI<small>输入指令，直接写入文档</small></button>
       <hr>
@@ -131,22 +133,24 @@
       <button id="outlineToggle" class="check"><svg class="ico"><use href="#i-toc"/></svg>本页目录</button>
       <button id="propsToggle" class="check"><svg class="ico"><use href="#i-tag"/></svg>文章属性</button>
       <hr>
-      <div class="menu-head">外观</div>
-      <label>背景配色<select id="skin"></select></label>
-      <label>预览主题<select id="theme"></select></label>
-      <label>正文字体
-        <select id="fmtWriteFont" title="只改编辑时的显示字体，不影响文件和发布效果"></select></label>
-      <label>写作字号
-        <select id="fmtScale" title="只改编辑时的显示大小，不影响文件和发布效果"></select></label>
-      <label>行宽
-        <select id="fmtWidth"></select></label>
-      <button id="lookMore"><svg class="ico"><use href="#i-brush"/></svg>字体和风格…</button>
-      <hr>
       <button id="copy" title="复制后到公众号后台的编辑器里直接粘贴，排版、公式和本地图片都带上"><svg class="ico"><use href="#i-copy"/></svg>复制到公众号</button>
       <button id="export"><svg class="ico"><use href="#i-download"/></svg>导出…</button>
       <button id="hist"><svg class="ico"><use href="#i-history"/></svg>版本历史…</button>
       <button id="saveTemplate"><svg class="ico"><use href="#i-file"/></svg>存为模板…</button>
-      <button id="sound"><svg class="ico"><use href="#i-sound"/></svg>环境音…</button>
+      <hr>
+      <details class="menu-fold">
+        <summary>外观与环境</summary>
+        <label>背景配色<select id="skin"></select></label>
+        <label>预览主题<select id="theme"></select></label>
+        <label>正文字体
+          <select id="fmtWriteFont" title="只改编辑时的显示字体，不影响文件和发布效果"></select></label>
+        <label>写作字号
+          <select id="fmtScale" title="只改编辑时的显示大小，不影响文件和发布效果"></select></label>
+        <label>行宽
+          <select id="fmtWidth"></select></label>
+        <button id="lookMore"><svg class="ico"><use href="#i-brush"/></svg>字体和风格…</button>
+        <button id="sound"><svg class="ico"><use href="#i-sound"/></svg>环境音…</button>
+      </details>
     </div>
     <div id="empty">
       <div class="empty-card">
@@ -193,7 +197,8 @@
       <button class="icon" data-fmt="hr" title="分割线"><svg class="ico"><use href="#i-hr"/></svg></button>
       <span class="sep"></span>
       <button class="icon" data-fmt="link" title="链接（⌘K）"><svg class="ico"><use href="#i-link"/></svg></button>
-      <button class="icon" data-fmt="image" title="图片"><svg class="ico"><use href="#i-image"/></svg></button>
+      <button class="icon" data-fmt="image" title="本地图片"><svg class="ico"><use href="#i-image"/></svg></button>
+      <button class="icon" id="fmtMaterial" type="button" title="从素材库插图"><svg class="ico"><use href="#i-board"/></svg></button>
       <button class="icon" data-fmt="code" title="行内代码（⌘E）"><svg class="ico"><use href="#i-code"/></svg></button>
       <button class="icon" data-fmt="codeblock" title="代码块"><svg class="ico"><use href="#i-codeblock"/></svg></button>
       <button class="icon" data-fmt="table" data-pal title="插入表格"><svg class="ico"><use href="#i-table"/></svg></button>
@@ -226,6 +231,15 @@
       <form id="findBar" role="search" hidden></form>
     </div>
     </div>
+    <aside id="refPane" aria-label="对照参考" hidden>
+      <header>
+        <span class="ref-tag">对照</span>
+        <strong id="refTitle"></strong>
+        <button id="refSwitch" type="button" class="link">去编辑</button>
+        <button id="refClose" type="button" class="icon" title="关闭对照">×</button>
+      </header>
+      <iframe id="refFrame" sandbox="allow-same-origin"></iframe>
+    </aside>
     </div>
     <footer id="foot">
       <button id="count" title="打开字数统计。一格 20 字，一行写满是一页 400 字的稿纸">
@@ -237,14 +251,22 @@
   </main>
   <div id="result">
     <div class="inner">
-      <h3 id="resultTitle">AI</h3>
+      <div class="result-head">
+        <h3 id="resultTitle">AI</h3>
+        <div id="resultView" class="seg" role="group" aria-label="显示方式" hidden>
+          <button type="button" data-view="diff" aria-pressed="true">对比</button>
+          <button type="button" data-view="plain" aria-pressed="false">结果</button>
+        </div>
+      </div>
       <div id="rawToggle" style="display:none">查看原始转写</div>
       <div id="rawText"></div>
       <div id="resultText"></div>
+      <div id="resultDiff" class="diff-box" hidden></div>
       <div id="resultNote" role="status"></div>
       <div class="dlg-actions">
         <button id="resultStop">停止</button>
         <button id="resultDismiss">丢弃</button>
+        <button id="resultFollow" type="button" hidden>继续追问</button>
         <button id="resultInsert" class="primary">采用</button>
       </div>
     </div>
@@ -373,6 +395,15 @@
       </div>
 
       <div class="tabpane" data-pane="publish" hidden>
+        <div class="pub-guide">
+          <strong>按场景选发布方式（无需全配）：</strong>
+          <ul>
+            <li><b>个人/未认证公众号</b>：直接用右上角「复制到公众号」，或安装下方浏览器扩展。</li>
+            <li><b>知乎 / 掘金</b>：安装一次浏览器扩展即可自动填入编辑器。</li>
+            <li><b>小红书 / 抖音</b>：免装扩展，直接驱动本机 Chrome / Edge 填入，首次登录记住状态。</li>
+            <li><b>已认证公众号</b>：填入下方 AppID 和 AppSecret，一键直推公众号草稿箱。</li>
+          </ul>
+        </div>
         <h3>公众号官方接口</h3>
         <div class="field">
           <label for="wxAppId">AppID</label>
@@ -530,6 +561,7 @@
       <div class="dlg-actions">
         <button id="pubAccounts" type="button">账号设置</button>
         <span style="flex:1"></span>
+        <button id="pubSendAll" type="button" class="primary" hidden>一键发往全部就绪平台</button>
         <button id="pubClose" type="button">关闭</button>
       </div>
     </div>
@@ -537,7 +569,13 @@
 
   <dialog id="histDialog">
     <div class="dlg-body">
-      <h2>版本历史</h2>
+      <div class="hist-head">
+        <h2>版本历史</h2>
+        <div id="histView" class="seg" role="group" aria-label="显示方式" hidden>
+          <button type="button" data-view="diff" aria-pressed="true">与当前对比</button>
+          <button type="button" data-view="full" aria-pressed="false">完整内容</button>
+        </div>
+      </div>
       <div id="vlist"></div>
       <div id="verPreview"></div>
       <div class="dlg-note" id="histNote"></div>
@@ -619,6 +657,30 @@
     </div>
   </dialog>
 
+  <dialog id="tplDialog" style="width:760px">
+    <div class="dlg-body">
+      <h2>从模板新建</h2>
+      <div class="tpl-layout">
+        <div class="tpl-side">
+          <input id="tplSearch" type="search" placeholder="搜索模板名称或分类…">
+          <div id="tplList"></div>
+        </div>
+        <div class="tpl-view">
+          <div class="tpl-view-head">
+            <strong id="tplPreviewName"></strong>
+            <button id="tplDelete" type="button" class="danger" hidden>删除模板</button>
+          </div>
+          <pre id="tplPreviewBody"></pre>
+        </div>
+      </div>
+      <div class="dlg-actions">
+        <span style="flex:1"></span>
+        <button id="tplClose" type="button">关闭</button>
+        <button id="tplUse" type="button" class="primary" disabled>使用此模板新建</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="trashDialog" style="width:560px">
     <div class="dlg-body">
       <h2>回收站</h2>
@@ -633,18 +695,51 @@
     </div>
   </dialog>
 
-  <dialog id="materialDialog" style="width:740px">
+  <dialog id="materialDialog" style="width:760px">
     <div class="dlg-body">
       <div class="mat-head">
-        <h2>封面素材库</h2>
+        <h2 id="matTitle">封面素材库</h2>
         <div class="mat-head-acts">
           <button id="matUploadLocal" type="button">从本地上传…</button>
           <button id="matUploadLib" type="button" class="primary">上传到素材库</button>
         </div>
       </div>
+      <div id="matStudio" hidden>
+        <div class="mat-stage">
+          <canvas id="matCanvas" width="1200" height="675"></canvas>
+        </div>
+        <div class="mat-controls">
+          <div class="field">
+            <label>平台裁切预览</label>
+            <div id="matRatios" class="seg" role="group" aria-label="裁切比例">
+              <button type="button" data-ratio="16:9" aria-pressed="true">原图 16:9</button>
+              <button type="button" data-ratio="2.35:1" aria-pressed="false">公众号 2.35:1</button>
+              <button type="button" data-ratio="1:1" aria-pressed="false">次条 1:1</button>
+              <button type="button" data-ratio="3:4" aria-pressed="false">小红书 3:4</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="matOverlayTitle">封面文字（留空则不叠字）</label>
+            <input id="matOverlayTitle" type="text" placeholder="输入封面标题文字…">
+          </div>
+          <div class="field">
+            <label>文字样式</label>
+            <div id="matStyles" class="seg" role="group" aria-label="文字样式">
+              <button type="button" data-style="none" aria-pressed="true">无文字</button>
+              <button type="button" data-style="band" aria-pressed="false">底部渐变</button>
+              <button type="button" data-style="card" aria-pressed="false">磨砂卡片</button>
+              <button type="button" data-style="dim" aria-pressed="false">全幅深色</button>
+            </div>
+          </div>
+          <div class="mat-studio-acts">
+            <button id="matUseRaw" type="button">直接用原图</button>
+            <button id="matApplyCover" type="button" class="primary">生成并设为封面</button>
+          </div>
+        </div>
+      </div>
       <div id="matTabs" class="dlg-tabs"></div>
       <div id="matGrid"></div>
-      <div class="dlg-note">点击任意图片即可设为当前文章封面；也可上传常用图片到素材库，方便反复使用。</div>
+      <div id="matHint" class="dlg-note">点选素材可预览各平台裁切效果或叠字生成封面，双击可直接使用原图；也可上传常用图片到素材库反复使用。</div>
       <div class="dlg-actions">
         <button id="matClose" type="button">关闭</button>
       </div>

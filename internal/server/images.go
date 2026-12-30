@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,16 +112,50 @@ func (s *Server) savePostImage(p *store.Post, data []byte, asCover bool) (string
 	return ref, nil
 }
 
-// handleGetPostFile serves an image stored beside a post, for display in
+// imageRoot returns the highest directory relative images (such as ../assets/)
+// are allowed to resolve within for post p. Workspace posts stay inside posts/;
+// files inside an opened folder stay inside that folder; single opened files
+// stay inside their own directory.
+func (s *Server) imageRoot(p *store.Post) string {
+	abs := filepath.Clean(s.ws.Abs(p.Path))
+	postDir := filepath.Dir(abs)
+	if !workspace.IsOutside(p.Path) {
+		return filepath.Clean(s.ws.PostsDir())
+	}
+	sep := string(os.PathSeparator)
+	best := ""
+	for _, o := range s.ws.Opened() {
+		if !o.Dir {
+			continue
+		}
+		root := filepath.Clean(o.Path)
+		if abs == root || strings.HasPrefix(abs, root+sep) {
+			if best == "" || len(root) < len(best) {
+				best = root
+			}
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return postDir
+}
+
+// handleGetPostFile serves an image referenced by a post, for display in
 // the app. Anything that is not an image stays private to the disk.
 func (s *Server) handleGetPostFile(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.postDir(chi.URLParam(r, "id"))
+	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if err != nil {
 		s.failPostLookup(w, err)
 		return
 	}
-	_, name, _ := strings.Cut(r.URL.Path, "/files/")
-	data, ct, ok := s.readCover(name, dir)
+	dir := filepath.Dir(s.ws.Abs(p.Path))
+	root := s.imageRoot(p)
+	name := r.URL.Query().Get("p")
+	if name == "" {
+		_, name, _ = strings.Cut(r.URL.Path, "/files/")
+	}
+	data, ct, ok := s.readCoverIn(name, dir, root)
 	// An unknown extension is taken for JPEG, which would let
 	// through files such as the markdown itself.
 	if mime.TypeByExtension(filepath.Ext(name)) == "" {
@@ -137,7 +172,7 @@ func (s *Server) handleGetPostFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
-// linkLocalImages points images stored beside the post at the address this
+// linkLocalImages points images referenced by the post at the address this
 // server serves them from. The app strips the prefix again before rich text
 // is converted back to markdown.
 func linkLocalImages(htmlStr, postID string) string {
@@ -147,6 +182,9 @@ func linkLocalImages(htmlStr, postID string) string {
 		src := html.UnescapeString(sub[2])
 		if src == "" || isRemoteImage(src) || strings.HasPrefix(src, "/api/posts/") {
 			return m
+		}
+		if strings.Contains(src, "..") {
+			return sub[1] + prefix + "?p=" + html.EscapeString(url.QueryEscape(src)) + sub[3]
 		}
 		return sub[1] + prefix + sub[2] + sub[3]
 	})

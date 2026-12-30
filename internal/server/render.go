@@ -64,8 +64,8 @@ func (s *Server) handleRender(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusNotFound, "post not found", err)
 			return
 		}
-		res.HTML, out.MissingImages = embedLocalImages(res.HTML,
-			filepath.Dir(s.ws.Abs(p.Path)))
+		res.HTML, out.MissingImages = embedLocalImagesIn(res.HTML,
+			filepath.Dir(s.ws.Abs(p.Path)), s.imageRoot(p))
 	}
 	if req.LinkFor != "" {
 		res.HTML = linkLocalImages(res.HTML, req.LinkFor)
@@ -78,13 +78,17 @@ var imgSrcRe = regexp.MustCompile(`(<img\b[^>]*?\ssrc=")([^"]*)(")`)
 // embedLocalImages replaces images stored beside the post with data URIs,
 // and reports the ones it could not read.
 func embedLocalImages(htmlStr, postDir string) (out string, missing []string) {
+	return embedLocalImagesIn(htmlStr, postDir, postDir)
+}
+
+func embedLocalImagesIn(htmlStr, postDir, rootDir string) (out string, missing []string) {
 	out = imgSrcRe.ReplaceAllStringFunc(htmlStr, func(m string) string {
 		sub := imgSrcRe.FindStringSubmatch(m)
 		src := html.UnescapeString(sub[2])
 		if isRemoteImage(src) {
 			return m
 		}
-		data, ct, ok := readLocalImage(src, postDir)
+		data, ct, ok := readLocalImageIn(src, postDir, rootDir)
 		if !ok || !strings.HasPrefix(ct, "image/") {
 			if dec, err := url.PathUnescape(src); err == nil {
 				src = dec

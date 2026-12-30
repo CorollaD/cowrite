@@ -59,6 +59,7 @@ func run() error {
 	// MCP servers, do not inherit it.
 	cfg.DesktopKey = os.Getenv("COWRITE_DESKTOP_KEY")
 	_ = os.Unsetenv("COWRITE_DESKTOP_KEY")
+	cfg.Version = version
 
 	if *showVersion {
 		fmt.Println("cowrite", version)
@@ -103,6 +104,7 @@ func run() error {
 	}()
 
 	srv := server.New(cfg, ws, db, ix, log)
+	srv.SeedWelcome()
 
 	// Ctrl+C or a service manager's SIGTERM ends the run through the
 	// deferred cleanup below (closing the index, flushing logs) instead of

@@ -47,6 +47,10 @@ func (c *composed) caption() string {
 // text and links only their text. A leading heading that only repeats title
 // is dropped, since the platform puts the title in its own field.
 func (s *Server) compose(body, title, postDir string, plain bool) (*composed, error) {
+	return s.composeIn(body, title, postDir, postDir, plain)
+}
+
+func (s *Server) composeIn(body, title, postDir, rootDir string, plain bool) (*composed, error) {
 	// The rich profile, as it keeps the source of formulas.
 	rendered, err := s.renderer.Render(body, render.ProfileRich, "")
 	if err != nil {
@@ -72,7 +76,7 @@ func (s *Server) compose(body, title, postDir string, plain bool) (*composed, er
 		}
 	}
 	c := &composed{}
-	c.prepare(root, postDir, plain)
+	c.prepare(root, postDir, rootDir, plain)
 
 	var out strings.Builder
 	for n := root.FirstChild; n != nil; n = n.NextSibling {
@@ -106,7 +110,7 @@ func (c *composed) mark(name, contentType string, data []byte) *html.Node {
 }
 
 // prepare changes the children of n to what the editors take.
-func (c *composed) prepare(n *html.Node, postDir string, plain bool) {
+func (c *composed) prepare(n *html.Node, postDir, rootDir string, plain bool) {
 	for child := n.FirstChild; child != nil; {
 		next := child.NextSibling
 		if child.Type == html.TextNode {
@@ -127,7 +131,7 @@ func (c *composed) prepare(n *html.Node, postDir string, plain bool) {
 				n.InsertBefore(textNode(box), child)
 				n.RemoveChild(child)
 			case child.DataAtom == atom.Img:
-				c.image(n, child, postDir)
+				c.image(n, child, postDir, rootDir)
 			case class == "cw-math-inline":
 				n.InsertBefore(textNode(strings.Trim(attr(child, render.SourceAttr), "$")), child)
 				n.RemoveChild(child)
@@ -149,30 +153,30 @@ func (c *composed) prepare(n *html.Node, postDir string, plain bool) {
 				n.InsertBefore(m, child)
 				n.RemoveChild(child)
 			case plain && child.DataAtom == atom.Table:
-				c.prepare(child, postDir, plain)
+				c.prepare(child, postDir, rootDir, plain)
 				tableToLines(n, child)
 			case plain && child.DataAtom == atom.A:
-				c.prepare(child, postDir, plain)
+				c.prepare(child, postDir, rootDir, plain)
 				for g := child.FirstChild; g != nil; g = child.FirstChild {
 					child.RemoveChild(g)
 					n.InsertBefore(g, child)
 				}
 				n.RemoveChild(child)
 			default:
-				c.prepare(child, postDir, plain)
+				c.prepare(child, postDir, rootDir, plain)
 			}
 		}
 		child = next
 	}
 }
 
-func (c *composed) image(parent, img *html.Node, postDir string) {
+func (c *composed) image(parent, img *html.Node, postDir, rootDir string) {
 	src := attr(img, "src")
 	name := src
 	if dec, err := url.PathUnescape(src); err == nil {
 		name = dec
 	}
-	if data, ct, ok := readLocalImage(src, postDir); ok && strings.HasPrefix(ct, "image/") {
+	if data, ct, ok := readLocalImageIn(src, postDir, rootDir); ok && strings.HasPrefix(ct, "image/") {
 		parent.InsertBefore(c.mark(name, ct, data), img)
 		// The title of an image alone in its paragraph is its caption.
 		if title := attr(img, "title"); title != "" && parent.DataAtom == atom.P && parent.LastChild == img && parent.FirstChild == img.PrevSibling {

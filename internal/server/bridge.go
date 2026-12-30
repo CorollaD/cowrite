@@ -44,6 +44,10 @@ const maxSentImages = 40 << 20
 // platform to upload: it returns the markdown with a ref in place of each
 // address, the images, and the names of those that cannot be sent.
 func imagesToSend(body, postDir string) (template string, images []bridge.Image, missing []string) {
+	return imagesToSendIn(body, postDir, postDir)
+}
+
+func imagesToSendIn(body, postDir, rootDir string) (template string, images []bridge.Image, missing []string) {
 	refs := map[string]string{} // by address
 	size := 0
 	template = workspace.EditImages(body, func(src string) string {
@@ -57,7 +61,7 @@ func imagesToSend(body, postDir string) (template string, images []bridge.Image,
 		if dec, err := url.PathUnescape(src); err == nil {
 			name = dec
 		}
-		data, ct, ok := readLocalImage(src, postDir)
+		data, ct, ok := readLocalImageIn(src, postDir, rootDir)
 		if !ok || !strings.HasPrefix(ct, "image/") || size+len(data) > maxSentImages {
 			missing = append(missing, name)
 			refs[src] = src
@@ -131,9 +135,10 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 	// The platform cannot reach files on this machine, so images go along.
 	// left are the ones that do not make it.
 	postDir := filepath.Dir(s.ws.Abs(p.Path))
+	rootDir := s.imageRoot(p)
 	var left []string
 	if markdownPlatforms[req.Platform] {
-		job.Template, job.Images, left = imagesToSend(entry.Post.Body, postDir)
+		job.Template, job.Images, left = imagesToSendIn(entry.Post.Body, postDir, rootDir)
 	} else {
 		// Generic HTML rather than the WeChat profile: these editors accept
 		// ordinary semantic markup and apply their own styling.
@@ -142,7 +147,7 @@ func (s *Server) handlePublishExtension(w http.ResponseWriter, r *http.Request) 
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
-		job.HTML, left = embedLocalImages(rendered.HTML, postDir)
+		job.HTML, left = embedLocalImagesIn(rendered.HTML, postDir, rootDir)
 	}
 
 	if _, err := s.history.Snapshot(postID, entry.Post.Body, store.KindPrePublish); err != nil {

@@ -57,7 +57,8 @@ func (s *Server) handlePublishBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	postDir := filepath.Dir(s.ws.Abs(p.Path))
-	c, err := s.compose(entry.Post.Body, entry.Post.Meta.Title, postDir, platform.Plain(req.Form))
+	rootDir := s.imageRoot(p)
+	c, err := s.composeIn(entry.Post.Body, entry.Post.Meta.Title, postDir, rootDir, platform.Plain(req.Form))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "render post", err)
 		return
@@ -72,7 +73,7 @@ func (s *Server) handlePublishBrowser(w http.ResponseWriter, r *http.Request) {
 		Title: title, Summary: meta.Summary,
 		HTML: c.HTML, Text: c.Text, Images: c.Images,
 	}
-	data, ct, hasCover := s.readCover(meta.Cover, postDir)
+	data, ct, hasCover := s.readCoverIn(meta.Cover, postDir, rootDir)
 	if !hasCover && meta.Cover != "" {
 		s.fail(w, http.StatusBadRequest, errCoverUnreadable.Error(), nil)
 		return

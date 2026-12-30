@@ -78,7 +78,8 @@ settingsDlg.addEventListener('close', () => { wxSecret.value = ''; });
 
 // ---- 发布弹窗 -----------------------------------------------------------
 
-const pubDlg = $('#pubDialog'), digest = $('#pubDigest'), rows = $('#pubPlatforms');
+const pubDlg = $('#pubDialog'), digest = $('#pubDigest'), rows = $('#pubPlatforms'),
+      sendAllBtn = $('#pubSendAll');
 const socialSec = $('#pubSocial'), socialCards = $('#pubSocialCards'), browserPill = $('#pubBrowserPill');
 const TITLE_LIMIT = 32, DIGEST_LIMIT = 120, WORD_LIMIT = 20000;
 
@@ -88,8 +89,10 @@ let records = [];          // where it went before, newest first
 const said = new Map();    // by platform: what came of sending it just now
 const sending = new Set();
 const pickedForm = new Map();   // by browser platform: chosen 'note' or 'article'
-const customTitles = new Map(); // by browser platform: custom title override
-const editingTitle = new Set(); // by browser platform: custom title input open
+const customTitles = new Map(); // by platform: custom title override
+const editingTitle = new Set(); // by platform: custom title input open
+let coverPreviewRatio = '16:9';
+let batchSending = false;
 
 const button = (label, run, props = {}) => {
   const b = el('button', { type: 'button', textContent: label, ...props });
@@ -166,7 +169,8 @@ function problems(id, channel) {
   if (id === 'wechat' && channel === 'api') {
     if (info.coverMissing) out.push({ stop: true, text: T('封面图找不到了，请重新添加') });
     else if (!info.cover) out.push({ stop: true, text: T('公众号必须有封面，先在上面添加') });
-    if (info.titleLength > TITLE_LIMIT) out.push({ text: T`标题有 ${info.titleLength} 个字，公众号接口最多 32 个，可能被拒绝` });
+    const titleLen = [...effectiveTitle(id)].length;
+    if (titleLen > TITLE_LIMIT) out.push({ text: T`标题有 ${titleLen} 个字，公众号接口最多 32 个，可点「专用标题」改短` });
     if (info.words >= WORD_LIMIT) out.push({ text: T`正文约 ${info.words} 字，公众号接口要求少于 2 万字符，可能被拒绝` });
   } else if (id === 'wechat') {
     out.push({ mild: true, text: T('走扩展时，封面和摘要要在公众号编辑器里填') });
@@ -203,6 +207,17 @@ function platformRow(p) {
   const found = problems(p.id, channel), busy = sending.has(p.id);
   const label = busy ? T('发送中…') : { api: T('发到草稿箱') }[channel] || T('填进编辑器');
   const actions = el('div', { className: 'go' });
+  const isWechatAPI = p.id === 'wechat' && channel === 'api';
+  const titleText = effectiveTitle(p.id), titleLen = [...titleText].length;
+  const customized = customTitles.has(p.id) && titleText !== (info.title || '').trim();
+  if (isWechatAPI && !busy) {
+    actions.append(button(T('专用标题'), () => {
+      if (editingTitle.has(p.id) && !customized && titleLen <= TITLE_LIMIT) editingTitle.delete(p.id);
+      else editingTitle.add(p.id);
+      draw();
+      rows.querySelector(`.pub-row[data-platform="${p.id}"] .pub-custom input`)?.focus();
+    }, { className: 'link', title: T('为公众号单独设置短标题，不改原文件') }));
+  }
   if (other && !busy) {
     actions.append(button(T('改用扩展'), () => send(p, other), {
       className: 'link', title: T('不用官方接口，由浏览器扩展填进公众号编辑器'),
@@ -214,6 +229,35 @@ function platformRow(p) {
   const row = el('div', { className: 'pub-row' },
     el('div', { className: 'who' }, el('strong', { textContent: name }), standing(p.id)), actions);
   row.dataset.platform = p.id;
+  if (isWechatAPI && (editingTitle.has(p.id) || customized || titleLen > TITLE_LIMIT)) {
+    const count = el('span', { className: titleLen > TITLE_LIMIT ? 'over' : '', textContent: `${titleLen} / ${TITLE_LIMIT}` });
+    const resetBtn = button(T('恢复'), () => {
+      customTitles.delete(p.id);
+      editingTitle.delete(p.id);
+      draw();
+    }, { className: 'link', hidden: !customized });
+    const input = el('input', {
+      type: 'text',
+      value: customTitles.has(p.id) ? customTitles.get(p.id) : (info.title || ''),
+      placeholder: T('输入发往公众号的短标题（最多 32 字）'),
+      disabled: busy,
+    });
+    input.oninput = () => {
+      const val = input.value;
+      if (val.trim() === (info.title || '').trim()) customTitles.delete(p.id);
+      else customTitles.set(p.id, val);
+      const len = [...effectiveTitle(p.id)].length;
+      const isCust = customTitles.has(p.id) && effectiveTitle(p.id) !== (info.title || '').trim();
+      count.textContent = `${len} / ${TITLE_LIMIT}`;
+      count.className = len > TITLE_LIMIT ? 'over' : '';
+      resetBtn.hidden = !isCust;
+    };
+    row.append(el('div', { className: 'pub-custom' },
+      el('div', { className: 'pub-custom-head' },
+        el('span', { textContent: T('专用标题（不改原文件）') }),
+        el('span', {}, resetBtn, ' ', count)),
+      input));
+  }
   for (const f of found) {
     row.append(el('div', { className: 'note' + (f.mild || !channel ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text }));
   }
@@ -371,11 +415,12 @@ function drawSocial() {
 
 function drawCover() {
   const box = $('#pubCover'), shown = info.cover && !info.coverMissing;
-  const face = button('', pickCover, { className: 'face', title: shown ? T('更换封面') : T('添加封面') });
+  const face = button('', pickCover, { className: 'face', title: shown ? T('更换封面或裁切叠字') : T('添加封面') });
+  face.dataset.ratio = coverPreviewRatio;
   if (shown) face.append(el('img', { src: coverURL(article.id, info.cover), alt: '' }));
   else face.innerHTML = icon('image');
   const acts = el('div', { className: 'acts' },
-    button(T('从素材库选'), pickCover),
+    button(T('素材库 / 做封面'), pickCover),
     button(T('本地上传'), uploadCover));
   if (info.firstImage && info.firstImage !== info.cover) {
     let path = info.firstImage;
@@ -383,8 +428,47 @@ function drawCover() {
     if (path !== info.cover) acts.append(button(T('用正文第一张图'), () => saveProps({ cover: path })));
   }
   if (info.cover) acts.append(button(T('去掉封面'), () => saveProps({ cover: '' })));
-  box.replaceChildren(face, el('div', { className: 'about' },
-    el('div', { className: 'title', textContent: info.title || T('无标题') }), acts));
+  const about = el('div', { className: 'about' },
+    el('div', { className: 'title', textContent: info.title || T('无标题') }), acts);
+  if (shown) {
+    const ratios = el('div', { className: 'pub-ratios' },
+      el('span', { className: 'pub-ratio-lbl', textContent: T('裁切预览') }),
+      ...[['16:9', '16:9'], ['2.35:1', T('头条 2.35:1')], ['1:1', T('次条 1:1')], ['3:4', T('小红书 3:4')]].map(([r, lbl]) => {
+        const b = button(lbl, () => { coverPreviewRatio = r; drawCover(); });
+        b.setAttribute('aria-pressed', String(coverPreviewRatio === r));
+        return b;
+      }));
+    about.append(ratios);
+  }
+  box.replaceChildren(face, about);
+}
+
+function readyTargets() {
+  if (!bridge || !info) return [];
+  const targets = [];
+  const order = p => (p.id === 'wechat' ? 0 : 1);
+  for (const p of [...bridge.platforms].sort((a, b) => order(a) - order(b))) {
+    const [channel] = channels(p.id);
+    if (!channel || sending.has(p.id)) continue;
+    if (problems(p.id, channel).some(f => f.stop)) continue;
+    targets.push({ p, channel });
+  }
+  for (const p of (bridge.browserPlatforms || [])) {
+    if (!bridge.browser || sending.has(p.id)) continue;
+    const form = activeForm(p);
+    if (socialProblems(p, form).some(f => f.stop)) continue;
+    targets.push({ p, channel: form });
+  }
+  return targets;
+}
+
+function updateSendAll() {
+  const ready = readyTargets();
+  sendAllBtn.hidden = ready.length < 2 && !batchSending;
+  sendAllBtn.disabled = batchSending || sending.size > 0 || ready.length < 2;
+  sendAllBtn.textContent = batchSending
+    ? T('批量发送中…')
+    : T`一键发送到 ${ready.length} 个就绪平台`;
 }
 
 function countDigest() {
@@ -404,6 +488,7 @@ function draw() {
   const order = p => (p.id === 'wechat' ? 0 : 1);
   rows.replaceChildren(...[...bridge.platforms].sort((a, b) => order(a) - order(b)).map(platformRow));
   drawSocial();
+  updateSendAll();
 }
 
 // The summary is kept with the article. Saved on the way out rather than
@@ -426,7 +511,10 @@ async function send(p, channel) {
   try {
     if (!await saveDigest()) throw new Error(T('摘要没有保存，没有发送'));
     if (channel === 'api') {
-      const r = await api('POST', `/posts/${cur.id}/publish/wechat`, { digest: digest.value.trim(), theme: app.theme });
+      const payload = { digest: digest.value.trim(), theme: app.theme };
+      const custom = effectiveTitle(p.id);
+      if (customTitles.has(p.id) && custom && custom !== (info.title || '').trim()) payload.title = custom;
+      const r = await api('POST', `/posts/${cur.id}/publish/wechat`, payload);
       result = { kind: 'ok', text: T('已进草稿箱，去公众号后台确认后群发'), url: r.remoteUrl };
     } else if (formsOf(p.id)) {
       const payload = { platform: p.id, form: channel };
@@ -483,6 +571,18 @@ function openAccounts() {
 }
 
 $('#pub').onclick = () => { said.clear(); openPublish(); };
+sendAllBtn.onclick = async () => {
+  const targets = readyTargets();
+  if (targets.length < 2 || batchSending) return;
+  batchSending = true;
+  updateSendAll();
+  for (const { p, channel } of targets) {
+    if (!pubDlg.open) break;
+    await send(p, channel);
+  }
+  batchSending = false;
+  if (pubDlg.open) draw();
+};
 $('#pubAccounts').onclick = openAccounts;
 $('#pubClose').onclick = () => pubDlg.close();
 pubDlg.addEventListener('close', saveDigest);

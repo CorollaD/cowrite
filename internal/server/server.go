@@ -52,6 +52,7 @@ type Server struct {
 	skillMu   sync.Mutex        // guards the list of enabled skills
 	fileMu    sync.Mutex        // held while an article's file is written or moved
 	oldTitles map[string]string // what links may still show, by article; under fileMu
+	releases  releaseCache
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
@@ -128,7 +129,9 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/posts/{id}", s.handleGetPost)
 		r.Get("/posts/{id}/export", s.handleExport)
 		r.Post("/posts/{id}/images", s.handleUploadImage)
+		r.Post("/posts/{id}/images/material", s.handleUseMaterialImage)
 		r.Post("/posts/{id}/cover/material", s.handleUseMaterialCover)
+		r.Post("/posts/{id}/reveal", s.handleRevealPost)
 		r.Get("/posts/{id}/files/*", s.handleGetPostFile)
 		r.Get("/posts/{id}/versions", s.handleListVersions)
 		r.Post("/posts/{id}/versions", s.handleSnapshot)
@@ -160,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/trash/{id}/restore", s.handleRestoreTrashed)
 		r.Delete("/trash/{id}", s.handlePurgeTrashed)
 		r.Get("/templates", s.handleListTemplates)
+		r.Get("/templates/preview", s.handlePreviewTemplate)
 		r.Post("/templates", s.handleSaveTemplate)
 		r.Delete("/templates", s.handleDeleteTemplate)
 		r.Post("/import", s.handleImport)
@@ -213,6 +217,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/materials", s.handleUploadMaterial)
 		r.Get("/materials/{id}", s.handleGetMaterial)
 		r.Delete("/materials/{id}", s.handleDeleteMaterial)
+		r.Get("/version", s.handleVersion)
 		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		})

@@ -4,6 +4,7 @@ import {
   Decoration, ViewPlugin, MatchDecorator, WidgetType, keymap, Prec,
 } from './vendor/codemirror.js';
 import { T, fromServer, language, languageChoice, locale, setLanguage } from './i18n.js';
+import { renderDiff } from './diff.js';
 
 // A pasted image arrives as a base64 data URI, thousands of characters on
 // one line, which buries the text around it. Show it as a small label
@@ -2054,8 +2055,72 @@ async function replaceDocument(md) {
   save();
 }
 
+// Converts a rich-text selection Range back to Markdown so inline formatting
+// (bold, links, inline code) survives AI rewrites instead of turning into plain text.
+async function richSelectionMarkdown(range) {
+  if (!range) return '';
+  const doc = document.implementation.createHTMLDocument('');
+  const box = doc.createElement('div');
+  box.append(doc.importNode(range.cloneContents(), true));
+  const bases = [current?.id, ...(current?.formerIds || [])].map(filesOf);
+  for (const img of box.querySelectorAll('img[src]')) {
+    let src = img.getAttribute('src');
+    if (src.startsWith(location.origin + '/')) src = src.slice(location.origin.length);
+    const base = bases.find(b => src.startsWith(b));
+    if (base) {
+      let rel = src.slice(base.length);
+      if (rel.startsWith('?p=')) {
+        try { rel = decodeURIComponent(rel.slice(3)); } catch { /* keep raw */ }
+      }
+      img.setAttribute('src', rel);
+    }
+  }
+  for (const code of box.querySelectorAll('code')) {
+    const next = code.nextSibling;
+    if (next?.nodeType === Node.TEXT_NODE && next.data.startsWith(AFTER_CODE)) next.data = next.data.slice(1);
+  }
+  try {
+    const { markdown } = await api('POST', '/to-markdown', { html: box.innerHTML });
+    return (markdown || '').trim();
+  } catch {
+    return range.toString();
+  }
+}
+
 // Whether taking the result puts it in place of text in the article.
 const replaces = scope => Boolean(scope) && !scope.append && !scope.readonly && !scope.accept;
+
+const resultViewEl = $('#resultView'), resultDiffEl = $('#resultDiff'), resultFollowBtn = $('#resultFollow');
+let resultViewMode = 'diff';
+
+function renderResultBody() {
+  const canDiff = replaces(lastScope) && !unfinished && Boolean(resultText.textContent);
+  resultViewEl.hidden = !canDiff;
+  const showDiff = canDiff && resultViewMode === 'diff';
+  resultText.hidden = showDiff;
+  resultDiffEl.hidden = !showDiff;
+  if (showDiff) {
+    resultDiffEl.replaceChildren(renderDiff(lastScope.text, resultText.textContent));
+  }
+  for (const b of resultViewEl.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.view === (showDiff ? 'diff' : 'plain')));
+  }
+}
+
+resultViewEl.addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]');
+  if (!b) return;
+  resultViewMode = b.dataset.view;
+  renderResultBody();
+});
+
+resultFollowBtn.onclick = () => {
+  const text = resultText.textContent;
+  const scope = lastScope;
+  if (!text || !scope) return;
+  closeResult();
+  emit('ai-followup', { text, base: scope.text, scope });
+};
 
 // state is 'running', 'done', or 'partial' for a result that broke off. One
 // that is not whole may be added to the article but never replaces part of
@@ -2066,10 +2131,12 @@ function setResult(state, note = '') {
   insert.disabled = state === 'running' && swap;
   const copies = lastScope?.readonly || (state === 'partial' && swap);
   insert.textContent = lastScope?.accept?.label || (copies ? T('复制') : T('采用'));
+  resultFollowBtn.hidden = state !== 'done' || !resultText.textContent || Boolean(lastScope?.accept);
   if (state === 'partial' && swap && resultText.textContent) {
     note = [note, T('结果不完整，不会替换原文，只能复制。')].filter(Boolean).join('\n');
   }
   $('#resultNote').textContent = note;
+  renderResultBody();
 }
 
 // opts: instruction for the edit command, a skill to apply, and accept,
@@ -2083,12 +2150,18 @@ async function runCommand(id, opts = {}) {
   await syncRichToEditor();
   const scope = textFor(cmd.scope);
   if (!scope.text.trim()) { toast(T('没有可处理的文字')); return; }
+  if (scope.range && !scope.append) {
+    const md = await richSelectionMarkdown(scope.range);
+    if (md) scope.text = md;
+  }
   closeResult();
   lastScope = scope;
+  resultViewMode = 'diff';
   scope.accept = opts.accept || (id === 'summary' && current ? summaryAccept : null);
 
   resultTitle.textContent = cmd.label + T(' 生成中…');
   resultText.textContent = '';
+  resultDiffEl.replaceChildren();
   setResult('running');
   resultEl.classList.add('show');
 
@@ -2547,20 +2620,51 @@ micBtn.oncontextmenu = e => {
 
 const histDlg = $('#histDialog'), vlist = $('#vlist'),
       verPreview = $('#verPreview'), histNote = $('#histNote'),
-      histRestore = $('#histRestore');
+      histRestore = $('#histRestore'), histViewEl = $('#histView');
 
 let selectedVersion = null;
+let selectedVersionBody = '';
+let histViewMode = 'diff';
 
 const KIND_LABEL = {
   auto: T('自动'), manual: T('手动'),
   'pre-publish': T('发布前'), 'pre-merge': T('冲突前'), 'pre-ai': T('AI 修改前'),
 };
 
+function renderVersionPreview() {
+  if (!selectedVersion) {
+    histViewEl.hidden = true;
+    verPreview.classList.remove('show', 'diff-box');
+    return;
+  }
+  histViewEl.hidden = false;
+  for (const b of histViewEl.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.view === histViewMode));
+  }
+  verPreview.classList.add('show');
+  if (histViewMode === 'diff') {
+    verPreview.classList.add('diff-box');
+    verPreview.replaceChildren(renderDiff(selectedVersionBody, editor.value));
+  } else {
+    verPreview.classList.remove('diff-box');
+    verPreview.textContent = selectedVersionBody;
+  }
+}
+
+histViewEl.addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]');
+  if (!b) return;
+  histViewMode = b.dataset.view;
+  renderVersionPreview();
+});
+
 async function loadVersions() {
   if (!current) return;
+  await syncRichToEditor();
   selectedVersion = null;
+  selectedVersionBody = '';
   histRestore.disabled = true;
-  verPreview.classList.remove('show');
+  renderVersionPreview();
 
   const list = await api('GET', `/posts/${current.id}/versions`);
   vlist.innerHTML = '';
@@ -2568,7 +2672,7 @@ async function loadVersions() {
     histNote.textContent = T('还没有快照。编辑一段时间后会自动存，也可以手动存一个。');
     return;
   }
-  histNote.textContent = T('点一个版本可以先预览，再决定要不要恢复。');
+  histNote.textContent = T('点一个版本可以与当前内容对比或查看全文，再决定要不要恢复。');
 
   for (const v of list) {
     const el = document.createElement('div');
@@ -2581,9 +2685,10 @@ async function loadVersions() {
     el.onclick = async () => {
       const r = await api('GET', `/posts/${current.id}/versions/${v.id}`);
       selectedVersion = v.id;
-      verPreview.textContent = r.body;
-      verPreview.classList.add('show');
+      selectedVersionBody = r.body;
+      for (const row of vlist.children) row.classList.toggle('on', row === el);
       histRestore.disabled = false;
+      renderVersionPreview();
     };
     vlist.append(el);
   }
@@ -3209,7 +3314,13 @@ function richHTMLForSave() {
     let src = img.getAttribute('src');
     if (src.startsWith(location.origin + '/')) src = src.slice(location.origin.length);
     const base = bases.find(b => src.startsWith(b));
-    if (base) img.setAttribute('src', src.slice(base.length));
+    if (base) {
+      let rel = src.slice(base.length);
+      if (rel.startsWith('?p=')) {
+        try { rel = decodeURIComponent(rel.slice(3)); } catch { /* leave as is */ }
+      }
+      img.setAttribute('src', rel);
+    }
   }
   // See AFTER_CODE.
   for (const code of copy.querySelectorAll('code')) {
@@ -3431,6 +3542,29 @@ async function insertImages(files) {
     scrollIntoView: true,
     userEvent: 'input.paste',
   });
+}
+
+// Inserts a single already-saved image path (e.g. from the material library)
+// at the current cursor position in either rich text or markdown mode.
+function insertImagePath(ref) {
+  if (!current || !ref) return;
+  if (mode === 'rich') {
+    restoreRich();
+    const url = ref.includes('..')
+      ? `/api/posts/${current.id}/files/?p=${encodeURIComponent(ref)}`
+      : `/api/posts/${current.id}/files/${ref.split('/').map(encodeURIComponent).join('/')}`;
+    exec('insertHTML', `<img src="${escapeHTML(url)}" alt="">`);
+    return;
+  }
+  const at = { from: editor.selectionStart, to: editor.selectionEnd };
+  const insert = `![](${ref})`;
+  editor.view.dispatch({
+    changes: { from: at.from, to: at.to, insert },
+    selection: { anchor: at.from + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input.paste',
+  });
+  editor.focus();
 }
 
 // ---- 环境音界面 ----------------------------------------------------------
@@ -4310,10 +4444,32 @@ richEl.addEventListener('keydown', e => {
   else formatCommand(name);
 });
 
+async function checkVersion() {
+  try {
+    const v = await api('GET', '/version?check=1');
+    const badge = $('#updateBadge');
+    if (badge && v.updateAvailable && v.latest && v.url) {
+      badge.textContent = T`新版本 ${v.latest}`;
+      badge.href = v.url;
+      badge.title = T`当前版本 ${v.version}，点击前往下载更新`;
+      badge.hidden = false;
+    }
+  } catch { /* offline or blocked: stay quiet */ }
+}
+
 loadThemes();
 loadAI();
 applyMode(mode);
-loadFolders().finally(refreshList);   // the tree needs to know the folders
+loadFolders().finally(async () => {
+  await refreshList();
+  // Open the starter welcome doc automatically on a brand-new workspace.
+  if (!current && allPosts.length === 1 && !localStorage.getItem('cw.openedOnce')) {
+    localStorage.setItem('cw.openedOnce', '1');
+    open(allPosts[0].id);
+  }
+});   // the tree needs to know the folders
+hooks.addEventListener('opened', () => localStorage.setItem('cw.openedOnce', '1'), { once: true });
+setTimeout(checkVersion, 2500);
 
 const setSummaryAccept = accept => { summaryAccept = accept; };
 const setRichRange = range => { richRange = range; };
@@ -4329,6 +4485,6 @@ export {
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
-  insertImages, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
-  current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT, theme, settingsSavers,
+  insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
+  current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, providers, listView, POSTS_ROOT, theme, settingsSavers,
 };

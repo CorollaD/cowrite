@@ -237,6 +237,14 @@ func (s *Server) handleDeleteMaterial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUseMaterialCover(w http.ResponseWriter, r *http.Request) {
+	s.useMaterialForPost(w, r, true)
+}
+
+func (s *Server) handleUseMaterialImage(w http.ResponseWriter, r *http.Request) {
+	s.useMaterialForPost(w, r, false)
+}
+
+func (s *Server) useMaterialForPost(w http.ResponseWriter, r *http.Request, asCover bool) {
 	p, err := s.db.GetPost(chi.URLParam(r, "id"))
 	if err != nil {
 		s.failPostLookup(w, err)
@@ -254,7 +262,7 @@ func (s *Server) handleUseMaterialCover(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, http.StatusNotFound, "素材不存在", nil)
 		return
 	}
-	ref, err := s.savePostImage(p, data, true)
+	ref, err := s.savePostImage(p, data, asCover)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "保存图片失败", err)
 		return

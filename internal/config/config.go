@@ -17,6 +17,8 @@ type Config struct {
 	// DesktopKey is known only to the desktop app that started this
 	// process, and lets it open files outside the workspace.
 	DesktopKey string
+	// Version is the build version shown in the UI and checked against releases.
+	Version string
 }
 
 func Default() (Config, error) {

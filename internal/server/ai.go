@@ -349,8 +349,12 @@ type aiRunRequest struct {
 	Instruction string `json:"instruction"`
 	// Refs lists files mentioned with @filename in the AI dialog.
 	Refs []ai.Ref `json:"refs,omitempty"`
+	// Model overrides the configured model for this run when non-empty.
+	Model string `json:"model,omitempty"`
 	// Skill is applied to this run even if it is not enabled.
 	Skill string `json:"skill"`
+	// Skills, when non-nil, overrides the globally enabled skill list for this run.
+	Skills *[]string `json:"skills,omitempty"`
 	// Plain leaves out skills and tools, for testing the connection.
 	Plain bool `json:"plain"`
 }
@@ -407,10 +411,15 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		req.Plain = true
 	}
 	if !req.Plain {
-		enabled, err := s.enabledSkills()
-		if err != nil {
-			s.fail(w, http.StatusInternalServerError, "read skill settings", err)
-			return
+		var enabled []string
+		if req.Skills != nil {
+			enabled = append(enabled, (*req.Skills)...)
+		} else {
+			enabled, err = s.enabledSkills()
+			if err != nil {
+				s.fail(w, http.StatusInternalServerError, "read skill settings", err)
+				return
+			}
 		}
 		if req.Skill != "" {
 			enabled = append(enabled, req.Skill)
@@ -423,6 +432,11 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		system += extra
 	}
 
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = cfg.Model
+	}
+
 	id := s.newJobID()
 	s.jobs.add(id, &aiJob{
 		client: ai.NewClient(cfg.BaseURL, key),
@@ -430,7 +444,7 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		parts:  parts,
 		req: ai.Request{
 			System:      system,
-			Model:       cfg.Model,
+			Model:       model,
 			Temperature: cmd.Temperature,
 			// Polishing and continuing are rewriting, not problem
 			// solving; a thinking pass only adds latency.

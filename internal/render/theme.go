@@ -27,6 +27,7 @@ var (
 var themeNames = map[string]string{
 	"default": "默认",
 	"serif":   "衬线",
+	"clean":   "简洁文档",
 }
 
 func loadThemes() {

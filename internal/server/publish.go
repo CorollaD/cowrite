@@ -145,6 +145,7 @@ func (s *Server) handleValidateWeChat(w http.ResponseWriter, r *http.Request) {
 }
 
 type publishRequest struct {
+	Title  string `json:"title"`
 	Digest string `json:"digest"`
 	Theme  string `json:"theme"`
 }
@@ -179,6 +180,7 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 	}
 
 	postDir := filepath.Dir(s.ws.Abs(p.Path))
+	rootDir := s.imageRoot(p)
 	entry, err := s.ws.Load(s.ws.Abs(p.Path))
 	if err != nil {
 		return nil, http.StatusInternalServerError, fmt.Errorf("read post file: %w", err)
@@ -196,8 +198,8 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 	if req.Digest == "" {
 		req.Digest = meta.Summary
 	}
-	images := collectLocalImages(rendered.HTML, postDir)
-	cover, coverCT, ok := s.readCover(meta.Cover, postDir)
+	images := collectLocalImagesIn(rendered.HTML, postDir, rootDir)
+	cover, coverCT, ok := s.readCoverIn(meta.Cover, postDir, rootDir)
 	if !ok && meta.Cover != "" {
 		return nil, http.StatusBadRequest, errCoverUnreadable
 	}
@@ -210,8 +212,12 @@ func (s *Server) publishWeChat(ctx context.Context, postID string, req publishRe
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = entry.Post.Meta.Title
+	}
 	res, err := pub.Publish(ctx, publish.Article{
-		Title:   entry.Post.Meta.Title,
+		Title:   title,
 		Digest:  req.Digest,
 		HTML:    rendered.HTML,
 		Cover:   cover,
@@ -250,6 +256,10 @@ func (s *Server) handleListPublishRecords(w http.ResponseWriter, r *http.Request
 // collectLocalImages finds <img> tags pointing at files in the post's own
 // directory and loads them so they can be re-hosted.
 func collectLocalImages(htmlStr, postDir string) []publish.Image {
+	return collectLocalImagesIn(htmlStr, postDir, postDir)
+}
+
+func collectLocalImagesIn(htmlStr, postDir, rootDir string) []publish.Image {
 	doc, err := html.Parse(strings.NewReader(htmlStr))
 	if err != nil {
 		return nil
@@ -265,7 +275,7 @@ func collectLocalImages(htmlStr, postDir string) []publish.Image {
 					continue
 				}
 				seen[a.Val] = true
-				if data, ct, ok := readLocalImage(a.Val, postDir); ok {
+				if data, ct, ok := readLocalImageIn(a.Val, postDir, rootDir); ok {
 					out = append(out, publish.Image{SrcURL: a.Val, Data: data, CT: ct})
 				}
 			}
@@ -291,9 +301,19 @@ func isRemoteImage(src string) bool {
 // readLocalImage loads an image referenced relative to the post, refusing
 // to escape the post's directory.
 func readLocalImage(src, postDir string) ([]byte, string, bool) {
+	return readLocalImageIn(src, postDir, postDir)
+}
+
+// readLocalImageIn loads an image referenced relative to postDir while
+// refusing to escape rootDir.
+func readLocalImageIn(src, postDir, rootDir string) ([]byte, string, bool) {
 	if isRemoteImage(src) {
 		return nil, "", false
 	}
+	if rootDir == "" {
+		rootDir = postDir
+	}
+	root := filepath.Clean(rootDir)
 	// Rendering percent-encodes the path, so 配图.png arrives as
 	// %E9%85%8D%E5%9B%BE.png. The literal name is tried first, since a cover
 	// is written unencoded and a filename may contain a percent sign.
@@ -305,8 +325,11 @@ func readLocalImage(src, postDir string) ([]byte, string, bool) {
 	var data []byte
 	err := os.ErrNotExist
 	for _, name := range names {
+		if filepath.IsAbs(name) {
+			continue
+		}
 		clean = filepath.Clean(filepath.Join(postDir, name))
-		if !strings.HasPrefix(clean, filepath.Clean(postDir)+string(os.PathSeparator)) {
+		if !strings.HasPrefix(clean, root+string(os.PathSeparator)) {
 			continue
 		}
 		if data, err = os.ReadFile(clean); err == nil {

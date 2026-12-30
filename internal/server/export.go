@@ -28,6 +28,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	postDir := filepath.Dir(s.ws.Abs(p.Path))
+	rootDir := s.imageRoot(p)
 	format := r.URL.Query().Get("format")
 	theme := r.URL.Query().Get("theme")
 	name := sanitizeFilename(p.Title)
@@ -58,7 +59,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
-		res.HTML, _ = embedLocalImages(res.HTML, postDir)
+		res.HTML, _ = embedLocalImagesIn(res.HTML, postDir, rootDir)
 		hint := "在打印对话框里选择「存储为 PDF」即可导出。未自动弹出时按 ⌘P / Ctrl+P。"
 		if r.URL.Query().Get("lang") == "en" {
 			hint = "Choose “Save as PDF” in the print dialog. If it does not open by itself, press ⌘P / Ctrl+P."
@@ -74,7 +75,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
-		res.HTML, _ = embedLocalImages(res.HTML, postDir)
+		res.HTML, _ = embedLocalImagesIn(res.HTML, postDir, rootDir)
 		// Self-contained: styles inline in a <style> block so the file
 		// opens correctly anywhere, with no sidecar assets.
 		doc := fmt.Sprintf(

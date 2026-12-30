@@ -2,6 +2,7 @@
 // text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
+import { renderDiff } from './diff.js';
 import { T, fromServer } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
 import { el, icon, inFence, isMod, place, showMenu, toggleSetting, widthHandle } from './ui.js';
@@ -55,6 +56,7 @@ const BLOCKS = [
   [T('分割线'), 'hr', 'hr line fengexian fgx', fmt('hr')],
   [T('公式'), 'math', 'math gongshi gs latex', () => mdInsert('$$\nE = mc^2\n$$', 3, 8), 'md'],
   [T('图片'), 'image', 'image img tupian tp', () => pickImage.click()],
+  [T('从素材库插图'), 'image', 'material sucai image img tupian tp', () => hooks.dispatchEvent(new Event('pick-body-image'))],
   [T('链接'), 'link', 'link lianjie lj', fmt('link')],
 ];
 
@@ -229,9 +231,14 @@ aiBox.innerHTML = `
   <div class="ai-head">
     <span class="ai-badge">${icon('spark')}<span class="ai-title">${T('问 AI')}</span></span>
     <span class="ai-status" role="status"></span>
+    <div class="seg ai-view" role="group" aria-label="${T('显示方式')}" hidden>
+      <button type="button" data-view="diff" aria-pressed="false">${T('对比')}</button>
+      <button type="button" data-view="plain" aria-pressed="true">${T('预览')}</button>
+    </div>
     <button type="button" class="icon ai-close" title="${T('关闭（Esc）')}">×</button>
   </div>
   <div class="ai-out" hidden></div>
+  <div class="ai-diff diff-box" hidden></div>
   <div class="ai-note" role="status" hidden></div>
   <div class="ai-acts" hidden>
     <button type="button" class="primary" data-act="file" hidden></button>
@@ -247,17 +254,25 @@ aiBox.innerHTML = `
     <textarea rows="1" placeholder="${T('输入指令（可用 @文件名 引用或修改文件），按回车发送')}" aria-label="${T('向 AI 提问')}"></textarea>
     <button type="button" class="primary ai-send">${T('发送')}</button>
   </div>
+  <div class="ai-bar">
+    <label>${T('模型')}<select class="ai-model" aria-label="${T('模型')}"></select></label>
+    <label>${T('Skill')}<select class="ai-skill" aria-label="${T('写作规范')}"></select></label>
+  </div>
   <div class="ai-chips"></div>`;
 
 const aiTitleEl = aiBox.querySelector('.ai-title'),
       aiStatusEl = aiBox.querySelector('.ai-status'),
+      aiViewEl = aiBox.querySelector('.ai-view'),
       aiOutEl = aiBox.querySelector('.ai-out'),
+      aiDiffEl = aiBox.querySelector('.ai-diff'),
       aiNoteEl = aiBox.querySelector('.ai-note'),
       aiActsEl = aiBox.querySelector('.ai-acts'),
       aiRefsEl = aiBox.querySelector('.ai-refs'),
       aiMentionEl = aiBox.querySelector('.ai-mention'),
       aiPromptEl = aiBox.querySelector('textarea'),
       aiSendBtn = aiBox.querySelector('.ai-send'),
+      aiModelSel = aiBox.querySelector('.ai-model'),
+      aiSkillSel = aiBox.querySelector('.ai-skill'),
       aiChipsEl = aiBox.querySelector('.ai-chips');
 
 aiChipsEl.append(...AI_PROMPTS.map(([label, prompt]) => {
@@ -275,7 +290,41 @@ let aiState = 'idle';   // 'idle' | 'running' | 'done' | 'partial'
 let aiLastPrompt = '', aiLastCmd = 'ask', aiLastBase = '', aiLastRefs = [];
 let aiMentioned = [];   // [{ id, title, path }] picked or resolved via @
 let aiLoadedRefs = [];  // [{ id, title, path, body, hash, truncated }] sent in current session
+let aiViewMode = 'plain'; // 'diff' | 'plain'
+let aiFollowBase = null;  // original text when continuing a rewrite from #result
 let mentionRows = [], mentionAt = 0;
+
+function syncAIControls() {
+  const curModel = app.aiCfg?.model || '';
+  const provider = (app.providers || []).find(p => p.id === app.aiCfg?.providerId);
+  const models = [...new Set([curModel, ...(provider?.models || [])].filter(Boolean))];
+  const prevModel = aiModelSel.value;
+  aiModelSel.replaceChildren(...models.map(m => el('option', { value: m, textContent: m })));
+  aiModelSel.value = models.includes(prevModel) ? prevModel : curModel;
+  aiModelSel.disabled = !models.length;
+
+  const prevSkill = aiSkillSel.value;
+  aiSkillSel.replaceChildren(
+    el('option', { value: '__default__', textContent: T('默认启用') }),
+    el('option', { value: '__none__', textContent: T('不使用') }),
+    ...skills.map(s => el('option', { value: s.name, textContent: s.name })),
+  );
+  aiSkillSel.value = [...aiSkillSel.options].some(o => o.value === prevSkill) ? prevSkill : '__default__';
+}
+
+function aiCompareSource() {
+  if (aiLoadedRefs.length === 1 && !aiLoadedRefs[0].truncated) return aiLoadedRefs[0].body;
+  if (aiFollowBase !== null) return aiFollowBase;
+  if (editor.value.trim()) return editor.value;
+  return null;
+}
+
+aiViewEl.addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]');
+  if (!b) return;
+  aiViewMode = b.dataset.view;
+  syncAIBoxUI(aiNoteEl.textContent);
+});
 
 const postStem = path => (path || '').split(/[\\/]/).pop().replace(/\.md$/i, '');
 const postLabel = p => p.title || postStem(p.path) || T('无标题');
@@ -462,7 +511,19 @@ function syncAIBoxUI(note = '') {
     note = T`「${singleRef.title}」较长，已省略中间内容，不会直接覆盖原文件。`;
   }
 
-  aiOutEl.hidden = !hasOut;
+  const compareBase = !running && hasOut && aiState === 'done' ? aiCompareSource() : null;
+  const canDiff = compareBase !== null;
+  aiViewEl.hidden = !canDiff;
+  const showDiff = canDiff && aiViewMode === 'diff';
+  aiOutEl.hidden = !hasOut || showDiff;
+  aiDiffEl.hidden = !showDiff;
+  if (showDiff) {
+    aiDiffEl.replaceChildren(renderDiff(compareBase, aiOutEl.textContent));
+  }
+  for (const b of aiViewEl.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.view === (showDiff ? 'diff' : 'plain')));
+  }
+
   aiNoteEl.hidden = !note;
   aiNoteEl.textContent = note;
   aiActsEl.hidden = !running && !hasOut;
@@ -477,8 +538,9 @@ function syncAIBoxUI(note = '') {
   btn('file').hidden = !canApplyFile;
   if (canApplyFile) btn('file').textContent = T`应用到「${singleRef.title}」`;
   btn('insert').hidden = running || !hasOut;
+  btn('insert').textContent = aiFollowBase !== null && !canApplyFile ? T('替换选区') : T('插入到光标处');
   btn('insert').classList.toggle('primary', !canApplyFile);
-  btn('replace').hidden = running || !hasOut || !hasDoc || aiState !== 'done' || Boolean(singleRef);
+  btn('replace').hidden = running || !hasOut || !hasDoc || aiState !== 'done' || Boolean(singleRef) || aiFollowBase !== null;
   btn('retry').hidden = running || !aiLastPrompt;
   btn('copy').hidden = running || !hasOut;
   renderAIRefs();
@@ -497,12 +559,14 @@ function closeAIBox(restoreFocus = false) {
   aiLastRefs = [];
   aiMentioned = [];
   aiLoadedRefs = [];
+  aiFollowBase = null;
+  aiViewMode = 'plain';
   if (restoreFocus && app.current) {
     if (isRich()) app.restoreRich(); else editor.focus();
   }
 }
 
-function openAIBox({ rect, prompt = '' } = {}) {
+function openAIBox({ rect, prompt = '', initialOut = '', followBase = null, anchor = null } = {}) {
   if (!app.current) return;
   if (!aiReady()) {
     toast(T('AI 尚未配置，请先在设置里选择模型'));
@@ -513,20 +577,24 @@ function openAIBox({ rect, prompt = '' } = {}) {
   closeSlash();
   stopAIBoxStream();
   closeMention();
-  const captured = captureAnchor();
+  const captured = anchor || captureAnchor();
   aiAnchor = captured;
   aiRect = rect || captured.rect;
-  aiState = 'idle';
+  aiState = initialOut ? 'done' : 'idle';
   aiLastPrompt = '';
   aiLastCmd = 'ask';
   aiLastBase = '';
   aiLastRefs = [];
   aiMentioned = [];
   aiLoadedRefs = [];
+  aiFollowBase = followBase;
+  aiViewMode = followBase !== null ? 'diff' : 'plain';
   aiTitleEl.textContent = T('问 AI');
   aiStatusEl.textContent = '';
-  aiOutEl.textContent = '';
+  aiOutEl.textContent = initialOut;
+  aiDiffEl.replaceChildren();
   aiPromptEl.value = '';
+  syncAIControls();
   fitAIBoxPrompt();
   aiBox.hidden = false;
   syncAIBoxUI();
@@ -577,12 +645,16 @@ async function sendAI(prompt, { retry = false } = {}) {
   syncAIBoxUI();
 
   try {
-    const { jobId } = await api('POST', '/ai/run', {
+    const payload = {
       command: cmd,
       text: baseText,
       instruction,
       refs: refsToSend.length ? refsToSend : undefined,
-    });
+      model: aiModelSel.value && aiModelSel.value !== app.aiCfg?.model ? aiModelSel.value : undefined,
+    };
+    if (aiSkillSel.value === '__none__') payload.skills = [];
+    else if (aiSkillSel.value && aiSkillSel.value !== '__default__') payload.skills = [aiSkillSel.value];
+    const { jobId } = await api('POST', '/ai/run', payload);
     aiJobId = jobId;
     const es = new EventSource(`/api/ai/stream/${jobId}`);
     aiStream = es;
@@ -601,6 +673,7 @@ async function sendAI(prompt, { retry = false } = {}) {
     es.addEventListener('done', () => {
       es.close(); aiStream = null; aiJobId = null;
       aiState = 'done';
+      if (aiLoadedRefs.length === 1 && !aiLoadedRefs[0].truncated) aiViewMode = 'diff';
       aiTitleEl.textContent = T('问 AI');
       aiStatusEl.textContent = '';
       syncAIBoxUI();
@@ -680,7 +753,7 @@ async function applyAIBox(how) {
       await api('PUT', `/posts/${target.id}`, { body: out, baseHash: target.hash });
       await app.refreshList();
       closeAIBox(false);
-      toast(T`已更新「${target.title}」（可在版本历史中恢复）`);
+      toast(T`已更新「${target.title}」（可在版本历史中恢复）`, [T('打开查看'), () => app.open(target.id)]);
     } catch (err) {
       if (err.status === 409) {
         toast(T`「${target.title}」在别处被改过，未能覆盖，请重试或复制结果`);
@@ -722,6 +795,11 @@ aiActsEl.addEventListener('click', async e => {
 });
 
 $('#aiAskBtn').onclick = () => openAIBox();
+hooks.addEventListener('ai-followup', e => {
+  const { text, base, scope } = e;
+  const anchor = scope?.range ? { range: scope.range } : (scope?.start !== undefined ? { start: scope.start, end: scope.end } : null);
+  openAIBox({ initialOut: text, followBase: base ?? null, anchor });
+});
 hooks.addEventListener('opened', () => closeAIBox(false));
 hooks.addEventListener('left', () => closeAIBox(false));
 document.addEventListener('keydown', e => {

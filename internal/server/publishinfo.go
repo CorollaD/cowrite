@@ -98,6 +98,10 @@ func (s *Server) coversDir() string { return filepath.Join(s.ws.MetaDir(), "cove
 // readCover loads a cover, which is an image beside the post or one that
 // cowrite keeps.
 func (s *Server) readCover(cover, postDir string) ([]byte, string, bool) {
+	return s.readCoverIn(cover, postDir, postDir)
+}
+
+func (s *Server) readCoverIn(cover, postDir, rootDir string) ([]byte, string, bool) {
 	if name, ok := strings.CutPrefix(cover, keptCoverPrefix); ok {
 		if !keptCoverName.MatchString(name) {
 			return nil, "", false
@@ -107,7 +111,7 @@ func (s *Server) readCover(cover, postDir string) ([]byte, string, bool) {
 	if cover == "" {
 		return nil, "", false
 	}
-	return readLocalImage(cover, postDir)
+	return readLocalImageIn(cover, postDir, rootDir)
 }
 
 type publishInfo struct {
@@ -150,9 +154,10 @@ func (s *Server) handlePublishInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := filepath.Dir(path)
-	cover, ct, ok := s.readCover(info.Cover, dir)
+	rootDir := s.imageRoot(p)
+	cover, ct, ok := s.readCoverIn(info.Cover, dir, rootDir)
 	info.CoverMissing = info.Cover != "" && !ok
-	c, err := s.compose(e.Post.Body, e.Post.Meta.Title, dir, false)
+	c, err := s.composeIn(e.Post.Body, e.Post.Meta.Title, dir, rootDir, false)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "render post", err)
 		return
@@ -165,7 +170,7 @@ func (s *Server) handlePublishInfo(w http.ResponseWriter, r *http.Request) {
 			return src
 		}
 		seen[src] = true
-		if _, ct, ok := readLocalImage(src, dir); !ok {
+		if _, ct, ok := readLocalImageIn(src, dir, rootDir); !ok {
 			info.MissingImages = append(info.MissingImages, src)
 		} else if info.FirstImage == "" && ct != "image/svg+xml" {
 			info.FirstImage = src
