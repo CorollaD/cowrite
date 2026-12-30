@@ -95,7 +95,7 @@ func flattenCell(cell *html.Node) {
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			_, drawn := dom.GetAttribute(c, sourceAttr)
+			_, drawn := dom.GetAttribute(c, SourceAttr)
 			switch {
 			case drawn:
 				line = append(line, c)
@@ -178,7 +178,7 @@ func blank(line []*html.Node) bool {
 
 // shows reports whether n is or holds something visible that is not text.
 func shows(n *html.Node) bool {
-	if _, drawn := dom.GetAttribute(n, sourceAttr); drawn || n.DataAtom == atom.Img || n.DataAtom == atom.Input {
+	if _, drawn := dom.GetAttribute(n, SourceAttr); drawn || n.DataAtom == atom.Img || n.DataAtom == atom.Input {
 		return true
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -192,7 +192,7 @@ func shows(n *html.Node) bool {
 // escapeCodePipes escapes | inside code, which is written out as it is. In a
 // table it would end the cell even there.
 func escapeCodePipes(n *html.Node, inCode bool) {
-	if _, drawn := dom.GetAttribute(n, sourceAttr); drawn {
+	if _, drawn := dom.GetAttribute(n, SourceAttr); drawn {
 		return
 	}
 	inCode = inCode || n.DataAtom == atom.Code

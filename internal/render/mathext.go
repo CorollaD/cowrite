@@ -15,10 +15,10 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// sourceAttr carries the markdown a formula or diagram was drawn from. The
+// SourceAttr carries the markdown a formula or diagram was drawn from. The
 // rich-text editor shows the drawing, and ToMarkdown writes this back in
 // its place; without it, saving from rich text would lose the block.
-const sourceAttr = "data-md"
+const SourceAttr = "data-md"
 
 // blockTag opens an element holding a drawing. With keep set it also
 // records the source and stops the drawing being edited piecemeal.
@@ -27,7 +27,7 @@ func blockTag(tag, class, source string, keep bool) string {
 		return `<` + tag + ` class="` + class + `">`
 	}
 	return `<` + tag + ` class="` + class + `" contenteditable="false" ` +
-		sourceAttr + `="` + html.EscapeString(source) + `">`
+		SourceAttr + `="` + html.EscapeString(source) + `">`
 }
 
 // ---- mermaid ----

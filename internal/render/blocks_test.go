@@ -188,7 +188,7 @@ func TestMathEdgeCases(t *testing.T) {
 		if !strings.Contains(res.HTML, c.contains) {
 			t.Errorf("%s: missing %q: %.300s", c.name, c.contains, res.HTML)
 		}
-		if strings.Contains(res.HTML, sourceAttr) {
+		if strings.Contains(res.HTML, SourceAttr) {
 			t.Errorf("%s: published HTML carries editor data", c.name)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/corollad/cowrite/internal/publish/browser"
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/go-chi/chi/v5"
@@ -120,6 +121,10 @@ type publishInfo struct {
 	FirstImage string `json:"firstImage"`
 	// MissingImages are named in the text but not on this computer.
 	MissingImages []string `json:"missingImages"`
+	// For posts of pictures: how many there are, and the length of the text
+	// that goes with them.
+	NoteImages int `json:"noteImages"`
+	NoteLength int `json:"noteLength"`
 }
 
 // handlePublishInfo tells what an article would go out with, so that what
@@ -145,10 +150,15 @@ func (s *Server) handlePublishInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := filepath.Dir(path)
-	if info.Cover != "" {
-		_, _, ok := s.readCover(info.Cover, dir)
-		info.CoverMissing = !ok
+	cover, ct, ok := s.readCover(info.Cover, dir)
+	info.CoverMissing = info.Cover != "" && !ok
+	c, err := s.compose(e.Post.Body, e.Post.Meta.Title, dir, false)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "render post", err)
+		return
 	}
+	info.NoteImages = len(noteImages(c, browser.Image{Type: ct, Data: cover}))
+	info.NoteLength = utf8.RuneCountInString(c.caption())
 	seen := map[string]bool{}
 	workspace.EditImages(e.Post.Body, func(src string) string {
 		if isRemoteImage(src) || seen[src] {

@@ -389,6 +389,10 @@
           需要已认证的订阅号或服务号。公众号后台要把本机公网 IP 加进
           「设置与开发 → 基本配置 → IP 白名单」，家用宽带 IP 变动后需要重新添加。
         </div>
+        <h3>小红书和抖音 <span id="browserState" class="pill">检查中…</span></h3>
+        <div class="dlg-note">
+          不用装扩展。cowrite 会打开这台电脑上的 Chrome 或 Edge，用单独的一份资料，和你平时用的互不影响。第一次发送时在打开的窗口里登录，之后会记住。
+        </div>
         <h3>浏览器扩展 <span id="bridgeState" class="pill">检查中…</span></h3>
         <div class="dlg-note">
           知乎、掘金用它把文章填进编辑器，公众号没有认证时也可以用。安装一次即可：<br>
@@ -506,7 +510,7 @@
       <div id="pubCover"></div>
       <div>
         <label for="pubDigest">摘要 <span id="pubDigestCount"></span></label>
-        <textarea id="pubDigest" rows="2" placeholder="公众号会用到。留空时，公众号取正文开头"></textarea>
+        <textarea id="pubDigest" rows="2" placeholder="公众号和抖音文章会用到。留空时，公众号取正文开头"></textarea>
       </div>
       <div id="pubMissing" role="status"></div>
       <div id="pubPlatforms"></div>

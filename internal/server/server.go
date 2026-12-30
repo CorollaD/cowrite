@@ -16,6 +16,7 @@ import (
 	"github.com/corollad/cowrite/internal/history"
 	"github.com/corollad/cowrite/internal/index"
 	"github.com/corollad/cowrite/internal/publish/bridge"
+	"github.com/corollad/cowrite/internal/publish/browser"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
 	"github.com/corollad/cowrite/internal/skill"
@@ -42,6 +43,7 @@ type Server struct {
 	history  *history.History
 	events   *eventBus
 	bridge   *bridge.Bridge
+	browser  filler
 
 	tools     *toolset.Manager
 	approvals approvals
@@ -89,6 +91,9 @@ func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *ind
 		tools:    toolset.New(toolsPath),
 		skills:   skill.New(filepath.Join(cfg.Workspace, ".cowrite", "skills")),
 		github:   skill.NewGitHub(),
+		// Beside the user's settings and not in the workspace, which may be
+		// synced or shared: it stays signed in to the platforms.
+		browser: browser.New(filepath.Join(filepath.Dir(toolsPath), "browser")),
 	}
 }
 
@@ -131,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/posts/{id}/publishes/{record}/confirm", s.handleConfirmPublish)
 		r.Post("/posts/{id}/publish/wechat", s.handlePublishWeChat)
 		r.Post("/posts/{id}/publish/extension", s.handlePublishExtension)
+		r.Post("/posts/{id}/publish/browser", s.handlePublishBrowser)
 		r.Get("/posts/{id}/versions/{versionId}", s.handleGetVersion)
 		r.Post("/posts/{id}/versions/{versionId}/restore", s.handleRestoreVersion)
 		r.Put("/posts/{id}", s.handleUpdatePost)

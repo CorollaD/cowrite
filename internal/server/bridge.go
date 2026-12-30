@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/corollad/cowrite/internal/publish/bridge"
+	"github.com/corollad/cowrite/internal/publish/browser"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/workspace"
@@ -77,6 +78,9 @@ func (s *Server) handleBridgeStatus(w http.ResponseWriter, r *http.Request) {
 		// extension. It never leaves this machine.
 		"token":     s.bridge.Token(),
 		"platforms": extensionPlatforms,
+		// The browser cowrite can drive by itself, and what for.
+		"browser":          browser.Name(),
+		"browserPlatforms": browser.Platforms,
 	})
 }
 

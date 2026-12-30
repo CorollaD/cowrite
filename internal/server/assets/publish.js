@@ -63,6 +63,9 @@ async function loadBridge() {
   const state = $('#bridgeState');
   state.textContent = bridge.connected ? T('已连接') : T('未连接');
   state.className = 'pill ' + (bridge.connected ? 'ok' : 'bad');
+  const browser = $('#browserState');
+  browser.textContent = bridge.browser || T('没有找到');
+  browser.className = 'pill ' + (bridge.browser ? 'ok' : 'bad');
 }
 
 const settingsDlg = $('#aiDialog');
@@ -108,15 +111,40 @@ function reload() {
 
 // Platforms with an interface of their own use it once it is set up; the
 // extension is the other way in.
+//
+// Platforms filled in by a browser that cowrite runs have a channel to each
+// form: pictures with a short text where the article fits that, else a long
+// article, which it always is good for.
 function channels(id) {
   const out = [];
+  const forms = formsOf(id);
+  if (forms) return !bridge.browser ? [] : fitsNote(forms.note) ? ['note', 'article'] : ['article'];
   if (id === 'wechat' && wechatReady()) out.push('api');
   if (bridge.connected) out.push('extension');
   return out;
 }
 
+const formsOf = id => bridge.browserPlatforms.find(p => p.id === id)?.forms;
+const fitsNote = limit => info.noteImages > 0 && info.noteImages <= limit.images && info.noteLength <= limit.text;
+
+function browserProblems(id, channel) {
+  if (!channel) return [{ stop: true, text: T('需要安装 Chrome 或 Edge') }];
+  const out = [], { note, article: long } = formsOf(id), limit = channel === 'note' ? note : long;
+  if (info.coverMissing) out.push({ stop: true, text: T('封面图找不到了，请重新添加') });
+  else if (limit.cover && !info.cover) out.push({ stop: true, text: T('文章必须有封面，先在上面添加') });
+  if (info.titleLength > limit.title) out.push({ text: T`标题有 ${info.titleLength} 个字，最多 ${limit.title} 个，要在编辑器里改短` });
+  const digestLength = [...digest.value.trim()].length;
+  if (limit.summary && digestLength > limit.summary) out.push({ text: T`摘要有 ${digestLength} 个字，最多 ${limit.summary} 个，不会填` });
+  if (channel === 'article') {
+    if (limit.text && info.noteLength > limit.text) out.push({ text: T`正文约 ${info.noteLength} 字，最多 ${limit.text} 字，要在编辑器里删短` });
+    if (!fitsNote(note)) out.push({ mild: true, text: T`按长文发。想发图文：要有 1 到 ${note.images} 张图，正文不超过 ${note.text} 字` });
+  }
+  return out;
+}
+
 // What stands in the way of sending the article, or may go wrong.
 function problems(id, channel) {
+  if (formsOf(id)) return browserProblems(id, channel);
   const out = [];
   if (!channel) {
     out.push({ stop: true, text: id === 'wechat' ? T('填好 AppID 和 AppSecret，或连接浏览器扩展后可用') : T('连接浏览器扩展后可用') });
@@ -160,9 +188,14 @@ function standing(id) {
 function platformRow(p) {
   const name = fromServer(p.name), [channel, other] = channels(p.id);
   const found = problems(p.id, channel), busy = sending.has(p.id);
-  const label = busy ? T('发送中…') : channel === 'api' ? T('发到草稿箱') : T('填进编辑器');
+  const label = busy ? T('发送中…') : { api: T('发到草稿箱'), note: T('填进图文'), article: T('填进长文') }[channel] || T('填进编辑器');
   const actions = el('div', { className: 'go' });
-  if (other && !busy) {
+  if (other === 'article' && !busy) {
+    actions.append(button(T('改发长文'), () => send(p, other), {
+      className: 'link', disabled: problems(p.id, other).some(f => f.stop),
+      title: problems(p.id, other).map(f => f.text).join('\n'),
+    }));
+  } else if (other && !busy) {
     actions.append(button(T('改用扩展'), () => send(p, other), {
       className: 'link', title: T('不用官方接口，由浏览器扩展填进公众号编辑器'),
     }));
@@ -215,7 +248,7 @@ function draw() {
   $('#pubMissing').textContent = gone.length ? T`有 ${gone.length} 张图片找不到，发出去会缺图：${gone.join(T('、'))}` : '';
   // WeChat first: it is the one with the most to get ready.
   const order = p => (p.id === 'wechat' ? 0 : 1);
-  rows.replaceChildren(...[...bridge.platforms].sort((a, b) => order(a) - order(b)).map(platformRow));
+  rows.replaceChildren(...[...bridge.platforms, ...bridge.browserPlatforms].sort((a, b) => order(a) - order(b)).map(platformRow));
 }
 
 // The summary is kept with the article. Saved on the way out rather than
@@ -240,6 +273,12 @@ async function send(p, channel) {
     if (channel === 'api') {
       const r = await api('POST', `/posts/${cur.id}/publish/wechat`, { digest: digest.value.trim(), theme: app.theme });
       result = { kind: 'ok', text: T('已进草稿箱，去公众号后台确认后群发'), url: r.remoteUrl };
+    } else if (formsOf(p.id)) {
+      const r = await api('POST', `/posts/${cur.id}/publish/browser`, { platform: p.id, form: channel });
+      const lines = r.notes.map(fromServer);
+      if (r.missing.length) lines.unshift(T`有 ${r.missing.length} 张图片没有带上，要在${name}编辑器里手动上传：${r.missing.map(fromServer).join(T('、'))}`);
+      result = lines.length ? { kind: 'warn', text: T`已填进${name}编辑器，还有几处要看一下：` + '\n' + lines.join('\n') }
+        : { kind: 'ok', text: T`已填进${name}编辑器，检查后自己点发布` };
     } else {
       const r = await api('POST', `/posts/${cur.id}/publish/extension`, { platform: p.id, theme: app.theme });
       result = { kind: 'ok', text: T`已填进${name}编辑器，检查后自己点发布` };

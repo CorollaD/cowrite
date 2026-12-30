@@ -78,7 +78,7 @@ func ToMarkdown(htmlStr string) (string, error) {
 	// has none, so the space after a formula would vanish. The drawing is not
 	// needed: renderSource writes the recorded source.
 	for _, n := range dom.FindAllNodes(doc, func(c *html.Node) bool {
-		_, ok := dom.GetAttribute(c, sourceAttr)
+		_, ok := dom.GetAttribute(c, SourceAttr)
 		return ok
 	}) {
 		for n.FirstChild != nil {
@@ -160,7 +160,7 @@ func wrapInline(ctx converter.Context, w converter.Writer, n *html.Node, open, c
 
 // renderSource puts back the markdown a formula or diagram was drawn from.
 func renderSource(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
-	md, ok := dom.GetAttribute(n, sourceAttr)
+	md, ok := dom.GetAttribute(n, SourceAttr)
 	if !ok {
 		return converter.RenderTryNext
 	}

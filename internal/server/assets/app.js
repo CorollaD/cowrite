@@ -2591,7 +2591,7 @@ $('#histRestore').onclick = async () => {
 // ---- 发布 ---------------------------------------------------------------
 
 // What was sent to a platform no longer offered keeps its name.
-const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), csdn: 'CSDN', segmentfault: T('思否') };
+const PLATFORMS = { wechat: T('公众号'), zhihu: T('知乎'), juejin: T('掘金'), xiaohongshu: T('小红书'), douyin: T('抖音'), csdn: 'CSDN', segmentfault: T('思否') };
 
 // Notes that an article is out on a platform. cowrite only gets it as far as
 // the platform's drafts or editor, so the person has to say so.
