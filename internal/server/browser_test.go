@@ -38,7 +38,7 @@ func TestPublishWithBrowser(t *testing.T) {
 	id := e.items()["一"].ID
 	send := func(code int, platform string, form browser.Form) string {
 		t.Helper()
-		rec := e.do("POST", "/api/posts/"+id+"/publish/browser", browserPublishRequest{platform, form}, nil)
+		rec := e.do("POST", "/api/posts/"+id+"/publish/browser", browserPublishRequest{Platform: platform, Form: form}, nil)
 		if rec.Code != code {
 			t.Fatalf("%s %s: %d %s", platform, form, rec.Code, rec.Body)
 		}
@@ -84,15 +84,24 @@ func TestPublishWithBrowser(t *testing.T) {
 		t.Errorf("info = %+v", info)
 	}
 
+	// A custom title overrides the article's title without touching the body.
+	rec := e.do("POST", "/api/posts/"+id+"/publish/browser", browserPublishRequest{Platform: "xiaohongshu", Form: browser.Note, Title: " 短标题 "}, nil)
+	if rec.Code != 200 {
+		t.Fatalf("custom title: %d %s", rec.Code, rec.Body)
+	}
+	if job := fake.jobs[3]; job.Title != "短标题" || job.Text != "字 链接\n图注\n甲 乙\n1 2" {
+		t.Errorf("custom title job = %+v", job)
+	}
+
 	// Having to sign in is not a failed try; this is.
 	fake.res, fake.err = nil, &browser.Attention{}
 	send(409, "douyin", browser.Note)
-	if n := len(e.records(id)); n != 3 {
+	if n := len(e.records(id)); n != 4 {
 		t.Errorf("%d records", n)
 	}
 	fake.err = errors.New("坏了")
 	send(502, "douyin", browser.Note)
-	if r := e.records(id); len(r) != 4 || !slices.ContainsFunc(r, func(r store.PublishRecord) bool { return r.Error == "坏了" }) {
+	if r := e.records(id); len(r) != 5 || !slices.ContainsFunc(r, func(r store.PublishRecord) bool { return r.Error == "坏了" }) {
 		t.Errorf("records = %+v", r)
 	}
 }

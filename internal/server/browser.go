@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/corollad/cowrite/internal/publish/browser"
@@ -21,6 +22,8 @@ type filler interface {
 type browserPublishRequest struct {
 	Platform string       `json:"platform"`
 	Form     browser.Form `json:"form"`
+	// Title overrides the post's title for platforms with tighter limits.
+	Title string `json:"title,omitempty"`
 }
 
 // handlePublishBrowser fills a post into the platform's own editor, in a
@@ -60,9 +63,13 @@ func (s *Server) handlePublishBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = entry.Post.Meta.Title
+	}
 	job := browser.Job{
 		Platform: platform, Form: req.Form,
-		Title: entry.Post.Meta.Title, Summary: meta.Summary,
+		Title: title, Summary: meta.Summary,
 		HTML: c.HTML, Text: c.Text, Images: c.Images,
 	}
 	data, ct, hasCover := s.readCover(meta.Cover, postDir)
