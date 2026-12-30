@@ -2,9 +2,9 @@
 // text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
-import { T } from './i18n.js';
+import { T, fromServer } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
-import { el, icon, inFence, place, showMenu, toggleSetting, widthHandle } from './ui.js';
+import { el, icon, inFence, isMod, place, showMenu, toggleSetting, widthHandle } from './ui.js';
 
 const { $, api, hooks, editor, richEl, toast, formatCommand } = app;
 const view = editor.view;
@@ -60,8 +60,13 @@ const BLOCKS = [
 
 function slashItems(q) {
   const inCell = isRich() && app.inRichCell();
-  const items = BLOCKS.filter(b => (b[4] !== 'md' || !isRich()) && (!inCell || ['image', 'link'].includes(b[1])))
-    .map(([label, ic, keys, run]) => ({ group: T('插入'), label, icon: ic, keys, run }));
+  const raw = q.trim();
+  const items = [
+    { group: 'AI', label: T('问 AI…'), icon: 'spark', keys: 'ai ask write xie wen 对话 生成 提问',
+      run: rect => openAIBox({ rect }) },
+    ...BLOCKS.filter(b => (b[4] !== 'md' || !isRich()) && (!inCell || ['image', 'link'].includes(b[1])))
+      .map(([label, ic, keys, run]) => ({ group: T('插入'), label, icon: ic, keys, run })),
+  ];
   if (aiReady()) {
     items.push(
       { group: 'AI', label: T('续写'), icon: 'spark', keys: 'ai continue xuxie xx', run: () => app.runCommand('continue') },
@@ -73,14 +78,24 @@ function slashItems(q) {
         run: () => app.runCommand('polish', { skill: s.name }),
       })));
   }
-  q = q.toLowerCase();
-  return items.filter(i => !q || i.label.toLowerCase().includes(q) ||
-    i.keys.toLowerCase().split(/\s+/).some(k => k.startsWith(q)));
+  const low = raw.toLowerCase();
+  const matched = items.filter(i => !low || i.label.toLowerCase().includes(low) ||
+    i.keys.toLowerCase().split(/\s+/).some(k => k.startsWith(low)));
+  if (raw && !matched.length) {
+    matched.push({
+      group: 'AI',
+      label: T`让 AI 写「${raw}」`,
+      icon: 'spark',
+      keys: '',
+      run: rect => openAIBox({ rect, prompt: raw }),
+    });
+  }
+  return matched;
 }
 
 // What was typed after a slash that starts a line. The Chinese keyboard
-// gives 、 for the same key.
-const SLASH = /^\s*[/、]([^\s/、]{0,12})$/;
+// gives 、 for the same key. Ignore // so code-style comments do not pop up.
+const SLASH = /^\s*[/、](?![/、])([^\n]{0,60})$/;
 
 function slashQuery() {
   if (!app.current) return null;
@@ -90,6 +105,7 @@ function slashQuery() {
     const line = state.doc.lineAt(main.head);
     const m = state.sliceDoc(line.from, main.head).match(SLASH);
     if (!m || main.head !== line.to) return null;
+    if (m[1].length > 0 && !m[1].trim()) return null;
     // Inside a code block a slash is only a slash.
     if (inFence(state.doc, line.number)) return null;
     return { q: m[1], length: m[1].length + 1, rect: view.coordsAtPos(main.head) };
@@ -104,9 +120,10 @@ function slashQuery() {
   before.setEnd(sel.anchorNode, sel.anchorOffset);
   const m = before.toString().match(SLASH);
   if (!m || !before.toString().trim()) return null;
+  if (m[1].length > 0 && !m[1].trim()) return null;
   const caret = sel.getRangeAt(0).cloneRange();
   const rect = caret.getClientRects()[0] || block.getBoundingClientRect();
-  return { q: m[1], length: m[1].length + 1, rect };
+  return { q: m[1], length: Array.from(m[1]).length + 1, rect };
 }
 
 let slashRows = [], slashAt = 0, slashDismissed = false;
@@ -162,7 +179,7 @@ function runSlash(i) {
     const { head } = view.state.selection.main;
     view.dispatch({ changes: { from: head - found.length, to: head }, userEvent: 'delete' });
   }
-  item.run();
+  item.run(found.rect);
 }
 
 slash.addEventListener('mousedown', e => e.preventDefault());   // keep the caret
@@ -198,6 +215,286 @@ hooks.addEventListener('selection', () => {
 });
 richEl.addEventListener('input', () => { typed = true; hooks.dispatchEvent(new Event('selection')); });
 
+// ---- 内联 AI 对话框（由 / 或 AI 菜单唤醒） --------------------------------
+
+const aiBox = $('#aiBox');
+const AI_PROMPTS = [
+  [T('接着往下写'), '接着当前内容自然往下写一段'],
+  [T('列个提纲'), '根据当前主题列出清晰的文章提纲'],
+  [T('写一段总结'), '给当前文章写一段自然有力的总结结尾'],
+  [T('头脑风暴'), '围绕当前主题给出 5 个有价值的切入点或观点'],
+];
+
+aiBox.innerHTML = `
+  <div class="ai-head">
+    <span class="ai-badge">${icon('spark')}<span class="ai-title">${T('问 AI')}</span></span>
+    <span class="ai-status" role="status"></span>
+    <button type="button" class="icon ai-close" title="${T('关闭（Esc）')}">×</button>
+  </div>
+  <div class="ai-out" hidden></div>
+  <div class="ai-note" role="status" hidden></div>
+  <div class="ai-acts" hidden>
+    <button type="button" class="primary" data-act="insert">${T('插入到光标处')}</button>
+    <button type="button" data-act="replace">${T('替换全文')}</button>
+    <button type="button" data-act="retry">${T('重新生成')}</button>
+    <button type="button" data-act="copy">${T('复制')}</button>
+    <button type="button" data-act="stop" hidden>${T('停止')}</button>
+  </div>
+  <div class="ai-prompt">
+    <textarea rows="1" placeholder="${T('告诉 AI 想写什么，按回车发送（Shift+Enter 换行）')}" aria-label="${T('向 AI 提问')}"></textarea>
+    <button type="button" class="primary ai-send">${T('发送')}</button>
+  </div>
+  <div class="ai-chips"></div>`;
+
+const aiTitleEl = aiBox.querySelector('.ai-title'),
+      aiStatusEl = aiBox.querySelector('.ai-status'),
+      aiOutEl = aiBox.querySelector('.ai-out'),
+      aiNoteEl = aiBox.querySelector('.ai-note'),
+      aiActsEl = aiBox.querySelector('.ai-acts'),
+      aiPromptEl = aiBox.querySelector('textarea'),
+      aiSendBtn = aiBox.querySelector('.ai-send'),
+      aiChipsEl = aiBox.querySelector('.ai-chips');
+
+aiChipsEl.append(...AI_PROMPTS.map(([label, prompt]) => {
+  const b = el('button', { type: 'button', textContent: label });
+  b.onclick = () => sendAI(prompt);
+  return b;
+}));
+
+let aiAnchor = null, aiRect = null, aiStream = null, aiJobId = null;
+let aiState = 'idle';   // 'idle' | 'running' | 'done' | 'partial'
+let aiLastPrompt = '', aiLastCmd = 'ask', aiLastBase = '';
+
+function stopAIBoxStream() {
+  if (aiStream) { aiStream.close(); aiStream = null; }
+  if (aiJobId) { api('DELETE', `/ai/stream/${aiJobId}`).catch(() => {}); aiJobId = null; }
+}
+
+function captureAnchor() {
+  if (isRich()) {
+    const sel = getSelection();
+    if (sel.rangeCount && richEl.contains(sel.anchorNode)) {
+      const r = sel.getRangeAt(0).cloneRange();
+      const rect = r.getClientRects()[0] || richEl.getBoundingClientRect();
+      return { range: r, rect };
+    }
+    const r = app.selectionScope()?.range || null;
+    return { range: r, rect: r?.getClientRects()[0] || richEl.getBoundingClientRect() };
+  }
+  const start = editor.selectionStart, end = editor.selectionEnd;
+  const rect = view.coordsAtPos(end) || view.scrollDOM.getBoundingClientRect();
+  return { start, end, rect };
+}
+
+function fitAIBoxPrompt() {
+  aiPromptEl.style.height = 'auto';
+  aiPromptEl.style.height = Math.min(aiPromptEl.scrollHeight, 120) + 'px';
+}
+
+function placeAIBox() {
+  if (aiBox.hidden) return;
+  const pane = (isRich() ? richEl : view.scrollDOM).getBoundingClientRect();
+  const rect = aiRect || { left: pane.left + 40, top: pane.top + 48, bottom: pane.top + 48 };
+  const w = aiBox.offsetWidth, h = aiBox.offsetHeight;
+  const left = Math.max(12, Math.min(rect.left, innerWidth - w - 12));
+  const below = rect.bottom + 8, over = rect.top - 8 - h;
+  const top = below + h <= innerHeight - 12 ? below : Math.max(12, over >= 12 ? over : innerHeight - h - 12);
+  aiBox.style.left = left + 'px';
+  aiBox.style.top = top + 'px';
+}
+
+function syncAIBoxUI(note = '') {
+  const hasOut = Boolean(aiOutEl.textContent);
+  const running = aiState === 'running';
+  const hasDoc = Boolean(editor.value.trim());
+  aiOutEl.hidden = !hasOut;
+  aiNoteEl.hidden = !note;
+  aiNoteEl.textContent = note;
+  aiActsEl.hidden = !running && !hasOut;
+  aiChipsEl.hidden = running || hasOut;
+  aiSendBtn.disabled = running;
+  aiPromptEl.placeholder = hasOut
+    ? T('继续告诉 AI 怎么改（例如：再精简一点），按回车')
+    : T('告诉 AI 想写什么，按回车发送（Shift+Enter 换行）');
+
+  const btn = act => aiActsEl.querySelector(`[data-act="${act}"]`);
+  btn('stop').hidden = !running;
+  btn('insert').hidden = running || !hasOut;
+  btn('replace').hidden = running || !hasOut || !hasDoc || aiState !== 'done';
+  btn('retry').hidden = running || !aiLastPrompt;
+  btn('copy').hidden = running || !hasOut;
+  placeAIBox();
+}
+
+function closeAIBox(restoreFocus = false) {
+  stopAIBoxStream();
+  aiBox.hidden = true;
+  aiAnchor = null;
+  aiRect = null;
+  aiState = 'idle';
+  aiLastPrompt = '';
+  aiLastBase = '';
+  if (restoreFocus && app.current) {
+    if (isRich()) app.restoreRich(); else editor.focus();
+  }
+}
+
+function openAIBox({ rect, prompt = '' } = {}) {
+  if (!app.current) return;
+  if (!aiReady()) {
+    toast(T('AI 尚未配置，请先在设置里选择模型'));
+    app.openSettings('chat');
+    return;
+  }
+  hideBubble();
+  closeSlash();
+  stopAIBoxStream();
+  const captured = captureAnchor();
+  aiAnchor = captured;
+  aiRect = rect || captured.rect;
+  aiState = 'idle';
+  aiLastPrompt = '';
+  aiLastCmd = 'ask';
+  aiLastBase = '';
+  aiTitleEl.textContent = T('问 AI');
+  aiStatusEl.textContent = '';
+  aiOutEl.textContent = '';
+  aiPromptEl.value = '';
+  fitAIBoxPrompt();
+  aiBox.hidden = false;
+  syncAIBoxUI();
+  aiPromptEl.focus();
+  if (prompt) sendAI(prompt);
+}
+
+async function sendAI(prompt, { retry = false } = {}) {
+  const instruction = (prompt ?? aiPromptEl.value).trim();
+  if (!instruction || aiState === 'running') return;
+  stopAIBoxStream();
+
+  await app.syncRichToEditor();
+  const prevOut = aiOutEl.textContent.trim();
+  const cmd = retry ? aiLastCmd : (prevOut ? 'edit' : 'ask');
+  const baseText = retry ? aiLastBase : (cmd === 'edit' ? prevOut : editor.value);
+
+  aiLastPrompt = instruction;
+  aiLastCmd = cmd;
+  aiLastBase = baseText;
+  aiPromptEl.value = '';
+  fitAIBoxPrompt();
+  aiState = 'running';
+  aiTitleEl.textContent = T('AI 生成中…');
+  aiStatusEl.textContent = '';
+  aiOutEl.textContent = '';
+  syncAIBoxUI();
+
+  try {
+    const { jobId } = await api('POST', '/ai/run', {
+      command: cmd,
+      text: baseText,
+      instruction,
+    });
+    aiJobId = jobId;
+    const es = new EventSource(`/api/ai/stream/${jobId}`);
+    aiStream = es;
+
+    es.addEventListener('delta', e => {
+      aiOutEl.textContent += JSON.parse(e.data);
+      aiOutEl.scrollTop = aiOutEl.scrollHeight;
+      if (aiOutEl.hidden) syncAIBoxUI();
+    });
+    es.addEventListener('reset', () => { aiOutEl.textContent = ''; });
+    es.addEventListener('status', e => {
+      aiStatusEl.textContent = fromServer(JSON.parse(e.data)) || '';
+    });
+    es.addEventListener('notice', e => toast(fromServer(JSON.parse(e.data))));
+    es.addEventListener('approve', e => app.approveTool(JSON.parse(e.data)));
+    es.addEventListener('done', () => {
+      es.close(); aiStream = null; aiJobId = null;
+      aiState = 'done';
+      aiTitleEl.textContent = T('问 AI');
+      aiStatusEl.textContent = '';
+      syncAIBoxUI();
+      aiPromptEl.focus();
+    });
+    es.addEventListener('error', e => {
+      es.close(); aiStream = null; aiJobId = null;
+      const why = e.data ? fromServer(e.data) : T('连接断开');
+      aiState = 'partial';
+      aiTitleEl.textContent = aiOutEl.textContent ? T('没写完') : T('失败');
+      aiStatusEl.textContent = '';
+      syncAIBoxUI(why);
+    });
+  } catch (err) {
+    aiState = 'partial';
+    aiTitleEl.textContent = T('失败');
+    aiStatusEl.textContent = '';
+    syncAIBoxUI(err.message);
+  }
+}
+
+aiBox.querySelector('.ai-close').onclick = () => closeAIBox(true);
+aiSendBtn.onclick = () => sendAI();
+aiPromptEl.addEventListener('input', fitAIBoxPrompt);
+aiPromptEl.addEventListener('keydown', e => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeAIBox(true); return; }
+  if (e.key === 'Enter' && isMod(e) && !aiPromptEl.value.trim() && aiState !== 'running' && aiOutEl.textContent) {
+    e.preventDefault();
+    applyAIBox('insert');
+    return;
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendAI();
+  }
+});
+
+async function applyAIBox(how) {
+  const out = aiOutEl.textContent;
+  if (!out) return;
+  const anchor = aiAnchor;
+  closeAIBox(false);
+  if (how === 'replace') await app.replaceDocument(out);
+  else await app.applyTextAt(anchor, out);
+  toast(how === 'replace' ? T('已替换全文') : T('已应用到文档'));
+}
+
+aiActsEl.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'stop') {
+    stopAIBoxStream();
+    aiState = 'partial';
+    aiTitleEl.textContent = T('已停止');
+    aiStatusEl.textContent = '';
+    syncAIBoxUI();
+  } else if (act === 'insert' || act === 'replace') {
+    await applyAIBox(act);
+  } else if (act === 'retry') {
+    sendAI(aiLastPrompt, { retry: true });
+  } else if (act === 'copy') {
+    try {
+      await navigator.clipboard.writeText(aiOutEl.textContent);
+      toast(T('已复制到剪贴板'));
+    } catch { toast(T('请手动复制上面的内容')); }
+  }
+});
+
+$('#aiAskBtn').onclick = () => openAIBox();
+hooks.addEventListener('opened', () => closeAIBox(false));
+hooks.addEventListener('left', () => closeAIBox(false));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !aiBox.hidden) { e.preventDefault(); closeAIBox(true); }
+});
+document.addEventListener('mousedown', e => {
+  if (!aiBox.hidden && !aiBox.contains(e.target) && !e.target.closest('#aiAskBtn, #slash') &&
+      aiState === 'idle' && !aiOutEl.textContent && !aiPromptEl.value.trim()) {
+    closeAIBox(false);
+  }
+}, true);
+
 // ---- 选中浮条 -----------------------------------------------------------
 
 const bubble = $('#bubble');
@@ -222,6 +519,7 @@ bubble.innerHTML = `
     <button data-f="strike" title="${T('删除线')}"><s>S</s></button>
     <button data-f="code" title="${T('行内代码')}">${icon('code')}</button>
     <button data-f="link" title="${T('链接（⌘K）')}">${icon('link')}</button>
+    <button data-pal="palFont" title="${T('字体')}">${T('字体')}</button>
     <button data-pal="palSize" title="${T('字号')}">${T('字号')}</button>
     <button data-pal="palColor" title="${T('文字颜色')}"><span class="glyph-a">A</span></button>
     <button data-pal="palHilite" title="${T('背景高亮')}">${icon('hilite')}</button>

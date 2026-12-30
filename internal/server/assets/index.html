@@ -111,6 +111,8 @@
       </div>
     </div>
     <div id="ai" class="menu" popover>
+      <button id="aiAskBtn"><svg class="ico"><use href="#i-spark"/></svg>问 AI<small>输入指令，直接写入文档</small></button>
+      <hr>
       <button data-cmd="polish"><svg class="ico"><use href="#i-spark"/></svg>润色<small>选中的文字或全文</small></button>
       <button data-cmd="continue"><svg class="ico"><use href="#i-pen"/></svg>续写<small>从光标处</small></button>
       <button data-cmd="title"><svg class="ico"><use href="#i-heading"/></svg>起标题</button>
@@ -132,6 +134,8 @@
       <div class="menu-head">外观</div>
       <label>背景配色<select id="skin"></select></label>
       <label>预览主题<select id="theme"></select></label>
+      <label>正文字体
+        <select id="fmtWriteFont" title="只改编辑时的显示字体，不影响文件和发布效果"></select></label>
       <label>写作字号
         <select id="fmtScale" title="只改编辑时的显示大小，不影响文件和发布效果"></select></label>
       <label>行宽
@@ -199,6 +203,7 @@
     </div>
     <div class="palette" id="palColor"></div>
     <div class="palette" id="palHilite"></div>
+    <div class="palette" id="palFont"></div>
     <div class="palette" id="palSize"></div>
     <div class="palette" id="palBlock"></div>
     <div class="palette" id="palTable"></div>
@@ -630,6 +635,7 @@
 
   <div id="ctx" class="menu" popover></div>
   <div id="slash" class="menu" role="listbox" hidden></div>
+  <div id="aiBox" role="dialog" aria-label="AI 对话" hidden></div>
   <div id="bubble" role="toolbar" aria-label="选中文字" hidden></div>
   <div id="grip" hidden>
     <button type="button" data-act="add" title="在下方插入">+</button>

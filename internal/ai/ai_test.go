@@ -149,6 +149,27 @@ func TestPolishPromptGuidesRewriting(t *testing.T) {
 	}
 }
 
+func TestAskCommandAllowsEmptyDocument(t *testing.T) {
+	cmd, ok := FindCommand(AskCommand)
+	if !ok {
+		t.Fatal("ask command missing")
+	}
+	if _, err := cmd.Parts("正文", "  "); err == nil {
+		t.Error("expected an error when instruction is blank")
+	}
+	parts, err := cmd.Parts("", "帮我写一段自我介绍")
+	if err != nil || len(parts) != 1 || parts[0].Prompt != "帮我写一段自我介绍" {
+		t.Fatalf("empty doc ask = %+v, %v", parts, err)
+	}
+	parts, err = cmd.Parts("已有文章内容", "补一段结尾")
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("with doc ask = %+v, %v", parts, err)
+	}
+	if !strings.Contains(parts[0].Prompt, "已有文章内容") || !strings.Contains(parts[0].Prompt, "补一段结尾") {
+		t.Errorf("prompt missing context or instruction: %s", parts[0].Prompt)
+	}
+}
+
 func TestTruncateKeepsHeadAndTail(t *testing.T) {
 	long := strings.Repeat("头", 100) + strings.Repeat("中", maxContext) + strings.Repeat("尾", 100)
 	got := Truncate(long)

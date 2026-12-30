@@ -157,6 +157,43 @@ function fontChoice(select, input, note, k) {
 fontChoice($('#lookFont'), $('#lookFontName'), $('#lookFontNote'), 'font');
 fontChoice($('#lookUI'), $('#lookUIName'), $('#lookUINote'), 'ui');
 
+// Quick writing-font picker in the ⋯ menu, kept in sync with look.font.
+const quickFont = $('#fmtWriteFont');
+if (quickFont) {
+  const renderQuickFont = () => {
+    const opts = FONTS.map(([value, textContent, family]) => {
+      const o = el('option', { value, textContent });
+      o.style.fontFamily = family;
+      return o;
+    });
+    if (look.font.startsWith(OTHER)) {
+      const name = look.font.slice(OTHER.length);
+      const o = el('option', { value: look.font, textContent: name });
+      o.style.fontFamily = familyOf(look.font);
+      opts.push(o);
+    }
+    opts.push(el('option', { value: OTHER, textContent: T('其他字体…') }));
+    quickFont.replaceChildren(...opts);
+    quickFont.value = look.font;
+  };
+  quickFont.onchange = () => {
+    if (quickFont.value === OTHER) {
+      quickFont.value = look.font;
+      $('#moreMenu')?.hidePopover?.();
+      app.openSettings('look');
+      setTimeout(() => {
+        const sel = $('#lookFont'), input = $('#lookFontName');
+        sel.value = OTHER;
+        input.hidden = false;
+        input.focus();
+      });
+      return;
+    }
+    change({ font: quickFont.value });
+  };
+  controls.push(renderQuickFont);
+}
+
 // A button that shows what it stands for: a skin, and text in a font.
 function card(name, style) {
   const b = el('button', { type: 'button', className: 'look-card' }, el('b', { textContent: T('永') }), el('span', { textContent: name }));

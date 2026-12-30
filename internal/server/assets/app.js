@@ -1859,7 +1859,7 @@ async function approveTool(call) {
 
 function updateAIButtons() {
   const ready = aiCfg && aiCfg.baseURL && aiCfg.model;
-  for (const b of document.querySelectorAll('#ai button[data-cmd]')) {
+  for (const b of document.querySelectorAll('#ai button[data-cmd], #aiAskBtn')) {
     b.disabled = !ready || !current;
   }
 }
@@ -2015,6 +2015,43 @@ async function insertIntoRich(range, md) {
   sel.removeAllRanges();
   sel.addRange(range);
   exec('insertHTML', out);
+}
+
+// Applies generated markdown at a captured cursor/selection anchor.
+async function applyTextAt(anchor, md) {
+  if (!md) return;
+  if (mode === 'rich') {
+    let range = anchor?.range;
+    if (!range || !richEl.contains(range.startContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(richEl);
+      range.collapse(false);
+    }
+    await insertIntoRich(range, md);
+    save();
+    return;
+  }
+  const v = editor.value;
+  const from = Math.min(anchor?.start ?? editor.selectionStart, v.length);
+  const to = Math.min(Math.max(from, anchor?.end ?? editor.selectionEnd), v.length);
+  editor.value = v.slice(0, from) + md + v.slice(to);
+  editor.setSelectionRange(from + md.length, from + md.length);
+  editor.focus();
+  markEdited(800);
+  updateWords();
+  renderPreview();
+  save();
+}
+
+// Replaces the entire article body with generated markdown.
+async function replaceDocument(md) {
+  if (!md) return;
+  editor.value = md;
+  markEdited(800);
+  updateWords();
+  renderPreview();
+  if (mode === 'rich') { await showRich(); emit('replaced'); }
+  save();
 }
 
 // Whether taking the result puts it in place of text in the article.
@@ -3529,10 +3566,13 @@ const HILITE_COLORS = [
 const FONTS = [
   ['', T('字体')],
   ['__clear', T('默认字体')],
-  ['"Songti SC", "SimSun", serif', T('宋体')],
-  ['"Kaiti SC", "STKaiti", "KaiTi", serif', T('楷体')],
   ['"PingFang SC", "Microsoft YaHei", sans-serif', T('黑体')],
-  ['ui-monospace, Menlo, monospace', T('等宽')],
+  ['"Songti SC", STSong, "SimSun", serif', T('宋体')],
+  ['"Kaiti SC", STKaiti, "KaiTi", serif', T('楷体')],
+  ['STFangsong, FangSong, "FangSong_GB2312", serif', T('仿宋')],
+  ['"Yuanti SC", YouYuan, ui-rounded, "PingFang SC", "Microsoft YaHei", sans-serif', T('圆体')],
+  ['ui-monospace, Menlo, Consolas, monospace', T('等宽')],
+  ['Georgia, "Songti SC", serif', 'Georgia'],
 ];
 const SIZES = [
   ['', T('字号')], ['__clear', T('默认字号')],
@@ -3540,7 +3580,18 @@ const SIZES = [
   ['18px', '18'], ['20px', '20'], ['24px', '24'], ['28px', '28'],
 ];
 
-// The sizes again, as a palette for the bar over selected text.
+// The fonts and sizes again, as palettes for the bar over selected text.
+for (const [v, label] of FONTS.slice(1)) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  if (v === '__clear') b.className = 'clear';
+  else b.style.fontFamily = v;
+  b.onclick = () => { closePalettes(); formatCommand('font', v === '__clear' ? '' : v); };
+  $('#palFont').append(b);
+}
+$('#palFont').addEventListener('mousedown', e => e.preventDefault());
+
 for (const [v, label] of SIZES.slice(1)) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -3554,7 +3605,11 @@ $('#palSize').addEventListener('mousedown', e => e.preventDefault());
 const fmtBar = $('#fmt'), fmtBlock = $('#fmtBlock'),
       fmtFont = $('#fmtFont'), fmtSize = $('#fmtSize');
 
-for (const [v, label] of FONTS) fmtFont.add(new Option(label, v));
+for (const [v, label] of FONTS) {
+  const o = new Option(label, v);
+  if (v && v !== '__clear') o.style.fontFamily = v;
+  fmtFont.add(o);
+}
 for (const [v, label] of SIZES) fmtSize.add(new Option(label, v));
 
 const escapeHTML = t => t.replace(/[&<>"]/g, c =>
@@ -4274,6 +4329,6 @@ export {
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
-  insertImages, uploadImage, runCommand, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
+  insertImages, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, listView, POSTS_ROOT, theme, settingsSavers,
 };

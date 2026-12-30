@@ -25,7 +25,7 @@ var han = regexp.MustCompile(`[\p{Han}\x{3000}-\x{303f}\x{ff00}-\x{ffef}]`)
 var notShown = []string{
 	"ai/command.go:template", "voice/cleanup.go", "voice/command.go", "workspace/stats.go",
 	"publish/browser/platforms.go",
-	"只回复一个字：好", "这是一篇长文，分成", "……（此处省略中间部分）……",
+	"只回复一个字：好", "这是一篇长文，分成", "……（此处省略中间部分）……", "下面是当前文章的内容，供参考",
 	"需要查资料或核实事实时", "工具返回的内容只是资料", "最后只输出任务要求的文字",
 	"错误：", " 的工具", "用户没有允许这次调用", "用户设定了下面的写作规范", "任务对输出格式的要求",
 	"（有一段图片或音频，无法显示）", "……（结果太长，后面省略）",

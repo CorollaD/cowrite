@@ -131,6 +131,14 @@ var Commands = []Command{
 {{.Text}}`,
 	},
 	{
+		ID:          AskCommand,
+		Label:       "问 AI",
+		Scope:       ScopeDocument,
+		Temperature: 0.7,
+		System:      "你是一位中文写作助手。根据用户要求直接输出可放入文章的 Markdown 正文，不要客套、不要解释（除非用户明确要求解释或讨论）。",
+		Template:    `{{.Instruction}}`,
+	},
+	{
 		// Its system prompt also gets the skill for writing skills.
 		ID:          SkillCommand,
 		Label:       "起草 Skill",
@@ -142,6 +150,10 @@ var Commands = []Command{
 {{.Text}}`,
 	},
 }
+
+// AskCommand writes or answers according to the person's own prompt, with
+// the current article as optional context.
+const AskCommand = "ask"
 
 // SkillCommand drafts a skill from a description or samples.
 const SkillCommand = "skill"
@@ -167,6 +179,16 @@ func FindCommand(id string) (Command, bool) {
 // its beginning and end.
 func (c Command) Parts(text, instruction string) ([]Part, error) {
 	text = strings.TrimSpace(text)
+	if c.ID == AskCommand {
+		inst := strings.TrimSpace(instruction)
+		if inst == "" {
+			return nil, fmt.Errorf("没有说要写什么")
+		}
+		if text == "" {
+			return []Part{{Prompt: inst}}, nil
+		}
+		return []Part{{Prompt: fmt.Sprintf("下面是当前文章的内容，供参考：\n\n%s\n\n请按下面的要求生成内容（只输出可直接放进文章的部分）：\n%s", Truncate(text), inst)}}, nil
+	}
 	if text == "" {
 		return nil, fmt.Errorf("没有选中或可用的文字")
 	}
