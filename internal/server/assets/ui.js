@@ -162,8 +162,8 @@ export function toggleSetting(btn, key, cls, byDefault, changed = () => {}) {
 }
 
 // A strip dragged sideways to set a width, kept as a variable on the page.
-// from() is the left edge the width is measured from.
-export function widthHandle(handle, { key, name, min, max, from = () => 0 }) {
+// from() is the left edge the width is measured from; right measures from the right edge.
+export function widthHandle(handle, { key, name, min, max, from = () => 0, right = false }) {
   const root = document.documentElement;
   const set = px => px ? root.style.setProperty(name, px + 'px') : root.style.removeProperty(name);
   set(Number(localStorage.getItem(key)) || 0);
@@ -174,7 +174,8 @@ export function widthHandle(handle, { key, name, min, max, from = () => 0 }) {
   });
   handle.addEventListener('pointermove', e => {
     if (!handle.hasPointerCapture(e.pointerId)) return;
-    const px = Math.round(Math.max(min, Math.min(max(), e.clientX - from())));
+    const raw = right ? (innerWidth - e.clientX) : (e.clientX - from());
+    const px = Math.round(Math.max(min, Math.min(max(), raw)));
     set(px);
     localStorage.setItem(key, px);
   });

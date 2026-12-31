@@ -1034,7 +1034,8 @@ async function askInput(title, value) {
 
 function setStatus(text, warn = false) {
   statusEl.textContent = text;
-  statusEl.className = warn ? 'warn' : '';
+  const unsaved = !warn && (text === T('未保存') || text === T('保存中…'));
+  statusEl.className = warn ? 'warn' : unsaved ? 'unsaved' : '';
 }
 let statsTimer = null, lastStats = null;
 
@@ -3271,7 +3272,7 @@ $('#exportClose').onclick = () => exportDlg.close();
 
 // ---- 写作模式 ------------------------------------------------------------
 
-const richEl = $('#rich'), modeSel = $('#mode');
+const richEl = $('#rich'), modeSel = $('#mode'), footModeSel = $('#footMode');
 let mode = localStorage.getItem('cw.mode') || 'markdown';
 
 // Rich text edits are converted back to markdown before saving, so the
@@ -3441,6 +3442,7 @@ async function applyMode(next) {
       await syncRichToEditor();
     } catch (err) {
       modeSel.value = mode;
+      if (footModeSel) footModeSel.value = mode;
       toast(T('切换失败，内容还在：') + err.message);
       return;
     }
@@ -3449,6 +3451,7 @@ async function applyMode(next) {
   mode = next;
   localStorage.setItem('cw.mode', mode);
   modeSel.value = mode;
+  if (footModeSel) footModeSel.value = mode;
   document.body.classList.toggle('focus', mode === 'focus');
   // Rich text already shows the rendered article, so a preview beside it
   // would only repeat it.
@@ -3463,6 +3466,7 @@ async function applyMode(next) {
 }
 
 modeSel.onchange = () => applyMode(modeSel.value);
+if (footModeSel) footModeSel.onchange = () => applyMode(footModeSel.value);
 
 richEl.addEventListener('input', () => {
   dropStylesAddedByEdit();

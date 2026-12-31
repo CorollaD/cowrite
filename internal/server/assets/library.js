@@ -19,17 +19,45 @@ async function attempt(fn) {
   try { await fn(); return true; } catch (err) { toast(err.message); return false; }
 }
 
-// ---- 侧栏 ---------------------------------------------------------------
+// ---- 侧栏与右栏 ---------------------------------------------------------
 
-widthHandle($('#sideResize'), { key: 'cw.side', name: '--side', min: 200, max: () => 520 });
+widthHandle($('#sideResize'), { key: 'cw.side', name: '--side', min: 200, max: () => 480 });
 toggleSetting($('#sideToggle'), 'cw.noside', 'noside', false);
+$('#sideCollapse')?.addEventListener('click', () => $('#sideToggle').click());
+$('#sideSearchBtn')?.addEventListener('click', () => {
+  $('#search')?.focus();
+  $('#search')?.select();
+});
+$('#footJump')?.addEventListener('click', palette);
+
+const partnerToggle = $('#partnerToggle');
+if (partnerToggle) {
+  const setPartner = hidden => {
+    document.body.classList.toggle('nopartner', hidden);
+    partnerToggle.setAttribute('aria-pressed', String(!hidden));
+    localStorage.setItem('cw.nopartner', hidden ? '1' : '0');
+  };
+  partnerToggle.onclick = () => setPartner(!document.body.classList.contains('nopartner'));
+  $('#partnerHide')?.addEventListener('click', () => setPartner(true));
+  setPartner(localStorage.getItem('cw.nopartner') === '1');
+}
+if ($('#partnerResize')) {
+  widthHandle($('#partnerResize'), { key: 'cw.partner', name: '--partner-w', min: 240, max: () => 460, right: true });
+}
 
 // ---- 面包屑 -------------------------------------------------------------
+
+const STAGE_LABELS = { draft: T('草稿'), ready: T('待发布'), sent: T('待确认'), published: T('已发布') };
 
 function drawCrumbs() {
   const p = app.current && post(app.current.id);
   const box = $('#crumbs');
-  if (!p) { box.replaceChildren(); return; }
+  const pill = $('#docStage');
+  if (!p) {
+    box.replaceChildren();
+    if (pill) pill.hidden = true;
+    return;
+  }
   const dirs = app.treePath(p).filter(d => d.path !== POSTS_ROOT);
   box.replaceChildren(...dirs.flatMap(d => {
     const page = app.pageAt(d.path);
@@ -37,8 +65,27 @@ function drawCrumbs() {
     b.onclick = () => page ? app.open(page.id) : showInTree(p);
     return [b, el('span', { textContent: '/' })];
   }), el('strong', { textContent: titleOf(p), title: p.path }));
+  if (pill) {
+    const st = p.stage || 'draft';
+    pill.textContent = STAGE_LABELS[st] || STAGE_LABELS.draft;
+    pill.dataset.stage = st;
+    pill.hidden = false;
+  }
 }
 for (const name of ['opened', 'left', 'list']) hooks.addEventListener(name, drawCrumbs);
+$('#docStage')?.addEventListener('click', e => {
+  const p = app.current && post(app.current.id);
+  if (!p) return;
+  showMenu(e.currentTarget.getBoundingClientRect(), [
+    ...STAGES.map(([s, label]) => ({
+      label: (p.stage === s ? '✓ ' : '') + label,
+      icon: 'board',
+      run: () => setStage(p, s),
+    })),
+    null,
+    { label: T('打开发布看板…'), icon: 'send', run: () => $('#pub').click() },
+  ]);
+});
 
 function showInTree(p) {
   if (document.body.classList.contains('noside')) $('#sideToggle').click();

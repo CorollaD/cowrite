@@ -4,6 +4,7 @@
 import * as app from './app.js';
 import { renderDiff } from './diff.js';
 import { T, fromServer } from './i18n.js';
+import { saveProps } from './library.js';
 import { caretIn, changeRich } from './rich.js';
 import { el, icon, inFence, isMod, place, showMenu, toggleSetting, widthHandle } from './ui.js';
 
@@ -1299,3 +1300,193 @@ function blockMenu(node) {
 }
 
 drawToc();
+
+// ---- 右侧写作搭档面板 ---------------------------------------------------
+
+const partnerEl = $('#partner');
+if (partnerEl) {
+  const pSugEl = $('#partnerSuggestion'),
+        pTitleEl = $('#partnerSuggestTitle'),
+        pStatusEl = $('#partnerSuggestStatus'),
+        pTextEl = $('#partnerSuggestText'),
+        pDiffEl = $('#partnerSuggestDiff'),
+        pNoteEl = $('#partnerSuggestNote'),
+        pActsEl = $('#partnerSuggestActs'),
+        pHintEl = $('#partnerEmptyHint'),
+        pApplyBtn = $('#partnerApply'),
+        pStopBtn = $('#partnerStop'),
+        pPrevBtn = $('#partnerPreview'),
+        pDiscardBtn = $('#partnerDiscard'),
+        pPromptEl = $('#partnerPrompt'),
+        pSendBtn = $('#partnerSend');
+
+  let pStream = null, pJobId = null, pState = 'idle'; // idle | running | done | partial
+  let pCmd = null, pBase = '', pAnchor = null, pPreviewDiff = false;
+
+  const stopPartner = () => {
+    if (pStream) { pStream.close(); pStream = null; }
+    if (pJobId) { api('DELETE', `/ai/stream/${pJobId}`).catch(() => {}); pJobId = null; }
+  };
+
+  const resetPartner = () => {
+    stopPartner();
+    pState = 'idle';
+    pCmd = null;
+    pBase = '';
+    pAnchor = null;
+    pPreviewDiff = false;
+    pTextEl.textContent = '';
+    pDiffEl.replaceChildren();
+    pNoteEl.textContent = '';
+    syncPartner();
+  };
+
+  function syncPartner(note = '') {
+    const running = pState === 'running';
+    const hasOut = Boolean(pTextEl.textContent);
+    const active = running || hasOut || Boolean(note);
+    pSugEl.hidden = !active;
+    pActsEl.hidden = !active;
+    pHintEl.hidden = active;
+
+    const canDiff = !running && hasOut && pCmd === 'polish' && Boolean(pBase);
+    const showDiff = canDiff && pPreviewDiff;
+    pTextEl.hidden = !hasOut || showDiff;
+    pDiffEl.hidden = !showDiff;
+    if (showDiff) pDiffEl.replaceChildren(renderDiff(pBase, pTextEl.textContent));
+
+    pPrevBtn.hidden = !canDiff;
+    pPrevBtn.setAttribute('aria-pressed', String(showDiff));
+    pPrevBtn.textContent = showDiff ? T('看原文') : T('先预览');
+
+    pNoteEl.hidden = !note;
+    pNoteEl.textContent = note;
+    pStopBtn.hidden = !running;
+    pApplyBtn.hidden = running || !hasOut;
+    pApplyBtn.querySelector('span').textContent = pCmd === 'summary' ? T('存为摘要') : T('采纳建议');
+    pSendBtn.disabled = running;
+  }
+
+  async function runPartner(cmd, instruction = '') {
+    if (!app.current) { toast(T('先打开一篇文章')); return; }
+    if (!aiReady()) {
+      toast(T('AI 尚未配置，请先在设置里选择模型'));
+      app.openSettings('chat');
+      return;
+    }
+    stopPartner();
+    await app.syncRichToEditor();
+
+    let text = editor.value;
+    let anchor = captureAnchor();
+    if (cmd === 'polish') {
+      const sel = app.selectionScope();
+      if (sel?.text?.trim()) {
+        text = sel.text;
+        anchor = sel.range ? { range: sel.range } : { start: sel.start, end: sel.end };
+      } else {
+        anchor = { full: true };
+      }
+    } else if (cmd === 'continue') {
+      const pos = isRich() ? editor.value.length : editor.selectionEnd;
+      text = editor.value.slice(0, pos) || editor.value;
+    }
+    if (!text.trim() && cmd !== 'ask') {
+      toast(T('没有可处理的文字'));
+      return;
+    }
+
+    pCmd = cmd;
+    pBase = cmd === 'polish' ? text : '';
+    pAnchor = anchor;
+    pPreviewDiff = false;
+    pState = 'running';
+    pTitleEl.textContent = T('建议');
+    pStatusEl.textContent = T('生成中…');
+    pTextEl.textContent = '';
+    pDiffEl.replaceChildren();
+    syncPartner();
+
+    try {
+      const { jobId } = await api('POST', '/ai/run', {
+        command: cmd,
+        text,
+        instruction: instruction || undefined,
+      });
+      pJobId = jobId;
+      const es = new EventSource(`/api/ai/stream/${jobId}`);
+      pStream = es;
+      es.addEventListener('delta', e => {
+        pTextEl.textContent += JSON.parse(e.data);
+        pTextEl.scrollTop = pTextEl.scrollHeight;
+      });
+      es.addEventListener('reset', () => { pTextEl.textContent = ''; });
+      es.addEventListener('status', e => {
+        pStatusEl.textContent = fromServer(JSON.parse(e.data)) || T('生成中…');
+      });
+      es.addEventListener('notice', e => toast(fromServer(JSON.parse(e.data))));
+      es.addEventListener('approve', e => app.approveTool(JSON.parse(e.data)));
+      es.addEventListener('done', () => {
+        es.close(); pStream = null; pJobId = null;
+        pState = 'done';
+        pStatusEl.textContent = '';
+        syncPartner();
+      });
+      es.addEventListener('error', e => {
+        es.close(); pStream = null; pJobId = null;
+        pState = 'partial';
+        pStatusEl.textContent = '';
+        syncPartner(e.data ? fromServer(e.data) : T('连接断开'));
+      });
+    } catch (err) {
+      pState = 'partial';
+      pStatusEl.textContent = '';
+      syncPartner(err.message);
+    }
+  }
+
+  for (const b of partnerEl.querySelectorAll('[data-partner-cmd]')) {
+    b.onclick = () => runPartner(b.dataset.partnerCmd);
+  }
+  pSendBtn.onclick = () => {
+    const q = pPromptEl.value.trim();
+    if (!q || pState === 'running') return;
+    pPromptEl.value = '';
+    runPartner('ask', q);
+  };
+  pPromptEl.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      pSendBtn.click();
+    }
+  });
+  pStopBtn.onclick = () => {
+    stopPartner();
+    pState = 'partial';
+    pStatusEl.textContent = '';
+    syncPartner();
+  };
+  pDiscardBtn.onclick = resetPartner;
+  pPrevBtn.onclick = () => { pPreviewDiff = !pPreviewDiff; syncPartner(); };
+  pApplyBtn.onclick = async () => {
+    const out = pTextEl.textContent;
+    if (!out) return;
+    const cmd = pCmd, anchor = pAnchor;
+    resetPartner();
+    if (cmd === 'summary') {
+      await saveProps({ summary: out.trim() });
+      toast(T('已保存'));
+    } else if (anchor?.full) {
+      await app.replaceDocument(out);
+      toast(T('已应用到文档'));
+    } else {
+      await app.applyTextAt(anchor, out);
+      toast(T('已应用到文档'));
+    }
+  };
+  $('#partnerCfg')?.addEventListener('click', () => app.openSettings('chat'));
+  $('#partnerAskDlg')?.addEventListener('click', () => openAIBox());
+  hooks.addEventListener('opened', resetPartner);
+  hooks.addEventListener('left', resetPartner);
+}

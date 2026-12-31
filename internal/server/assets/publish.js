@@ -71,12 +71,19 @@ hooks.addEventListener('settings', async () => {
 });
 settingsDlg.addEventListener('close', () => { wxSecret.value = ''; });
 
-// ---- 发布弹窗 -----------------------------------------------------------
+// ---- 发布弹窗（发布看板视图） -------------------------------------------
 
-const pubDlg = $('#pubDialog'), digest = $('#pubDigest'), rows = $('#pubPlatforms'),
-      sendAllBtn = $('#pubSendAll');
-const socialSec = $('#pubSocial'), socialCards = $('#pubSocialCards'), browserPill = $('#pubBrowserPill');
+const pubDlg = $('#pubDialog'), digest = $('#pubDigest'),
+      boardList = $('#pubBoardList'), sendAllBtn = $('#pubSendAll'),
+      heroTitle = $('#pubHeroTitle'), stageBadge = $('#pubStageBadge'),
+      stageText = $('#pubStageText'), prepEl = $('#pubPrep'), prepState = $('#pubPrepState');
 const TITLE_LIMIT = 32, DIGEST_LIMIT = 120, WORD_LIMIT = 20000;
+
+const STAGE_NAMES = { draft: T('草稿'), ready: T('待发布'), sent: T('待确认'), published: T('已发布') };
+const MANUAL_PLATFORMS = [
+  { id: 'zhihu', glyph: '知', name: T('知乎'), url: 'https://zhuanlan.zhihu.com/write', openLabel: T('打开知乎写作') },
+  { id: 'juejin', glyph: '掘', name: T('掘金'), url: 'https://juejin.cn/editor/drafts/new', openLabel: T('打开掘金写作') },
+];
 
 let article = null;        // the post being published
 let info = null;           // what it goes out with
@@ -86,6 +93,7 @@ const sending = new Set();
 const pickedForm = new Map();   // by browser platform: chosen 'note' or 'article'
 const customTitles = new Map(); // by platform: custom title override
 const editingTitle = new Set(); // by platform: custom title input open
+const expanded = new Set();     // platform IDs expanded in the board list
 let coverPreviewRatio = '16:9';
 let batchSending = false;
 
@@ -111,9 +119,10 @@ function reload() {
   return load().catch(err => toast(err.message));
 }
 
-const API_PLATFORMS = [{ id: 'wechat', name: '公众号' }];
+const API_PLATFORMS = [{ id: 'wechat', glyph: '微', name: T('微信公众号') }];
+const SOCIAL_GLYPHS = { xiaohongshu: '红', douyin: '抖' };
 
-const formsOf = id => browserInfo.browserPlatforms.find(p => p.id === id)?.forms;
+const formsOf = id => browserInfo?.browserPlatforms?.find(p => p.id === id)?.forms;
 const fitsNote = limit => info.noteImages > 0 && info.noteImages <= limit.images && info.noteLength <= limit.text;
 
 function activeForm(p) {
@@ -125,7 +134,7 @@ function activeForm(p) {
 const effectiveTitle = id => (customTitles.has(id) ? customTitles.get(id) : info.title || '').trim();
 
 function socialProblems(p, form) {
-  if (!browserInfo.browser) return [{ stop: true, text: T('需要安装 Chrome 或 Edge') }];
+  if (!browserInfo?.browser) return [{ stop: true, text: T('需要安装 Chrome 或 Edge') }];
   const out = [], limit = p.forms[form];
   if (info.coverMissing) out.push({ stop: true, text: T('封面图找不到了，请重新添加') });
   else if (limit.cover && !info.cover) out.push({ stop: true, text: T('长文必须有封面'), action: { label: T('添加封面'), run: pickCover } });
@@ -162,6 +171,10 @@ function problems(id) {
   return out;
 }
 
+function lastSent(id) {
+  return records.filter(r => r.platform === id).find(r => r.status !== 'failed');
+}
+
 // Where an article stands on a platform.
 function standing(id) {
   const all = records.filter(r => r.platform === id), sent = all.find(r => r.status !== 'failed');
@@ -186,33 +199,58 @@ function standing(id) {
   return out;
 }
 
-function platformRow(p) {
-  const name = fromServer(p.name), ready = wechatReady();
-  const found = problems(p.id), busy = sending.has(p.id);
-  const label = busy ? T('发送中…') : T('发到草稿箱');
-  const actions = el('div', { className: 'go' });
+function metric(label, value, kind = '', onClick = null, title = '') {
+  return el(onClick ? 'button' : 'span', {
+    className: 'pub-metric' + (kind ? ' ' + kind : ''),
+    ...(onClick ? { type: 'button', onclick: onClick } : {}),
+    ...(title ? { title } : {}),
+  }, label, ' ', el('b', { textContent: value }));
+}
+
+function boardRow(id, glyph, name, statusLabel, statusKind, bodyNodes) {
+  const isOpen = expanded.has(id);
+  const item = el('div', { className: 'pub-item' + (isOpen ? ' open' : '') });
+  item.dataset.platform = id;
+
+  const right = el('span', { className: 'pub-item-right ' + statusKind });
+  right.append(statusLabel);
+  right.insertAdjacentHTML('beforeend', icon('check'));
+
+  const head = el('button', { type: 'button', className: 'pub-item-head', ariaExpanded: String(isOpen) },
+    el('span', { className: 'pub-icon', textContent: glyph, dataset: { p: id } }),
+    el('div', { className: 'pub-item-main' }, el('div', { className: 'pub-item-name', textContent: name })),
+    right);
+  head.onclick = () => {
+    if (expanded.has(id)) expanded.delete(id);
+    else expanded.add(id);
+    drawBoardList();
+  };
+
+  const body = el('div', { className: 'pub-item-body', hidden: !isOpen }, ...bodyNodes);
+  item.append(head, body);
+  return item;
+}
+
+function wechatBoardRow(p) {
+  const ready = wechatReady(), found = problems(p.id), busy = sending.has(p.id);
+  const sent = lastSent(p.id);
+  const canSend = ready && !found.some(f => f.stop);
+  let statusLabel = canSend ? T('准备就绪') : T('查看方式');
+  let statusKind = canSend ? 'ready' : 'guide';
+  if (busy) { statusLabel = T('发送中…'); statusKind = 'ready'; }
+  else if (sent?.status === 'published') { statusLabel = T('已发布'); statusKind = 'sent'; }
+  else if (sent?.status === 'draft') { statusLabel = T('已进草稿箱'); statusKind = 'sent'; }
+
+  const body = [standing(p.id)];
   const titleText = effectiveTitle(p.id), titleLen = [...titleText].length;
   const customized = customTitles.has(p.id) && titleText !== (info.title || '').trim();
-  if (ready && !busy) {
-    actions.append(button(T('专用标题'), () => {
-      if (editingTitle.has(p.id) && !customized && titleLen <= TITLE_LIMIT) editingTitle.delete(p.id);
-      else editingTitle.add(p.id);
-      draw();
-      rows.querySelector(`.pub-row[data-platform="${p.id}"] .pub-custom input`)?.focus();
-    }, { className: 'link', title: T('为公众号单独设置短标题，不改原文件') }));
-  }
-  actions.append(ready
-    ? button(label, () => send(p, 'api'), { className: 'primary', disabled: busy || found.some(f => f.stop) })
-    : button(T('去设置'), openAccounts));
-  const row = el('div', { className: 'pub-row' },
-    el('div', { className: 'who' }, el('strong', { textContent: name }), standing(p.id)), actions);
-  row.dataset.platform = p.id;
+
   if (ready && (editingTitle.has(p.id) || customized || titleLen > TITLE_LIMIT)) {
     const count = el('span', { className: titleLen > TITLE_LIMIT ? 'over' : '', textContent: `${titleLen} / ${TITLE_LIMIT}` });
     const resetBtn = button(T('恢复'), () => {
       customTitles.delete(p.id);
       editingTitle.delete(p.id);
-      draw();
+      drawBoardList();
     }, { className: 'link', hidden: !customized });
     const input = el('input', {
       type: 'text',
@@ -230,36 +268,55 @@ function platformRow(p) {
       count.className = len > TITLE_LIMIT ? 'over' : '';
       resetBtn.hidden = !isCust;
     };
-    row.append(el('div', { className: 'pub-custom' },
+    body.push(el('div', { className: 'pub-custom' },
       el('div', { className: 'pub-custom-head' },
         el('span', { textContent: T('专用标题（不改原文件）') }),
         el('span', {}, resetBtn, ' ', count)),
       input));
   }
+
   for (const f of found) {
-    row.append(el('div', { className: 'note' + (!ready ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text }));
+    body.push(el('div', { className: 'note' + (!ready ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text }));
   }
   const s = said.get(p.id);
   if (s) {
-    const note = el('div', { className: 'note ' + s.kind, textContent: s.text, role: 'status' });
+    const note = el('div', { className: 'note box ' + s.kind, textContent: s.text, role: 'status' });
     if (s.url) note.append(' ', el('a', { href: s.url, target: '_blank', rel: 'noopener', textContent: T('打开公众号后台') }));
-    row.append(note);
+    body.push(note);
   }
-  return row;
+
+  const bar = el('div', { className: 'pub-item-bar' });
+  if (ready) {
+    bar.append(button(busy ? T('发送中…') : T('发到草稿箱'), () => send(p, 'api'), {
+      className: 'primary', disabled: busy || !canSend,
+    }));
+    if (!busy) {
+      bar.append(button(T('专用标题'), () => {
+        if (editingTitle.has(p.id) && !customized && titleLen <= TITLE_LIMIT) editingTitle.delete(p.id);
+        else editingTitle.add(p.id);
+        drawBoardList();
+        boardList.querySelector(`.pub-item[data-platform="${p.id}"] .pub-custom input`)?.focus();
+      }, { title: T('为公众号单独设置短标题，不改原文件') }));
+    }
+  } else {
+    bar.append(button(T('去设置'), openAccounts));
+  }
+  bar.append(button(T('复制到公众号'), () => { pubDlg.close(); $('#copy').click(); }));
+  body.push(bar);
+
+  return boardRow(p.id, p.glyph, p.name, statusLabel, statusKind, body);
 }
 
-function metric(label, value, kind = '', onClick = null, title = '') {
-  const node = el(onClick ? 'button' : 'span', {
-    className: 'pub-metric' + (kind ? ' ' + kind : ''),
-    ...(onClick ? { type: 'button', onclick: onClick } : {}),
-    ...(title ? { title } : {}),
-  }, label, ' ', el('b', { textContent: value }));
-  return node;
-}
-
-function socialCard(p) {
+function socialBoardRow(p) {
   const name = fromServer(p.name), form = activeForm(p), limit = p.forms[form], busy = sending.has(p.id);
-  const found = socialProblems(p, form);
+  const found = socialProblems(p, form), sent = lastSent(p.id);
+  const canSend = Boolean(browserInfo?.browser) && !found.some(f => f.stop);
+  let statusLabel = canSend ? T('准备就绪') : T('查看方式');
+  let statusKind = canSend ? 'ready' : 'guide';
+  if (busy) { statusLabel = T('发送中…'); statusKind = 'ready'; }
+  else if (sent?.status === 'published') { statusLabel = T('已发布'); statusKind = 'sent'; }
+  else if (sent?.status === 'filled') { statusLabel = T('已填进编辑器'); statusKind = 'sent'; }
+
   const titleText = effectiveTitle(p.id), titleLen = [...titleText].length;
   const customized = customTitles.has(p.id) && titleText !== (info.title || '').trim();
   const digestLen = [...digest.value.trim()].length;
@@ -270,15 +327,11 @@ function socialCard(p) {
         if (busy || f === form) return;
         pickedForm.set(p.id, f);
         said.delete(p.id);
-        drawSocial();
+        drawBoardList();
       }, { disabled: busy });
       b.setAttribute('aria-pressed', String(f === form));
       return b;
     }));
-
-  const head = el('div', { className: 'pub-card-head' },
-    el('div', { className: 'pub-card-who' }, el('strong', { textContent: name }), standing(p.id)),
-    seg);
 
   const titleBtn = metric(
     T('标题'), `${titleLen}/${limit.title}`,
@@ -286,8 +339,8 @@ function socialCard(p) {
     () => {
       if (editingTitle.has(p.id) && !customized && titleLen <= limit.title) editingTitle.delete(p.id);
       else editingTitle.add(p.id);
-      drawSocial();
-      socialCards.querySelector(`.pub-card[data-platform="${p.id}"] .pub-custom input`)?.focus();
+      drawBoardList();
+      boardList.querySelector(`.pub-item[data-platform="${p.id}"] .pub-custom input`)?.focus();
     },
     T('点此自定义该平台专用标题'),
   );
@@ -311,12 +364,12 @@ function socialCard(p) {
     metrics.append(metric(T('封面'), status[0], status[1], pickCover, T('添加封面')));
   }
 
-  const card = el('div', { className: 'pub-card' + (busy ? ' sending' : '') }, head, metrics);
-  card.dataset.platform = p.id;
+  const body = [
+    el('div', { className: 'pub-item-bar' }, standing(p.id), seg),
+    metrics,
+  ];
 
-  const showCustom = editingTitle.has(p.id) || customized || titleLen > limit.title;
   const notes = el('div', { className: 'pub-notes' });
-
   const renderNotes = list => {
     notes.replaceChildren();
     if (busy) {
@@ -332,12 +385,12 @@ function socialCard(p) {
     if (s) notes.append(el('div', { className: 'note box ' + s.kind, textContent: s.text, role: 'status' }));
   };
 
-  if (showCustom) {
+  if (editingTitle.has(p.id) || customized || titleLen > limit.title) {
     const count = el('span', { className: titleLen > limit.title ? 'over' : '', textContent: `${titleLen} / ${limit.title}` });
     const resetBtn = button(T('恢复'), () => {
       customTitles.delete(p.id);
       editingTitle.delete(p.id);
-      drawSocial();
+      drawBoardList();
     }, { className: 'link', hidden: !customized });
     const input = el('input', {
       type: 'text',
@@ -358,7 +411,7 @@ function socialCard(p) {
       resetBtn.hidden = !isCust;
       renderNotes(socialProblems(p, form));
     };
-    card.append(el('div', { className: 'pub-custom' },
+    body.push(el('div', { className: 'pub-custom' },
       el('div', { className: 'pub-custom-head' },
         el('span', { textContent: T('专用标题（不改原文件）') }),
         el('span', {}, resetBtn, ' ', count)),
@@ -366,29 +419,45 @@ function socialCard(p) {
   }
 
   renderNotes(found);
-  if (notes.childNodes.length || showCustom) card.append(notes);
+  if (notes.childNodes.length) body.push(notes);
 
-  const foot = el('div', { className: 'pub-card-foot' });
-  if (!browserInfo.browser) {
-    foot.append(button(T('去设置'), openAccounts, { className: 'setup' }));
+  const bar = el('div', { className: 'pub-item-bar' });
+  if (!browserInfo?.browser) {
+    bar.append(button(T('去设置'), openAccounts));
   } else {
     const label = busy ? T('发送中…') : form === 'note' ? T('填进图文') : T('填进长文');
-    foot.append(button(label, () => send(p, form), {
-      className: 'primary',
-      disabled: busy || found.some(f => f.stop),
-    }));
+    bar.append(button(label, () => send(p, form), { className: 'primary', disabled: busy || !canSend }));
   }
-  card.append(foot);
-  return card;
+  body.push(bar);
+
+  return boardRow(p.id, SOCIAL_GLYPHS[p.id] || name[0], name, statusLabel, statusKind, body);
 }
 
-function drawSocial() {
-  const list = browserInfo?.browserPlatforms || [];
-  socialSec.hidden = !list.length;
-  if (!list.length) return;
-  browserPill.textContent = browserInfo.browser || T('未检测到浏览器');
-  browserPill.className = 'pill ' + (browserInfo.browser ? 'ok' : 'bad');
-  socialCards.replaceChildren(...list.map(socialCard));
+function manualBoardRow(m) {
+  const sent = lastSent(m.id);
+  const statusLabel = sent?.status === 'published' ? T('已发布') : T('查看方式');
+  const statusKind = sent?.status === 'published' ? 'sent' : 'guide';
+  const body = [
+    el('div', { className: 'note', textContent: T('复制正文 Markdown 后，在平台编辑器里直接粘贴发布。') }),
+    el('div', { className: 'pub-item-bar' },
+      button(T('复制 Markdown'), async () => {
+        try {
+          await navigator.clipboard.writeText(app.editor.value);
+          toast(T('已复制到剪贴板'));
+        } catch { toast(T('复制失败')); }
+      }, { className: 'primary' }),
+      el('a', { href: m.url, target: '_blank', rel: 'noopener', textContent: m.openLabel })),
+  ];
+  return boardRow(m.id, m.glyph, m.name, statusLabel, statusKind, body);
+}
+
+function drawBoardList() {
+  const items = [
+    ...API_PLATFORMS.map(wechatBoardRow),
+    ...(browserInfo?.browserPlatforms || []).map(socialBoardRow),
+    ...MANUAL_PLATFORMS.map(manualBoardRow),
+  ];
+  boardList.replaceChildren(...items);
 }
 
 function drawCover() {
@@ -419,6 +488,14 @@ function drawCover() {
     about.append(ratios);
   }
   box.replaceChildren(face, about);
+
+  const dLen = [...digest.value.trim()].length;
+  prepState.textContent = info.coverMissing
+    ? T('封面丢失')
+    : shown
+      ? (dLen ? T`已设封面 · 摘要 ${dLen} 字` : T('已设封面'))
+      : T('待添加封面');
+  prepState.className = 'pub-prep-state' + (!shown ? ' warn' : '');
 }
 
 function readyTargets() {
@@ -452,16 +529,24 @@ function countDigest() {
   const count = $('#pubDigestCount');
   count.textContent = `${n} / ${DIGEST_LIMIT}`;
   count.classList.toggle('over', n > DIGEST_LIMIT);
-  if (info && browserInfo && !socialCards.contains(document.activeElement)) drawSocial();
+  if (info && browserInfo && !boardList.contains(document.activeElement)) {
+    drawCover();
+    drawBoardList();
+  }
 }
 digest.oninput = countDigest;
 
 function draw() {
+  heroTitle.textContent = info.title || T('无标题');
+  const postMeta = (app.allPosts || []).find(p => p.id === article?.id);
+  const st = postMeta?.stage || 'draft';
+  stageBadge.dataset.stage = st;
+  stageText.textContent = STAGE_NAMES[st] || STAGE_NAMES.draft;
+
   drawCover();
   const gone = info.missingImages;
   $('#pubMissing').textContent = gone.length ? T`有 ${gone.length} 张图片找不到，发出去会缺图：${gone.join(T('、'))}` : '';
-  rows.replaceChildren(...API_PLATFORMS.map(platformRow));
-  drawSocial();
+  drawBoardList();
   updateSendAll();
 }
 
@@ -479,6 +564,7 @@ async function send(p, channel) {
   const cur = article, name = fromServer(p.name);
   if (sending.has(p.id)) return;
   sending.add(p.id);
+  expanded.add(p.id);
   said.delete(p.id);
   draw();
   let result;
@@ -521,11 +607,13 @@ async function openPublish() {
     pickedForm.clear();
     customTitles.clear();
     editingTitle.clear();
+    expanded.clear();
   }
   article = app.current;
   try { await load(); } catch (err) { toast(err.message); return; }
   if (article !== app.current) return;
   digest.value = info.summary;
+  if (prepEl) prepEl.open = false;
   countDigest();
   if (!pubDlg.open) pubDlg.showModal();
 }
