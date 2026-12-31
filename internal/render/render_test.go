@@ -254,3 +254,90 @@ func TestWeChatDiagramKeepsArrowheads(t *testing.T) {
 		}
 	}
 }
+
+// WeChat's draft/add API mangles quoted font-family entities, inter-tag
+// newlines, relative em units, negative margins, raw <pre>, and bare list text.
+func TestWeChatDraftFormattingHardening(t *testing.T) {
+	r := New()
+	md := strings.Join([]string{
+		"# 主标题",
+		"",
+		"第一行",
+		"第二行",
+		"hello",
+		"world",
+		"",
+		"- [x] 已完成",
+		"- [ ] 未完成",
+		"",
+		"- 一级",
+		"  - 二级",
+		"",
+		"> 引用文字",
+		"",
+		"```go",
+		"func f() {",
+		"\treturn",
+		"}",
+		"```",
+		"",
+		"| 左 | 中 | 右 |",
+		"|:---|:---:|---:|",
+		"| a | b | c |",
+		"",
+		`![图](a.png "图注")`,
+		"",
+		"正文[^1]",
+		"",
+		"[^1]: 脚注说明",
+		"",
+	}, "\n")
+
+	styleAttrRe := regexp.MustCompile(`style="([^"]*)"`)
+	for _, th := range []string{"default", "serif", "clean"} {
+		res, err := r.Render(md, ProfileWeChat, th)
+		if err != nil {
+			t.Fatalf("theme %s: %v", th, err)
+		}
+		out := res.HTML
+		if strings.Contains(out, "\n") {
+			t.Errorf("theme %s: raw newline survived in WeChat HTML", th)
+		}
+		if strings.Contains(out, "<pre") {
+			t.Errorf("theme %s: <pre> should be rewritten to <section> for WeChat", th)
+		}
+		if strings.Contains(out, "color: #fff") {
+			t.Errorf("theme %s: chroma white whitespace span survived", th)
+		}
+		if strings.Contains(out, "footnote-backref") || strings.Contains(out, "↩") {
+			t.Errorf("theme %s: dead footnote backref survived", th)
+		}
+		if !strings.Contains(out, "第一行第二行") {
+			t.Errorf("theme %s: CJK soft break was not joined cleanly: %s", th, out)
+		}
+		if !strings.Contains(out, "hello world") {
+			t.Errorf("theme %s: Latin soft break was not joined with space: %s", th, out)
+		}
+		if !strings.Contains(out, "list-style-type: none") {
+			t.Errorf("theme %s: task list should suppress bullet marker", th)
+		}
+		if !strings.Contains(out, "text-align: center") || !strings.Contains(out, "text-align: right") {
+			t.Errorf("theme %s: table column alignment lost", th)
+		}
+		if !strings.Contains(out, `<section style="overflow-x: auto;`) {
+			t.Errorf("theme %s: table not wrapped in scrollable section", th)
+		}
+		for _, m := range styleAttrRe.FindAllStringSubmatch(out, -1) {
+			st := m[1]
+			if strings.Contains(st, "&#34;") || strings.Contains(st, "&#39;") {
+				t.Errorf("theme %s: escaped quote in style attribute: %q", th, st)
+			}
+			if strings.Contains(st, "background: none") || strings.Contains(st, "color: inherit") || strings.Contains(st, "border: 0") {
+				t.Errorf("theme %s: unnormalized CSS shorthand in style: %q", th, st)
+			}
+			if strings.Contains(st, "margin: -") {
+				t.Errorf("theme %s: negative margin survived: %q", th, st)
+			}
+		}
+	}
+}
