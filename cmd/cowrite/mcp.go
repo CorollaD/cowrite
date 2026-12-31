@@ -47,7 +47,7 @@ func runMCP(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = server.NewForMCP(cfg, ws, db, index.New(ws, db, log), log).
+	err = server.New(cfg, ws, db, index.New(ws, db, log), log).
 		ServeMCP(ctx, version, &mcp.StdioTransport{})
 	if errors.Is(err, context.Canceled) {
 		return nil

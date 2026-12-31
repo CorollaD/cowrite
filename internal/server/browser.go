@@ -26,8 +26,17 @@ type browserPublishRequest struct {
 	Title string `json:"title,omitempty"`
 }
 
+// handleBrowserStatus reports the local browser cowrite can drive and the
+// platforms published through it.
+func (s *Server) handleBrowserStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"browser":          browser.Name(),
+		"browserPlatforms": browser.Platforms,
+	})
+}
+
 // handlePublishBrowser fills a post into the platform's own editor, in a
-// browser that cowrite runs. No extension is involved.
+// browser that cowrite runs.
 func (s *Server) handlePublishBrowser(w http.ResponseWriter, r *http.Request) {
 	postID := chi.URLParam(r, "id")
 	p, err := s.db.GetPost(postID)

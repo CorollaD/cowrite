@@ -398,9 +398,8 @@
         <div class="pub-guide">
           <strong>按场景选发布方式（无需全配）：</strong>
           <ul>
-            <li><b>个人/未认证公众号</b>：直接用右上角「复制到公众号」，或安装下方浏览器扩展。</li>
-            <li><b>知乎 / 掘金</b>：安装一次浏览器扩展即可自动填入编辑器。</li>
-            <li><b>小红书 / 抖音</b>：免装扩展，直接驱动本机 Chrome / Edge 填入，首次登录记住状态。</li>
+            <li><b>个人/未认证公众号</b>：直接用右上角「复制到公众号」。</li>
+            <li><b>小红书 / 抖音</b>：直接驱动本机 Chrome / Edge 填入，首次登录记住状态。</li>
             <li><b>已认证公众号</b>：填入下方 AppID 和 AppSecret，一键直推公众号草稿箱。</li>
           </ul>
         </div>
@@ -427,16 +426,7 @@
         </div>
         <h3>小红书和抖音 <span id="browserState" class="pill">检查中…</span></h3>
         <div class="dlg-note">
-          不用装扩展。cowrite 会打开这台电脑上的 Chrome 或 Edge，用单独的一份资料，和你平时用的互不影响。第一次发送时在打开的窗口里登录，之后会记住。
-        </div>
-        <h3>浏览器扩展 <span id="bridgeState" class="pill">检查中…</span></h3>
-        <div class="dlg-note">
-          知乎、掘金用它把文章填进编辑器，公众号没有认证时也可以用。安装一次即可：<br>
-          1. Chrome 打开 <code>chrome://extensions</code>，开启「开发者模式」<br>
-          2. 「加载已解压的扩展程序」，选 cowrite 项目里的 <code>extension/</code> 目录（桌面客户端：菜单「帮助 → 打开浏览器扩展目录」）<br>
-          3. 点扩展图标，填端口 <code id="bridgePort"></code> 和下面这串配对码：
-          <input id="bridgeToken" readonly style="margin-top:6px;font-family:ui-monospace">
-          <br>配对码只在本机有效，用来阻止任意网页连上这个服务。
+          cowrite 会打开这台电脑上的 Chrome 或 Edge，用单独的一份资料，和你平时用的互不影响。第一次发送时在打开的窗口里登录，之后会记住。
         </div>
       </div>
 

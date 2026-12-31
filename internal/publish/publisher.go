@@ -9,9 +9,6 @@ type Channel string
 const (
 	// ChannelAPI uses a platform's official API.
 	ChannelAPI Channel = "api"
-	// ChannelExtension drives the platform's own editor through the
-	// companion browser extension, for platforms with no write API.
-	ChannelExtension Channel = "extension"
 )
 
 // Caps describes what a target accepts, so the UI can ask for what is

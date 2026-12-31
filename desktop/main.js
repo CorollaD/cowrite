@@ -15,9 +15,6 @@ const exe = process.platform === 'win32' ? 'cowrite.exe' : 'cowrite';
 const BINARY = app.isPackaged
   ? path.join(process.resourcesPath, 'server', exe)
   : path.join(__dirname, 'build', 'server', `${process.platform}-${process.arch}`, exe);
-const EXTENSION_DIR = app.isPackaged
-  ? path.join(process.resourcesPath, 'extension')
-  : path.join(__dirname, '..', 'extension');
 
 let settings, server, win;
 let quitting = false;   // quitting the app, not only closing the window
@@ -353,7 +350,6 @@ function buildMenu() {
     {
       role: 'help', label: T('帮助'),
       submenu: [
-        { label: T('打开浏览器扩展目录'), click: openPath(EXTENSION_DIR) },
         { label: T('打开日志目录'), click: openPath(path.join(workspace, '.cowrite', 'logs')) },
         { role: 'toggleDevTools', label: T('开发者工具') },
       ],

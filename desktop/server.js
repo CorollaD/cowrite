@@ -18,7 +18,7 @@ function portFree(port) {
 }
 
 // The port is kept stable where possible: the page's preferences are stored
-// per address, and the browser extension is paired with a port.
+// per address.
 async function pickPort(preferred) {
   for (let port = preferred; port < preferred + 50 && port <= 65535; port++) {
     if (await portFree(port)) return port;

@@ -50,8 +50,6 @@ async function main() {
   let output = '', exit = null;
   const app = spawn(command, [...args, `--user-data-dir=${data}`, `--remote-debugging-port=${DEBUG_PORT}`], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    // Keeps the pairing code out of the keyring.
-    env: { ...process.env, BRIDGE_PAIRING_API_KEY: 'ab'.repeat(24) },
   });
   for (const s of [app.stdout, app.stderr]) s.on('data', d => { output = (output + d).slice(-6000); });
   app.on('error', err => { exit = err.message; });

@@ -48,7 +48,6 @@ func TestEnglishIsComplete(t *testing.T) {
 			used[key] = where
 		}
 	})
-	extensionTexts(t, use)
 	pageTexts(t, use)
 	goTexts(t, use)
 	err := fs.WalkDir(builtinTemplates, "templates", func(p string, d fs.DirEntry, err error) error {
@@ -152,28 +151,6 @@ func templateKey(s string) (string, int) {
 		}
 	}
 	return key.String(), len(s)
-}
-
-// extensionTexts are the errors the browser extension reports, each platform
-// having its own name in the same sentences.
-func extensionTexts(t *testing.T, use func(key, where string)) {
-	t.Helper()
-	files, err := filepath.Glob("../../extension/platforms/*.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	quoted := regexp.MustCompile("Error\\((?:'([^']*)'|`([^`]*)`)\\)")
-	named := regexp.MustCompile(`(找不到|无法填入)(.+?)(的标题|的正文|正文)`)
-	for _, f := range append(files, "../../extension/background.js") {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range quoted.FindAllStringSubmatch(string(data), -1) {
-			key, _ := templateKey(m[1] + m[2])
-			use(named.ReplaceAllString(key, "$1{0}$3"), f)
-		}
-	}
 }
 
 func pageTexts(t *testing.T, use func(key, where string)) {

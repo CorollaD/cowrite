@@ -13,8 +13,6 @@ beforePack: ./scripts/build-server.js
 extraResources:
   - from: build/server/${platform}-${arch}
     to: server
-  - from: ../extension
-    to: extension
 artifactName: cowrite-desktop-${version}-${os}-${arch}.${ext}
 electronLanguages: [zh_CN, zh-CN, en, en-US]
 mac:
@@ -42,6 +40,6 @@ linux:
   synopsis: 本地运行的写作台
   # The deb is the one to recommend: an AppImage runs from a different
   # temporary directory each time, so other programs cannot refer to the
-  # server or the browser extension inside it.
+  # server inside it.
   target: [deb, AppImage]
   maintainer: CorollaD <CorollaD@users.noreply.github.com>

@@ -15,7 +15,6 @@ import (
 	"github.com/corollad/cowrite/internal/config"
 	"github.com/corollad/cowrite/internal/history"
 	"github.com/corollad/cowrite/internal/index"
-	"github.com/corollad/cowrite/internal/publish/bridge"
 	"github.com/corollad/cowrite/internal/publish/browser"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
@@ -42,7 +41,6 @@ type Server struct {
 	jobs     *jobRegistry
 	history  *history.History
 	events   *eventBus
-	bridge   *bridge.Bridge
 	browser  filler
 
 	tools     *toolset.Manager
@@ -56,15 +54,6 @@ type Server struct {
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
-	s := NewForMCP(cfg, ws, db, ix, log)
-	s.bridge = bridge.NewWithToken(pairingToken(s.secrets, log))
-	return s
-}
-
-// NewForMCP returns a server for ServeMCP only. It has no extension bridge,
-// so starting it does not touch the keyring, which may ask for permission
-// where nobody would see it.
-func NewForMCP(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
 	return newServer(cfg, ws, db, ix, log,
 		secret.New(filepath.Join(cfg.Workspace, ".cowrite")), toolsPath(cfg.Workspace))
 }
@@ -98,25 +87,6 @@ func newServer(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *ind
 	}
 }
 
-// secretBridgeToken names the stored pairing token.
-const secretBridgeToken = "bridge-pairing"
-
-// pairingToken returns the extension pairing token kept from an earlier
-// run, minting and storing one the first time. Keeping it means the
-// extension stays paired across restarts instead of asking for a new code
-// every time the app starts.
-func pairingToken(secrets *secret.Store, log *slog.Logger) string {
-	if t, err := secrets.Get(secretBridgeToken); err == nil && bridge.ValidToken(t) {
-		return t
-	}
-	t := bridge.NewToken()
-	if err := secrets.Set(secretBridgeToken, t); err != nil {
-		// Still usable for this run; the user re-pairs after a restart.
-		log.Warn("could not store extension pairing token", "err", err)
-	}
-	return t
-}
-
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
@@ -139,7 +109,6 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/posts/{id}/publishes", s.handleListPublishRecords)
 		r.Post("/posts/{id}/publishes/{record}/confirm", s.handleConfirmPublish)
 		r.Post("/posts/{id}/publish/wechat", s.handlePublishWeChat)
-		r.Post("/posts/{id}/publish/extension", s.handlePublishExtension)
 		r.Post("/posts/{id}/publish/browser", s.handlePublishBrowser)
 		r.Get("/posts/{id}/versions/{versionId}", s.handleGetVersion)
 		r.Post("/posts/{id}/versions/{versionId}/restore", s.handleRestoreVersion)
@@ -200,7 +169,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/config", s.handleGetPublishConfig)
 			r.Put("/config", s.handleSavePublishConfig)
 			r.Post("/wechat/validate", s.handleValidateWeChat)
-			r.Get("/bridge", s.handleBridgeStatus)
+			r.Get("/browser", s.handleBrowserStatus)
 		})
 		r.Route("/voice", func(r chi.Router) {
 			r.Get("/config", s.handleGetVoiceConfig)
@@ -222,10 +191,6 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		})
 	})
-
-	// The extension connects here; the handler checks its origin and a
-	// pairing token before accepting anything.
-	r.Get("/api/bridge", s.bridge.Handler())
 
 	r.Handle("/*", s.staticHandler())
 	return r

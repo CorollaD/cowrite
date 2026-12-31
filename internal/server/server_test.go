@@ -17,7 +17,6 @@ import (
 
 	"github.com/corollad/cowrite/internal/config"
 	"github.com/corollad/cowrite/internal/index"
-	"github.com/corollad/cowrite/internal/publish/bridge"
 	"github.com/corollad/cowrite/internal/render"
 	"github.com/corollad/cowrite/internal/secret"
 	"github.com/corollad/cowrite/internal/store"
@@ -55,7 +54,6 @@ func newTestEnvAt(t *testing.T, dir string) *testEnv {
 	cfg := config.Config{Host: "127.0.0.1", Port: 8080, Workspace: dir}
 	srv := newServer(cfg, ws, db, index.New(ws, db, log), log,
 		secret.NewFileOnly(filepath.Join(dir, ".cowrite")), filepath.Join(dir, ".cowrite", "mcp.json"))
-	srv.bridge = bridge.NewWithToken(pairingToken(srv.secrets, log))
 	t.Cleanup(srv.tools.Close)
 	return &testEnv{t: t, srv: srv, h: srv.Handler(), ws: ws, dir: dir}
 }
@@ -396,22 +394,6 @@ func TestJobRegistryExpiry(t *testing.T) {
 	}
 	if r.size() != 0 {
 		t.Errorf("%d jobs left", r.size())
-	}
-}
-
-// ---- bridge pairing -------------------------------------------------------
-
-func TestPairingTokenSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
-	first := newTestEnvAt(t, dir).srv.bridge.Token()
-	second := newTestEnvAt(t, dir).srv.bridge.Token()
-	if first == "" || first != second {
-		t.Errorf("token changed across restart: %q -> %q", first, second)
-	}
-
-	rec := newTestEnvAt(t, dir).do("GET", "/api/publish/bridge", nil, nil)
-	if got := decode[map[string]any](t, rec)["token"]; got != first {
-		t.Errorf("status reports token %v, want %q", got, first)
 	}
 }
 

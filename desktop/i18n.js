@@ -57,7 +57,6 @@ const en = {
   '全屏': 'Full Screen',
   '窗口': 'Window',
   '帮助': 'Help',
-  '打开浏览器扩展目录': 'Open Browser Extension Folder',
   '打开日志目录': 'Open Logs Folder',
   '开发者工具': 'Developer Tools',
   '写作服务意外停止': 'The writing service stopped unexpectedly',

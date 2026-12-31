@@ -1,5 +1,5 @@
 // Package browser fills articles into platform editors by driving a Chrome
-// or Edge already installed on this computer, with no extension to install.
+// or Edge already installed on this computer.
 //
 // The browser runs with a profile of cowrite's own, so it shares nothing
 // with the user's everyday one: they sign in to a platform there once, and
