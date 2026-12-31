@@ -24,11 +24,40 @@ async function attempt(fn) {
 widthHandle($('#sideResize'), { key: 'cw.side', name: '--side', min: 200, max: () => 480 });
 toggleSetting($('#sideToggle'), 'cw.noside', 'noside', false);
 $('#sideCollapse')?.addEventListener('click', () => $('#sideToggle').click());
+
+const sidebarEl = $('#sidebar');
 $('#sideSearchBtn')?.addEventListener('click', () => {
-  $('#search')?.focus();
-  $('#search')?.select();
+  const open = !sidebarEl.classList.contains('search-open');
+  if (open) {
+    sidebarEl.classList.add('search-open');
+    app.searchEl.focus();
+    app.searchEl.select();
+  } else {
+    if (app.searchEl.value) {
+      app.searchEl.value = '';
+      app.refreshList();
+    }
+    if (app.listView === 'tree') sidebarEl.classList.remove('search-open');
+  }
 });
+app.searchEl.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.isComposing) return;
+  if (app.searchEl.value) {
+    e.preventDefault();
+    app.searchEl.value = '';
+    app.refreshList();
+  } else if (app.listView === 'tree') {
+    sidebarEl.classList.remove('search-open');
+    app.searchEl.blur();
+  }
+});
+
 $('#footJump')?.addEventListener('click', palette);
+if (!/Mac/.test(navigator.platform)) {
+  const k = $('#footJumpKey'), ico = $('#footJump .ico');
+  if (k) k.textContent = 'Ctrl K';
+  if (ico) ico.style.display = 'none';
+}
 
 const partnerToggle = $('#partnerToggle');
 if (partnerToggle) {
@@ -640,11 +669,13 @@ listEl.addEventListener('contextmenu', e => {
 // Dragging: onto a row puts it in there, a page taking it as a subpage;
 // onto the edge between two rows puts it at that place.
 let dragged = null;
+const sideTrashDrop = $('#sideTrashDrop');
 listEl.addEventListener('dragstart', e => {
   const row = e.target.closest?.('.item[data-key], .dir');
   if (!row) { dragged = null; return; }
   const { key, dir = POSTS_ROOT, name = nameOf(key) } = row.dataset;
   dragged = { key, dir, name, section: app.isSection(key), outside: !inPosts(dir), ...(row.dataset.id ? { post: post(row.dataset.id) } : { folder: row.dataset.path }) };
+  if (sideTrashDrop) sideTrashDrop.hidden = false;
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', '');
 });
@@ -701,20 +732,27 @@ listEl.addEventListener('drop', e => {
   } else if (to.apart) toast(T('「我的文章」和打开的文件夹之间不能直接移动'));
   else put(what, to.dir, to.spot);
 });
-listEl.addEventListener('dragend', () => { dragged = null; markDrop(null); });
-const bin = $('#trashBtn');
-bin.addEventListener('dragover', e => {
-  if (!dragged) return;
-  e.preventDefault();
-  bin.classList.add('drop-into');
+listEl.addEventListener('dragend', () => {
+  dragged = null;
+  markDrop(null);
+  if (sideTrashDrop) sideTrashDrop.hidden = true;
 });
-for (const ev of ['dragleave', 'drop']) bin.addEventListener(ev, () => bin.classList.remove('drop-into'));
-bin.addEventListener('drop', e => {
-  if (!dragged) return;
-  e.preventDefault();
-  if (dragged.post) app.deletePost(dragged.post);
-  else app.deleteFolder(dragged.folder, dragged.name);
-});
+for (const bin of [$('#trashBtn'), sideTrashDrop].filter(Boolean)) {
+  bin.addEventListener('dragover', e => {
+    if (!dragged) return;
+    e.preventDefault();
+    bin.classList.add('drop-into');
+  });
+  for (const ev of ['dragleave', 'drop']) bin.addEventListener(ev, () => bin.classList.remove('drop-into'));
+  bin.addEventListener('drop', e => {
+    if (!dragged) return;
+    e.preventDefault();
+    const what = dragged;
+    if (sideTrashDrop) sideTrashDrop.hidden = true;
+    if (what.post) app.deletePost(what.post);
+    else app.deleteFolder(what.folder, what.name);
+  });
+}
 
 // ---- 模板 ---------------------------------------------------------------
 
@@ -1328,20 +1366,20 @@ app.setSummaryAccept({ label: T('存为摘要'), run: summary => saveProps({ sum
 
 hooks.addEventListener('opened', loadProps);
 hooks.addEventListener('left', loadProps);
-toggleSetting($('#propsToggle'), 'cw.props', 'props', true);
+toggleSetting($('#propsToggle'), 'cw.props', 'props', false);
 
 // ---- 发布看板 -----------------------------------------------------------
 
 const boardDlg = $('#boardDialog');
-const STAGES = [['draft', T('草稿')], ['ready', T('待发布')], ['sent', T('待确认')], ['published', T('已发布')]];
+export const STAGES = [['draft', T('草稿')], ['ready', T('待发布')], ['sent', T('待确认')], ['published', T('已发布')]];
 
-async function showBoard() {
+export async function showBoard() {
   await app.refreshList();
   drawBoard();
   if (!boardDlg.open) boardDlg.showModal();
 }
 
-async function setStage(p, stage) {
+export async function setStage(p, stage) {
   if (!p || p.stage === stage) return;
   await attempt(() => api('PUT', `/posts/${p.id}/mark`, { stage }));
   await app.refreshList();

@@ -692,6 +692,7 @@ function applyListView(view) {
   listView = view;
   localStorage.setItem('cw.list', view);
   document.body.classList.toggle('tree', view === 'tree');
+  if (view === 'recent') $('#sidebar')?.classList.add('search-open');
   for (const b of document.querySelectorAll('#listView button')) {
     b.setAttribute('aria-pressed', b.dataset.view === view);
   }
@@ -1206,8 +1207,10 @@ async function newPost(dir = '', template = '') {
 
 $('#new').onclick = $('#newInBar').onclick = $('#emptyNew').onclick = () => newPost();
 
+document.body.classList.toggle('solo', (localStorage.getItem('cw.solo') ?? '1') !== '0');
 $('#toggle').onclick = () => {
-  document.body.classList.toggle('solo');
+  const solo = document.body.classList.toggle('solo');
+  localStorage.setItem('cw.solo', solo ? '1' : '0');
   renderPreview();
 };
 
@@ -4488,7 +4491,7 @@ export {
   $, api, ask, askInput, confirmPublish, PLATFORMS, toast, hooks, editor, richEl, listEl, previewEl, searchEl,
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
-  rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, togglePalette, closePalettes,
+  rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, cursorScope, richSelectionMarkdown, togglePalette, closePalettes,
   insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, providers, listView, POSTS_ROOT, theme, settingsSavers,
 };

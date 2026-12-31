@@ -62,6 +62,7 @@
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></symbol>
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-cmd" viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></symbol>
   </svg>
 
   <header id="topBar">
@@ -87,8 +88,8 @@
   <div id="shell">
   <aside id="sidebar">
     <header class="side-bar">
-      <button id="sideCollapse" class="icon" title="收起侧栏"><svg class="ico"><use href="#i-side"/></svg></button>
-      <button id="sideSearchBtn" class="icon" title="搜索全部文章…"><svg class="ico"><use href="#i-search"/></svg></button>
+      <button id="sideCollapse" class="icon" type="button" title="收起侧栏"><svg class="ico"><use href="#i-side"/></svg></button>
+      <button id="sideSearchBtn" class="icon" type="button" title="搜索全部文章…"><svg class="ico"><use href="#i-search"/></svg></button>
       <button id="add" class="icon" title="打开或导入文件"><svg class="ico"><use href="#i-folder"/></svg></button>
       <button id="new" class="icon" title="新建文章"><svg class="ico"><use href="#i-plus"/></svg></button>
     </header>
@@ -112,6 +113,9 @@
         <span class="ws-name">我的工作区</span>
       </button>
       <button id="wsMore" class="icon" type="button" popovertarget="wsMenu" title="更多操作"><svg class="ico"><use href="#i-more"/></svg></button>
+      <div id="sideTrashDrop" class="side-trash-drop" hidden>
+        <svg class="ico"><use href="#i-trash"/></svg><span>移到回收站</span>
+      </div>
       <a id="updateBadge" target="_blank" rel="noopener" hidden></a>
     </footer>
     <div id="wsMenu" class="menu" popover>
@@ -121,7 +125,7 @@
       <hr>
       <button id="aiSettings" title="AI、语音、Skill、MCP 和发布设置（⌘,）"><svg class="ico"><use href="#i-sliders"/></svg>设置</button>
       <div class="ws-local-note">
-        <svg class="ico"><use href="#i-shield"/></svg>
+        <span class="ws-shield"><svg class="ico"><use href="#i-shield"/></svg></span>
         <div><strong>稿件留在本机</strong><span>普通 Markdown 文件</span></div>
       </div>
     </div>
@@ -270,7 +274,7 @@
     </div>
     <footer id="foot">
       <button id="footJump" class="foot-jump" type="button" title="快速跳转">
-        <kbd>⌘K</kbd><span>快速跳转</span>
+        <svg class="ico"><use href="#i-cmd"/></svg><kbd id="footJumpKey">K</kbd><span>快速跳转</span>
       </button>
       <label class="foot-mode">
         <select id="footMode" aria-label="写作模式">
@@ -299,6 +303,7 @@
     <div id="partnerMenu" class="menu" popover>
       <button id="partnerCfg" type="button"><svg class="ico"><use href="#i-sliders"/></svg>AI 与模型设置…</button>
       <button id="partnerAskDlg" type="button"><svg class="ico"><use href="#i-spark"/></svg>打开浮窗对话…</button>
+      <button id="partnerTitleCmd" type="button"><svg class="ico"><use href="#i-heading"/></svg>起标题</button>
       <hr>
       <button id="partnerHide" type="button"><svg class="ico"><use href="#i-side"/></svg>收起写作搭档</button>
     </div>
@@ -312,7 +317,7 @@
           <svg class="ico"><use href="#i-arrow-right"/></svg><span>接着往下写</span>
         </button>
         <button class="partner-act" type="button" data-partner-cmd="summary">
-          <svg class="ico"><use href="#i-file"/></svg><span>总结摘要</span>
+          <svg class="ico"><use href="#i-file"/></svg><span>总结成摘要</span>
         </button>
       </div>
       <div id="partnerSuggestion" class="partner-suggest" hidden>
@@ -334,13 +339,17 @@
       </div>
       <div id="partnerEmptyHint" class="partner-hint-card">
         <div class="partner-suggest-head"><span>建议</span></div>
-        <p>选中一段文字，或直接点击上方快捷操作，写作搭档会先给出修改建议，确认后再写入正文。</p>
+        <p>可以从一个具体的春日细节开始，让读者先看见，再感受到。</p>
       </div>
     </div>
     <div class="partner-foot">
       <div class="partner-input-wrap">
-        <textarea id="partnerPrompt" rows="2" placeholder="问问写作搭档…" aria-label="问问写作搭档"></textarea>
+        <textarea id="partnerPrompt" rows="1" placeholder="问问写作搭档…" aria-label="问问写作搭档"></textarea>
         <button id="partnerSend" class="icon partner-send" type="button" title="发送"><svg class="ico"><use href="#i-send"/></svg></button>
+      </div>
+      <div class="partner-local-card">
+        <span class="ws-shield"><svg class="ico"><use href="#i-shield"/></svg></span>
+        <div><strong>稿件留在本机</strong><span>普通 Markdown 文件</span></div>
       </div>
     </div>
   </aside>
@@ -630,7 +639,9 @@
     <div class="dlg-body pub-board">
       <div class="pub-board-top">
         <span class="pub-eyebrow">发布看板</span>
-        <span id="pubStageBadge" class="pub-stage-badge"><i class="dot"></i><span id="pubStageText">草稿</span></span>
+        <button id="pubStageBadge" class="pub-stage-badge" type="button" title="切换发布阶段">
+          <i class="dot"></i><span id="pubStageText">草稿</span>
+        </button>
       </div>
       <div class="pub-hero">
         <h2 id="pubHeroTitle">发布</h2>
@@ -651,14 +662,6 @@
       </details>
       <div id="pubMissing" role="status"></div>
       <div id="pubBoardList" class="pub-list"></div>
-      <div id="pubPlatforms" hidden></div>
-      <section id="pubSocial" hidden>
-        <div class="pub-sec-head">
-          <h3>小红书和抖音</h3>
-          <span id="pubBrowserPill" class="pill"></span>
-        </div>
-        <div id="pubSocialCards"></div>
-      </section>
       <div class="pub-board-foot">
         <div class="pub-trust">
           <svg class="ico"><use href="#i-shield"/></svg>
@@ -667,7 +670,7 @@
         <div class="pub-foot-acts">
           <button id="pubAccounts" type="button">账号设置</button>
           <button id="pubSendAll" type="button" class="primary" hidden>一键发往全部就绪平台</button>
-          <button id="pubClose" type="button">关闭</button>
+          <button id="pubClose" type="button" autofocus>关闭</button>
         </div>
       </div>
     </div>

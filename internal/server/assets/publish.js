@@ -3,8 +3,8 @@
 
 import * as app from './app.js';
 import { T, fromServer, locale } from './i18n.js';
-import { coverURL, pickCover, saveProps, uploadCover } from './library.js';
-import { el, icon } from './ui.js';
+import { STAGES, coverURL, pickCover, saveProps, setStage, showBoard, uploadCover } from './library.js';
+import { el, icon, showMenu } from './ui.js';
 
 const { $, api, confirmPublish, hooks, toast } = app;
 
@@ -216,10 +216,14 @@ function boardRow(id, glyph, name, statusLabel, statusKind, bodyNodes) {
   right.append(statusLabel);
   right.insertAdjacentHTML('beforeend', icon('check'));
 
-  const head = el('button', { type: 'button', className: 'pub-item-head', ariaExpanded: String(isOpen) },
-    el('span', { className: 'pub-icon', textContent: glyph, dataset: { p: id } }),
+  const glyphEl = el('span', { className: 'pub-icon', textContent: glyph });
+  glyphEl.dataset.p = id;
+
+  const head = el('button', { type: 'button', className: 'pub-item-head' },
+    glyphEl,
     el('div', { className: 'pub-item-main' }, el('div', { className: 'pub-item-name', textContent: name })),
     right);
+  head.setAttribute('aria-expanded', String(isOpen));
   head.onclick = () => {
     if (expanded.has(id)) expanded.delete(id);
     else expanded.add(id);
@@ -276,7 +280,11 @@ function wechatBoardRow(p) {
   }
 
   for (const f of found) {
-    body.push(el('div', { className: 'note' + (!ready ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text }));
+    const line = el('div', { className: 'note' + (!ready ? '' : f.stop ? ' stop' : ' warn'), textContent: f.text });
+    if (ready && !info.cover && f.stop) {
+      line.append(' ', button(T('添加封面'), pickCover, { className: 'link' }));
+    }
+    body.push(line);
   }
   const s = said.get(p.id);
   if (s) {
@@ -321,7 +329,7 @@ function socialBoardRow(p) {
   const customized = customTitles.has(p.id) && titleText !== (info.title || '').trim();
   const digestLen = [...digest.value.trim()].length;
 
-  const seg = el('div', { className: 'pub-seg', role: 'group', ariaLabel: T('发布方式') },
+  const seg = el('div', { className: 'pub-seg', role: 'group' },
     ...[['note', T('图文')], ['article', T('长文')]].map(([f, label]) => {
       const b = button(label, () => {
         if (busy || f === form) return;
@@ -332,6 +340,7 @@ function socialBoardRow(p) {
       b.setAttribute('aria-pressed', String(f === form));
       return b;
     }));
+  seg.setAttribute('aria-label', T('发布方式'));
 
   const titleBtn = metric(
     T('标题'), `${titleLen}/${limit.title}`,
@@ -442,6 +451,7 @@ function manualBoardRow(m) {
     el('div', { className: 'pub-item-bar' },
       button(T('复制 Markdown'), async () => {
         try {
+          await app.syncRichToEditor();
           await navigator.clipboard.writeText(app.editor.value);
           toast(T('已复制到剪贴板'));
         } catch { toast(T('复制失败')); }
@@ -458,6 +468,7 @@ function drawBoardList() {
     ...MANUAL_PLATFORMS.map(manualBoardRow),
   ];
   boardList.replaceChildren(...items);
+  updateSendAll();
 }
 
 function drawCover() {
@@ -547,7 +558,6 @@ function draw() {
   const gone = info.missingImages;
   $('#pubMissing').textContent = gone.length ? T`有 ${gone.length} 张图片找不到，发出去会缺图：${gone.join(T('、'))}` : '';
   drawBoardList();
-  updateSendAll();
 }
 
 // The summary is kept with the article. Saved on the way out rather than
@@ -613,7 +623,7 @@ async function openPublish() {
   try { await load(); } catch (err) { toast(err.message); return; }
   if (article !== app.current) return;
   digest.value = info.summary;
-  if (prepEl) prepEl.open = false;
+  if (prepEl) prepEl.open = Boolean(info.coverMissing);
   countDigest();
   if (!pubDlg.open) pubDlg.showModal();
 }
@@ -624,6 +634,20 @@ function openAccounts() {
   settingsDlg.addEventListener('close', openPublish, { once: true });
   app.openSettings('publish');
 }
+
+stageBadge.onclick = e => {
+  const postMeta = (app.allPosts || []).find(p => p.id === article?.id);
+  if (!postMeta) return;
+  showMenu(e.currentTarget.getBoundingClientRect(), [
+    ...STAGES.map(([s, label]) => ({
+      label: (postMeta.stage === s ? '✓ ' : '') + label,
+      icon: 'board',
+      run: async () => { await setStage(postMeta, s); draw(); },
+    })),
+    null,
+    { label: T('查看全部文章看板…'), icon: 'board', run: () => { pubDlg.close(); showBoard(); } },
+  ]);
+};
 
 $('#pub').onclick = () => { said.clear(); openPublish(); };
 sendAllBtn.onclick = async () => {
@@ -640,6 +664,7 @@ sendAllBtn.onclick = async () => {
 };
 $('#pubAccounts').onclick = openAccounts;
 $('#pubClose').onclick = () => pubDlg.close();
+pubDlg.addEventListener('click', e => { if (e.target === pubDlg && !sending.size) pubDlg.close(); });
 pubDlg.addEventListener('close', saveDigest);
 hooks.addEventListener('props', () => { if (pubDlg.open) reload(); });
 

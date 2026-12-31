@@ -32,19 +32,22 @@ export function place(node, rect, { above = false, gap = 6 } = {}) {
   node.style.top = top + 'px';
 }
 
-// The toolbar's menus open under their buttons.
+// The toolbar's menus open under (or over) their buttons.
 for (const menu of document.querySelectorAll('.menu[popover]')) {
-  const btn = $(`[popovertarget="${menu.id}"]`);
-  if (!btn) continue;
+  const btns = [...document.querySelectorAll(`[popovertarget="${menu.id}"]`)];
+  if (!btns.length) continue;
+  let trigger = btns[0];
+  for (const b of btns) b.addEventListener('pointerdown', () => { trigger = b; });
   menu.addEventListener('toggle', e => {
-    btn.classList.toggle('on', e.newState === 'open');
+    for (const b of btns) b.classList.toggle('on', e.newState === 'open' && b === trigger);
     if (e.newState !== 'open') return;
-    const r = btn.getBoundingClientRect();
-    place(menu, { left: r.right - menu.offsetWidth, top: r.top, bottom: r.bottom });
+    const r = trigger.getBoundingClientRect();
+    const left = r.left < innerWidth / 2 ? r.left : r.right - menu.offsetWidth;
+    place(menu, { left, top: r.top, bottom: r.bottom }, { above: r.top > innerHeight * 0.65 });
   });
   menu.addEventListener('click', e => {
     const b = e.target.closest('button');
-    if (b && !b.classList.contains('check')) menu.hidePopover();
+    if (b && !b.classList.contains('check') && menu.matches(':popover-open')) menu.hidePopover();
   });
 }
 

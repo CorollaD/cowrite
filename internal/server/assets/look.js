@@ -73,6 +73,7 @@ function apply() {
   app.dropInherited();
   root.dataset.skin = look.skin;
   setVar('--write-font', familyOf(look.font));
+  setVar('--heading-font', look.font === 'sans' || look.font === 'song' ? '' : familyOf(look.font));
   setVar('--ui-font', familyOf(look.ui));
   setVar('--leading', look.leading);
   document.body.style.setProperty('--scale', look.size / 16);

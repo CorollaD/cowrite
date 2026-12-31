@@ -48,7 +48,7 @@ function createWindow() {
     ...visibleBounds(),
     minWidth: 760, minHeight: 480,
     title: 'cowrite',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#fcfbf8',
     show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
