@@ -30,7 +30,14 @@ jobs:
             echo "Run 'make fmt' on:"; echo "$unformatted"; exit 1
           fi
       - run: go vet ./...
-      - run: go test -race ./...
+      - if: runner.os != 'Windows'
+        run: go test -race ./...
+      - name: go test -race ./... (with the speech recognition DLLs)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          export SHERPA_DLLS="$(go list -m -f '{{.Dir}}' github.com/k2-fsa/sherpa-onnx-go-windows)/lib/x86_64-pc-windows-gnu"
+          go test -race -exec "bash $(cygpath -m "$PWD")/.github/with-sherpa-dlls.sh" ./...
       - name: cross-compile
         if: runner.os == 'Linux'
         run: |

@@ -30,7 +30,7 @@ var wechatCSSAllowlist = map[string]bool{
 	"border-bottom": true, "border-left": true, "border-radius": true,
 	"border-collapse": true, "border-color": true, "border-width": true,
 	"border-style": true,
-	"max-width": true, "min-width": true, "width": true,
+	"max-width":    true, "min-width": true, "width": true,
 	"max-height": true, "min-height": true, "height": true,
 	"overflow-x": true, "word-break": true, "word-wrap": true,
 	"overflow-wrap": true, "white-space": true,
