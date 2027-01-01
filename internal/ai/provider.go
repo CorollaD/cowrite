@@ -68,6 +68,9 @@ type Request struct {
 	// model is told; failures are told to it as text too.
 	Tools    []Tool
 	CallTool func(ctx context.Context, name, args string) string
+	// MaxRounds is how often it may call tools; 0 is for looking things
+	// up while writing.
+	MaxRounds int
 }
 
 // Tool describes a function the model may call.
@@ -295,8 +298,12 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 			}
 		}
 
+		rounds := req.MaxRounds
+		if rounds == 0 {
+			rounds = maxToolRounds
+		}
 		for round := 0; ; round++ {
-			if len(req.Tools) > 0 && round == maxToolRounds {
+			if len(req.Tools) > 0 && round == rounds {
 				params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{
 					OfAuto: openai.String("none"),
 				}
@@ -313,7 +320,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 				send(Delta{Err: err})
 				return
 			}
-			if len(calls) == 0 || req.CallTool == nil || round >= maxToolRounds {
+			if len(calls) == 0 || req.CallTool == nil || round >= rounds {
 				send(Delta{Done: true})
 				return
 			}

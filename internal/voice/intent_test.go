@@ -18,6 +18,10 @@ func TestParseIntent(t *testing.T) {
 		"切换到 Markdown 模式": {Action: "markdown"},
 		"Undo.":           {Action: "undo"},
 
+		"确认。":   {Action: "confirm"},
+		"退出":    {Action: "exit"},
+		"关闭窗口。": {Action: "close"},
+
 		// The model's own commands.
 		"润色":                {Action: "polish"},
 		"帮我润色一下这段。":         {Action: "polish"},

@@ -140,7 +140,14 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 :root.mac-app #topBar :is(button, a, input, select, #status.warn) { -webkit-app-region: no-drag; }
 :root.mac-app:not(.mac-fs) #topBar .top-left { padding-left: 70px; }
 /* Windows and Linux keep a native OS title bar that already names the app. */
-:root.desktop-app:not(.mac-app) .top-brand { visibility: hidden; }
+:root.desktop-app:not(.mac-app) .top-brand { display: none; }
+.top-centre { display: flex; align-items: center; gap: 12px; }
+#voiceWake {
+  width: 30px; height: 30px; padding: 0; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid var(--line); background: var(--tint); color: var(--accent);
+}
+#voiceWake:hover { border-color: var(--accent); }
+#voiceWake.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .top-left { display: flex; align-items: center; gap: 2px; min-width: 0; }
 body:not(.editing) #topBar :is(#undo, #redo) { opacity: 0; pointer-events: none; }
 .top-brand {
@@ -1022,6 +1029,37 @@ button.pcard {
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.show.acts { pointer-events: auto; }
+body.voice-on #toast { bottom: 122px; }
+
+/* ---- Voice session ------------------------------------------------ */
+
+#voiceBar {
+  position: fixed; inset: auto auto 50px 50%; margin: 0; transform: translateX(-50%);
+  width: max-content; min-width: min(340px, 92vw); max-width: min(620px, 92vw);
+  padding: 9px 10px 9px 16px; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow-lg);
+  font-size: 13.5px; line-height: 1.5; text-align: start;
+}
+#voiceBar:popover-open { display: flex; align-items: center; gap: 12px; }
+.voice-level { display: flex; align-items: center; gap: 3px; height: 20px; flex: none; }
+.voice-level i {
+  width: 3px; height: 20px; border-radius: 2px; background: var(--muted);
+  transform: scaleY(calc(.2 + .5 * var(--level, 0))); transition: transform .09s linear;
+}
+.voice-level i:nth-child(2), .voice-level i:nth-child(3) { transform: scaleY(calc(.2 + .8 * var(--level, 0))); }
+#voiceBar.hearing .voice-level i { background: var(--accent); }
+.voice-text { flex: 1; min-width: 0; display: grid; }
+#voiceHeard, #voiceStep { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#voiceHeard:empty, #voiceStep:empty { display: none; }
+#voiceStep { color: var(--muted); font-size: 12.5px; white-space: normal; max-height: 4.5em; overflow-y: auto; }
+#voiceBar button { flex: none; height: 28px; padding: 0 11px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; }
+#voiceBar button:hover { background: var(--hover); color: var(--text); }
+#voiceBar #voiceStop { background: var(--red-tint); color: var(--red); font-weight: 600; }
+/* What is about to be used, and what was just written. */
+.voice-target { outline: 3px solid var(--accent) !important; outline-offset: 2px; }
+::highlight(voiced) { background-color: color-mix(in srgb, #ffd54a 38%, transparent); }
+.cm-voiced { background-color: color-mix(in srgb, #ffd54a 30%, transparent); }
+
 #toast button { height: 24px; margin: -4px -8px -4px 10px; padding: 0 8px; border-radius: 4px; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; background: none; }
 #nameBox { padding: 4px; }
 #nameBox input {

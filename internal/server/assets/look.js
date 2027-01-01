@@ -197,7 +197,7 @@ if (quickFont) {
 
 // A button that shows what it stands for: a skin, and text in a font.
 function card(name, style) {
-  const b = el('button', { type: 'button', className: 'look-card' }, el('b', { textContent: T('永') }), el('span', { textContent: name }));
+  const b = el('button', { type: 'button', className: 'look-card' }, el('b', { textContent: T('永'), ariaHidden: 'true' }), el('span', { textContent: name }));
   b.dataset.skin = style.skin;
   if (style.font) b.firstChild.style.fontFamily = familyOf(style.font) || 'inherit';
   b.onclick = () => change(style);

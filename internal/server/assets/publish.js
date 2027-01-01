@@ -216,7 +216,7 @@ function boardRow(id, glyph, name, statusLabel, statusKind, bodyNodes) {
   right.append(statusLabel);
   right.insertAdjacentHTML('beforeend', icon('check'));
 
-  const glyphEl = el('span', { className: 'pub-icon', textContent: glyph });
+  const glyphEl = el('span', { className: 'pub-icon', textContent: glyph, ariaHidden: 'true' });
   glyphEl.dataset.p = id;
 
   const head = el('button', { type: 'button', className: 'pub-item-head' },
@@ -479,7 +479,7 @@ function drawCover() {
   else face.innerHTML = icon('image');
   const acts = el('div', { className: 'acts' },
     button(T('素材库 / 做封面'), pickCover),
-    button(T('本地上传'), uploadCover));
+    button(T('本地上传'), uploadCover, { className: 'picks-file' }));
   if (info.firstImage && info.firstImage !== info.cover) {
     let path = info.firstImage;
     try { path = decodeURIComponent(path); } catch { /* a percent sign of its own */ }

@@ -101,6 +101,28 @@ const PAIRS = [{ closeBrackets: {
   before: ')]}:;>，。、；：！？）】》」』”’',
 } }];
 
+// Marks the text a spoken instruction just changed, until something else is
+// done. markText(null) takes the mark away.
+let markNext;
+const changedText = ViewPlugin.fromClass(class {
+  constructor() { this.decorations = Decoration.none; }
+  update(u) {
+    if (markNext === undefined) {
+      if (u.docChanged) this.decorations = this.decorations.map(u.changes);
+      return;
+    }
+    const to = Math.min(markNext?.to ?? 0, u.state.doc.length), from = markNext?.from ?? 0;
+    markNext = undefined;
+    this.decorations = from < to
+      ? Decoration.set([Decoration.mark({ class: 'cm-voiced' }).range(from, to)]) : Decoration.none;
+  }
+}, { decorations: v => v.decorations });
+function markText(range) {
+  markNext = range;
+  editor.view.dispatch(range
+    ? { effects: EditorView.scrollIntoView(Math.min(range.from, editor.value.length), { y: 'center' }) } : {});
+}
+
 function createEditor(mount, { onInput, onChange, onBlur, onSelection, onPaste }) {
   let loading = false;
   const extensions = [
@@ -110,6 +132,7 @@ function createEditor(mount, { onInput, onChange, onBlur, onSelection, onPaste }
     EditorState.phrases.of(PHRASES),
     EditorState.languageData.of(() => PAIRS),
     collapseDataUris,
+    changedText,
     EditorView.lineWrapping,
     EditorView.updateListener.of(u => {
       if (u.docChanged) onChange?.(u.changes);
@@ -1154,6 +1177,7 @@ async function renderPreview() {
 let toastTimer = null;
 // action, if given, is [label, run] for a button.
 function toast(msg, action) {
+  emit('toast', { text: String(msg) });
   toastEl.textContent = msg;
   toastEl.classList.toggle('acts', Boolean(action));
   if (action) {
@@ -2058,6 +2082,20 @@ async function replaceDocument(md) {
   renderPreview();
   if (mode === 'rich') { await showRich(); emit('replaced'); }
   save();
+}
+
+// Changes the article as markdown, whichever way it is being written in,
+// and saves it. Resolves to whether it was saved.
+async function editMarkdown(text) {
+  const post = current;
+  await syncRichToEditor();
+  if (!post || current !== post) return false;
+  editor.value = text;
+  markEdited(800);
+  updateWords();
+  renderPreview();
+  if (mode === 'rich') { await showRich(); emit('replaced'); }
+  return save();
 }
 
 // Converts a rich-text selection Range back to Markdown so inline formatting
@@ -4818,6 +4856,7 @@ export {
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, cursorScope, richSelectionMarkdown, togglePalette, closePalettes,
+  encodeWav16k, editMarkdown, markText, voiceCfg, richRange,
   startRecording, startCommand, stopRecording, cancelRecording, micWanted, recordingFor,
   insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, providers, listView, POSTS_ROOT, theme, settingsSavers,

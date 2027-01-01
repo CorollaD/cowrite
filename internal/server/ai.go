@@ -30,6 +30,7 @@ type aiJob struct {
 	req    ai.Request
 	parts  []ai.Part // the prompts, where a command made them; else req has it
 	tools  bool      // offer the user's MCP tools
+	page   bool      // its tools are carried out by the page
 	client *ai.Client
 	cancel context.CancelFunc
 	added  time.Time
@@ -496,6 +497,9 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 		if job.tools {
 			s.addTools(ctx, &job.req, notify)
 		}
+		if job.page {
+			s.callPage(&job.req, notify)
+		}
 		deltas, err := job.client.StreamParts(ctx, job.req, job.parts)
 		start <- started{deltas, err}
 	}()
@@ -527,7 +531,9 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 		case d.Err != nil:
 			msg := d.Err.Error()
 			var cut ai.Incomplete
-			if len(job.req.Tools) > 0 && !errors.As(d.Err, &cut) {
+			if job.page && !errors.As(d.Err, &cut) {
+				msg += "\n如果提示不支持 tools，要在设置里换一个支持工具调用的模型，才能用语音操作。"
+			} else if len(job.req.Tools) > 0 && !errors.As(d.Err, &cut) {
 				msg += "\n如果提示不支持 tools，换一个支持工具调用的模型，或在设置里停用 MCP 服务器。"
 			}
 			writeSSE(w, rc, "error", msg)

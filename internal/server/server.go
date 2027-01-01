@@ -46,6 +46,7 @@ type Server struct {
 
 	tools     *toolset.Manager
 	approvals approvals
+	calls     approvals // what a voice instruction has the page do
 	skills    *skill.Store
 	github    skill.GitHub
 	skillMu   sync.Mutex        // guards the list of enabled skills
@@ -182,6 +183,8 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/transcribe", s.handleTranscribe)
 			r.Post("/partial", s.handlePartial)
 			r.Post("/command", s.handleVoiceCommand)
+			r.Post("/agent", s.handleVoiceAgent)
+			r.Post("/agent/result/{id}", s.handleAgentResult)
 			r.Get("/local/status", s.handleLocalVoiceStatus)
 			r.Post("/local/download", s.handleLocalVoiceDownload)
 		})

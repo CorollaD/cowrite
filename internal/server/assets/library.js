@@ -150,6 +150,7 @@ const COMMANDS = [
   [T('格式工具栏'), 'brush', 'format geshi', press('#fmtToggle')],
   [T('分栏预览'), 'columns', 'preview yulan', press('#toggle')],
   [T('外观：字体和风格'), 'brush', 'appearance font theme waiguan ziti fengge peise', () => app.openSettings('look')],
+  [T('开始 / 结束语音操作'), 'wave', 'voice yuyin caozuo huanxing', () => hooks.dispatchEvent(new Event('voice-session'))],
   [T('设置…'), 'sliders', 'settings shezhi ai skill mcp 语音 yuyin language yuyan', press('#aiSettings')],
 ];
 const HERE = [
@@ -222,7 +223,7 @@ const canHold = path => inPosts(path) || Boolean(openedAt(path));
 
 // Every place something can be put: folders, and pages, which take it as a
 // subpage. Those in the posts tree, or those in opened folders.
-function places(outside) {
+export function places(outside) {
   const all = new Set([...(outside ? app.openedFolders.map(f => f.path) : [POSTS_ROOT]),
     ...app.emptyFolders.filter(f => inPosts(f) !== outside)]);
   for (const p of app.allPosts) {
@@ -257,7 +258,7 @@ const linkNote = r => (r.relinked ? T`，更新了 ${r.relinked} 篇里的链接
 
 // Puts a page or a folder into dir, and beside another item there if spot
 // says so: { name, after }.
-async function put(what, dir, spot) {
+export async function put(what, dir, spot) {
   const from = what.post ? slashed(parentOf(what.post.path)) : parentOf(what.folder);
   let name = nameOf(what.post ? what.post.path : what.folder);
   let moved;
@@ -292,7 +293,7 @@ function moveTo(p) {
   choosePlace(T`把「${titleOf(p)}」移动到…`, Boolean(p.outside),
     f => f === slashed(parentOf(p.path)) || isIn(f, app.subDir(p)), f => put({ post: p }, f));
 }
-function newSubpage(p) {
+export function newSubpage(p) {
   if (!p) return;
   if (p.outside) { toast(T('从别处打开的文件不能新建子页面')); return; }
   app.newPost(app.subDir(p));
@@ -370,7 +371,7 @@ async function setSections(names) {
   await app.refreshList();
 }
 // Shows a folder at the top level, wherever it is now.
-async function toSection(path) {
+export async function toSection(path) {
   let at = path;
   if (parentOf(path) !== POSTS_ROOT && !await attempt(async () => {
     at = (await app.moveFiles(() => api('POST', '/folders/move', { path, parent: POSTS_ROOT, name: nameOf(path) })))?.path;
@@ -380,7 +381,7 @@ async function toSection(path) {
   await setSections([...app.sections, nameOf(at)]);
 }
 
-async function renameFolder(path, name) {
+export async function renameFolder(path, name) {
   if (!await attempt(async () => {
     const moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
     if (!moved) return;
@@ -391,7 +392,7 @@ async function renameFolder(path, name) {
 }
 
 // The tree shows titles, so that is what a page's name is.
-async function renamePost(p, title) {
+export async function renamePost(p, title) {
   const request = () => api('PUT', `/posts/${p.id}/title`, { title });
   if (app.current?.id === p.id) {
     await app.changeFile(async () => {
@@ -403,13 +404,13 @@ async function renamePost(p, title) {
   await app.refreshList();
 }
 
-async function favorite(p) {
+export async function favorite(p) {
   if (!p) return;
   await attempt(() => api('PUT', `/posts/${p.id}/mark`, { favorite: !p.favorite }));
   await app.refreshList();
 }
 
-async function revealPost(p) {
+export async function revealPost(p) {
   if (!p) return;
   await attempt(() => api('POST', `/posts/${p.id}/reveal`));
 }
@@ -507,7 +508,7 @@ function closeTab(id) {
   drawTabs();
 }
 
-async function openReference(id) {
+export async function openReference(id) {
   const p = post(id);
   if (!p) return;
   await attempt(async () => {
@@ -530,7 +531,7 @@ async function openReference(id) {
   });
 }
 
-function closeReference() {
+export function closeReference() {
   refPostId = null;
   refPane.hidden = true;
   refFrame.srcdoc = '';
@@ -935,6 +936,12 @@ async function loadProps() {
     metaFor = cur;
     drawProps();
   } catch { /* the article itself reports what is wrong */ }
+}
+
+// What is noted about the article that is open: tags, cover and summary.
+export async function readProps() {
+  if (!meta || metaFor !== app.current) await loadProps();
+  return metaFor === app.current ? meta : null;
 }
 
 // Resolves to whether it was saved. Files opened from outside stay as they

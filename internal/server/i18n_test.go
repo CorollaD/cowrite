@@ -23,7 +23,7 @@ var han = regexp.MustCompile(`[\p{Han}\x{3000}-\x{303f}\x{ff00}-\x{ffef}]`)
 // notShown are Go files and texts whose Chinese is not for the interface:
 // what is said to the model, and what is read from or kept in files.
 var notShown = []string{
-	"ai/command.go:template", "voice/cleanup.go", "voice/command.go", "voice/intent.go", "workspace/stats.go",
+	"ai/command.go:template", "voice/cleanup.go", "voice/command.go", "voice/intent.go", "voice/agent.go", "workspace/stats.go",
 	"publish/browser/platforms.go",
 	"只回复一个字：好", "这是一篇长文，分成", "……（此处省略中间部分）……", "下面是当前文章的内容，供参考",
 	"以下是通过 @ 引用的文件", "以下是当前打开文章的内容", "请按下面的要求处理：",

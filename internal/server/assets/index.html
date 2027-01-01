@@ -62,6 +62,7 @@
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></symbol>
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4"/></symbol>
     <symbol id="i-cmd" viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></symbol>
   </svg>
 
@@ -72,9 +73,12 @@
       <button id="redo" class="icon" title="重做" disabled><svg class="ico"><use href="#i-redo"/></svg></button>
       <button id="newInBar" class="icon" title="新建文章"><svg class="ico"><use href="#i-plus"/></svg></button>
     </div>
-    <div class="top-brand">
-      <svg class="ico"><use href="#i-book"/></svg>
-      <span>cowrite</span>
+    <div class="top-centre">
+      <div class="top-brand">
+        <svg class="ico"><use href="#i-book"/></svg>
+        <span>cowrite</span>
+      </div>
+      <button id="voiceWake" type="button" aria-pressed="false" title="语音操作：点一下开始持续收听，直接说要做什么；再点一下结束"><svg class="ico"><use href="#i-wave"/></svg></button>
     </div>
     <div class="top-right">
       <span id="status">选择或新建一篇文章</span>
@@ -889,6 +893,16 @@
 
   <div id="toast" popover="manual" role="status"></div>
 
+<div id="voiceBar" popover="manual" role="region" aria-label="语音操作">
+  <span class="voice-level" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+  <span class="voice-text" role="status">
+    <span id="voiceHeard"></span>
+    <span id="voiceStep"></span>
+  </span>
+  <button id="voiceStop" type="button" title="停下正在做的（Esc）" hidden>停止</button>
+  <button id="voiceEnd" type="button" title="结束语音操作（连按两次 Esc）">退出</button>
+</div>
+
 <script type="module" src="app.js"></script>
 <script type="module" src="look.js"></script>
 <script type="module" src="undo.js"></script>
@@ -901,5 +915,6 @@
 <script type="module" src="library.js"></script>
 <script type="module" src="publish.js"></script>
 <script type="module" src="voice.js"></script>
+<script type="module" src="session.js"></script>
 </body>
 </html>

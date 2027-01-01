@@ -1,7 +1,9 @@
 // Talking to the app: the keys that are held to do it, and spoken commands,
-// which are carried out instead of written down. The server turns the words into an action (internal/voice/intent.go); this carries
-// it out. What is not a known operation goes to the writing partner as a
-// prompt.
+// which are carried out instead of written down. The server turns the words
+// into an action (internal/voice/intent.go); this carries it out. What is
+// not a known operation goes to the writing partner as a prompt.
+//
+// Talking without holding a key, for more than one command, is session.js.
 //
 // Nothing here changes an article or sends it anywhere by itself: results
 // of the model wait to be accepted, and "publish" only opens the window.
@@ -10,6 +12,7 @@ import * as app from './app.js';
 import { T } from './i18n.js';
 import { assistant } from './writing.js';
 import { chooseTemplate, palette, showBoard, showTrash } from './library.js';
+import { closeTop } from './screen.js';
 import { isMac } from './ui.js';
 
 const { $, hooks, toast } = app;
@@ -68,11 +71,17 @@ function soundsLike(names, arg) {
   return near.filter(x => x.off === least);
 }
 
-function openByName({ arg }) {
+// The article whose title was said, if it is clear which.
+export function nameFor(arg) {
   const names = app.allPosts.map(p => ({ p, name: plain(p.title || '') })).filter(x => x.name);
   const found = [names.filter(x => x.name === arg), names.filter(x => x.name.includes(arg)), soundsLike(names, arg)]
     .find(list => list.length) || [];
-  if (found.length === 1) return app.open(found[0].p.id);
+  return found.length === 1 ? found[0].p : null;
+}
+
+function openByName({ arg }) {
+  const p = nameFor(arg);
+  if (p) return app.open(p.id);
   palette(arg);   // none or several: let the person pick
 }
 
@@ -89,6 +98,9 @@ const ACTIONS = {
   stop: onResult('stop'),
   cancel: onResult('cancel'),
   compare: onResult('compare'),
+  confirm: onResult('apply'),
+  close: () => { if (!closeTop()) toast(T('没有打开的窗口')); },
+  exit: () => {},
 
   undo: here(press('#undo')),
   redo: here(press('#redo')),
@@ -114,17 +126,19 @@ const ACTIONS = {
   focus: setMode('focus'),
 };
 
+export const perform = r => (ACTIONS[r.action] || ACTIONS.prompt)(r);
+
 hooks.addEventListener('voice-command', ({ heard: r }) => {
   heard = r.text;
   say(T`你说的：${r.text}`);
   if ($('#partner').offsetParent === null) toast(heardEl.textContent);
   // A window in front has a question of its own, and acting behind it
   // would go unseen.
-  if (document.querySelector('dialog[open]')) {
+  if (r.action !== 'close' && document.querySelector('dialog[open]')) {
     toast(T('先关掉打开的窗口，再说这个指令'));
     return;
   }
-  (ACTIONS[r.action] || ACTIONS.prompt)(r);
+  perform(r);
 });
 
 hooks.addEventListener('voice-state', ({ state }) => {
@@ -152,7 +166,13 @@ heardEl.onclick = () => {
 
 // Keep the selection: a command is often about it.
 micEl.addEventListener('mousedown', e => e.preventDefault());
-micEl.onclick = () => app.micWanted ? app.stopRecording() : app.startCommand();
+// A voice session is listening already.
+const inSession = () => document.body.classList.contains('voice-on');
+micEl.onclick = () => {
+  if (inSession()) toast(T('正在持续收听，直接说就行'));
+  else if (app.micWanted) app.stopRecording();
+  else app.startCommand();
+};
 micEl.oncontextmenu = e => { e.preventDefault(); app.openSettings('voice'); };
 
 // ---- 按键 ---------------------------------------------------------------
@@ -174,7 +194,7 @@ let f4 = false;    // held in its place
 let tapped = 0;    // when the command key was last tapped
 
 const begin = purpose => {
-  if (purpose === 'command') app.startCommand();
+  if (purpose === 'command') { if (!inSession()) app.startCommand(); }
   else if (app.current) app.startRecording();
 };
 
@@ -197,7 +217,7 @@ addEventListener('keydown', e => {
   }
   if (e.code === 'F4' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     e.preventDefault();
-    if (!e.repeat && !app.micWanted) { f4 = true; app.startCommand(); }
+    if (!e.repeat && !app.micWanted && !inSession()) { f4 = true; app.startCommand(); }
     return;
   }
   if (down) {
