@@ -141,8 +141,9 @@ func TestMCPSettingsRefusedWhenExposed(t *testing.T) {
 func TestMCPSearchLimitIsForPosts(t *testing.T) {
 	e := newTestEnv(t)
 	p := e.createPost("关键词", "关键词")
+	elsewhere := t.TempDir() // absolute on Windows too, which "/x" is not
 	for i := range 3 {
-		if err := e.srv.db.UpsertPost(&store.Post{ID: fmt.Sprint("out", i), Path: fmt.Sprintf("/elsewhere/%d.md", i),
+		if err := e.srv.db.UpsertPost(&store.Post{ID: fmt.Sprint("out", i), Path: filepath.Join(elsewhere, fmt.Sprint(i, ".md")),
 			Title: "关键词", Tags: "[]", UpdatedAt: time.Now().Unix() + 100}); err != nil {
 			t.Fatal(err)
 		}
