@@ -3,8 +3,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type Config struct {
@@ -33,7 +35,8 @@ func Default() (Config, error) {
 	}, nil
 }
 
-func (c Config) Addr() string { return fmt.Sprintf("%s:%d", c.Host, c.Port) }
+// Addr puts an IPv6 host in the brackets it needs.
+func (c Config) Addr() string { return net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) }
 
 func (c Config) IndexPath() string {
 	return filepath.Join(c.Workspace, ".cowrite", "index.db")

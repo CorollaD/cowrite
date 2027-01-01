@@ -402,6 +402,8 @@ func (s *Server) handleMakeFolder(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	path, err := s.ws.MakeFolder(req.Parent, req.Name, req.Number)
 	if err != nil {
 		s.failUser(w, "新建文件夹失败", err)
@@ -668,6 +670,9 @@ func (s *Server) idsChanged(ids map[string]string) {
 		if err := s.db.SetSetting(settingMarks, string(raw)); err != nil {
 			s.log.Warn("marks not carried over", "err", err)
 		}
+	}
+	if err := s.moveOutsideMeta(ids); err != nil {
+		s.log.Warn("covers and summaries not carried over", "err", err)
 	}
 	s.Publish("file", map[string]any{"kind": "moved", "ids": ids})
 }

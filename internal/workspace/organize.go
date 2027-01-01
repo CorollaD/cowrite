@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/url"
 	"os"
@@ -463,7 +464,14 @@ func (w *Workspace) MovePost(from, dir, name string, images []string) (string, e
 // on the side of yes: a spare copy does no harm, a missing image does.
 func (w *Workspace) mentioned(name string) bool {
 	found := errors.New("found")
-	escaped := url.PathEscape(name)
+	// However a link may have it written.
+	var forms [][]byte
+	for _, form := range []string{name, url.PathEscape(name), LinkDest(name), html.EscapeString(name)} {
+		forms = append(forms, []byte(form))
+	}
+	shows := func(data []byte) bool {
+		return slices.ContainsFunc(forms, func(form []byte) bool { return bytes.Contains(data, form) })
+	}
 	count := 0
 	for _, root := range []string{w.PostsDir(), w.trashDir()} {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -471,7 +479,7 @@ func (w *Workspace) mentioned(name string) bool {
 				return nil
 			}
 			data, err := os.ReadFile(p)
-			if err != nil || bytes.Contains(data, []byte(name)) || bytes.Contains(data, []byte(escaped)) {
+			if err != nil || shows(data) {
 				count++ // the moved article itself is one
 			}
 			if count > 1 {

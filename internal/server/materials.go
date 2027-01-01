@@ -108,7 +108,7 @@ func isMaterialExt(ext string) bool {
 
 func (s *Server) readMaterial(id string) ([]byte, string, bool) {
 	if name, ok := strings.CutPrefix(id, userMaterialPrefix); ok {
-		if name == "" || name != filepath.Base(name) || strings.Contains(name, "..") || !isMaterialExt(strings.ToLower(filepath.Ext(name))) {
+		if name == "" || name != filepath.Base(name) || !isMaterialExt(strings.ToLower(filepath.Ext(name))) {
 			return nil, "", false
 		}
 		data, err := os.ReadFile(filepath.Join(s.materialsDir(), name))
@@ -143,11 +143,7 @@ func (s *Server) handleListMaterials(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetMaterial(w http.ResponseWriter, r *http.Request) {
-	id, err := url.PathUnescape(chi.URLParam(r, "id"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
+	id := nameParam(r, "id")
 	data, ct, ok := s.readMaterial(id)
 	if !ok {
 		http.NotFound(w, r)
@@ -215,17 +211,13 @@ func (s *Server) handleUploadMaterial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteMaterial(w http.ResponseWriter, r *http.Request) {
-	id, err := url.PathUnescape(chi.URLParam(r, "id"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
+	id := nameParam(r, "id")
 	name, ok := strings.CutPrefix(id, userMaterialPrefix)
 	if !ok {
 		s.fail(w, http.StatusBadRequest, "自带的素材不能删除", nil)
 		return
 	}
-	if name == "" || name != filepath.Base(name) || strings.Contains(name, "..") || !isMaterialExt(strings.ToLower(filepath.Ext(name))) {
+	if name == "" || name != filepath.Base(name) || !isMaterialExt(strings.ToLower(filepath.Ext(name))) {
 		http.NotFound(w, r)
 		return
 	}

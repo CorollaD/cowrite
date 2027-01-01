@@ -69,6 +69,11 @@ func ParsePost(data []byte) (*Post, error) {
 
 	var meta Meta
 	if err := yaml.Unmarshal(raw, &meta); err != nil {
+		// Text between two rules, which is not front matter at all.
+		var text string
+		if yaml.Unmarshal(raw, &text) == nil {
+			return &Post{Body: string(data)}, nil
+		}
 		return nil, fmt.Errorf("parse front matter: %w", err)
 	}
 	for name, v := range meta.Extra {

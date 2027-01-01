@@ -80,6 +80,33 @@ func TestWatcherIgnoresOwnWrites(t *testing.T) {
 	}
 }
 
+// A copy made in the file manager has the original's ID until it is indexed.
+func TestWatcherReportsCopyAsItself(t *testing.T) {
+	_, ws, changes := setupWatcher(t)
+	next := func() Change {
+		select {
+		case c := <-changes:
+			return c
+		case <-time.After(3 * time.Second):
+			t.Fatal("change was not reported")
+			return Change{}
+		}
+	}
+	text := []byte("---\nid: one\n---\n\n# a\n")
+	if err := os.WriteFile(filepath.Join(ws.PostsDir(), "a.md"), text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := next(); c.PostID != "one" {
+		t.Fatalf("original reported as %+v", c)
+	}
+	if err := os.WriteFile(filepath.Join(ws.PostsDir(), "a 2.md"), text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := next(); c.PostID == "one" {
+		t.Errorf("the copy is reported as the original: %+v", c)
+	}
+}
+
 func TestWatcherReportsDeletion(t *testing.T) {
 	_, ws, changes := setupWatcher(t)
 

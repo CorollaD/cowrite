@@ -653,10 +653,12 @@ $('#pub').onclick = () => { said.clear(); openPublish(); };
 sendAllBtn.onclick = async () => {
   const targets = readyTargets();
   if (targets.length < 2 || batchSending) return;
+  const cur = article;
   batchSending = true;
   updateSendAll();
   for (const { p, channel } of targets) {
-    if (!pubDlg.open) break;
+    // Closed meanwhile, or opened again for another article.
+    if (!pubDlg.open || article !== cur) break;
     await send(p, channel);
   }
   batchSending = false;

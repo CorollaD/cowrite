@@ -51,8 +51,7 @@ func (s *Server) compose(body, title, postDir string, plain bool) (*composed, er
 }
 
 func (s *Server) composeIn(body, title, postDir, rootDir string, plain bool) (*composed, error) {
-	// The rich profile, as it keeps the source of formulas.
-	rendered, err := s.renderer.Render(body, render.ProfileRich, "")
+	rendered, err := s.renderer.Render(body, render.ProfileSource, "")
 	if err != nil {
 		return nil, err
 	}

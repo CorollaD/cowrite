@@ -155,3 +155,12 @@ func TestUnknownFrontMatterSurvivesRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A file may start with a rule rather than front matter.
+func TestParsePostStartingWithRule(t *testing.T) {
+	const src = "---\n一段话\n\n---\n\n另一段\n"
+	p, err := ParsePost([]byte(src))
+	if err != nil || p.Body != src {
+		t.Errorf("post = %+v, %v", p, err)
+	}
+}

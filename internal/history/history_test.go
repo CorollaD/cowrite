@@ -178,3 +178,23 @@ func TestPruneTreatsPostsSeparately(t *testing.T) {
 		}
 	}
 }
+
+// Asking for a checkpoint right after an autosave took one of the same text
+// must still keep it from being pruned.
+func TestSnapshotAskedForIsKept(t *testing.T) {
+	h, db := setup(t)
+	if _, err := h.Snapshot("p", "same", store.KindAuto); err != nil {
+		t.Fatal(err)
+	}
+	v, err := h.Snapshot("p", "same", store.KindManual)
+	if err != nil || v == nil || v.Kind != store.KindManual {
+		t.Errorf("snapshot = %+v, %v", v, err)
+	}
+	if _, err := h.Snapshot("p", "same", store.KindAuto); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListVersions("p")
+	if err != nil || len(list) != 1 || list[0].Kind != store.KindManual {
+		t.Errorf("versions = %+v, %v", list, err)
+	}
+}

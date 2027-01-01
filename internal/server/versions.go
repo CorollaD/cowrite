@@ -68,6 +68,8 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 	var req restoreRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	p, err := s.db.GetPost(postID)
 	if err != nil {
 		s.fail(w, http.StatusNotFound, "post not found", err)
@@ -119,6 +121,7 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "reindex post", err)
 		return
 	}
+	s.titleChanged(postID, p.Title, post.Meta.Title)
 	writeJSON(w, http.StatusOK, map[string]any{"body": body, "hash": entry.Hash})
 }
 

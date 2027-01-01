@@ -261,3 +261,37 @@ func TestSyncFollowsMovedPost(t *testing.T) {
 		t.Errorf("%d posts after a move, want 1", len(posts))
 	}
 }
+
+// A copy made in the file manager has the ID of the original. Both must be
+// listed, each under an ID that stays with its file.
+func TestSyncTellsCopiesApart(t *testing.T) {
+	ix, ws, db := setup(t)
+	path := writePost(t, ws, "# 原件\n")
+	if err := ix.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.ListPosts()
+	if err != nil || len(before) != 1 {
+		t.Fatalf("posts = %+v, %v", before, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "a copy.md"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ix.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := db.ListPosts()
+		if err != nil || len(after) != 2 {
+			t.Fatalf("%d posts listed, want the original and its copy (%v)", len(after), err)
+		}
+		kept, err := db.GetPost(before[0].ID)
+		if err != nil || kept.Path != before[0].Path {
+			t.Errorf("the original's ID now leads to %+v (%v)", kept, err)
+		}
+	}
+}

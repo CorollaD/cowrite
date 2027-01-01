@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -385,5 +387,73 @@ func TestCreateInOpenedFolder(t *testing.T) {
 	p := decode[postDetail](t, e.do("POST", "/api/posts", req, nil))
 	if data, err := os.ReadFile(p.Path); err != nil || string(data) != "# 外面\n" {
 		t.Errorf("%v %q", err, data)
+	}
+}
+
+// What cowrite keeps for an opened file goes along when its path changes.
+func TestMoveOpenedFileKeepsSummary(t *testing.T) {
+	e := newTestEnv(t)
+	e.openFolder(map[string]string{"a.md": "# 甲\n"})
+	id := e.items()["甲"].ID
+	e.saveMeta(200, id, func(m *postMeta) { m.Summary = "摘要" })
+	e.must(200, "POST", "/api/posts/"+id+"/move", map[string]string{"name": "b"})
+	now := e.items()["甲"].ID
+	if now == id {
+		t.Fatal("the ID did not change")
+	}
+	if got := e.publishInfo(now).Summary; got != "摘要" {
+		t.Errorf("summary after renaming = %q", got)
+	}
+}
+
+func TestFilesWithAwkwardNames(t *testing.T) {
+	e := newTestEnv(t)
+	for _, name := range []string{"雨声 (1)", "a & b", "100%", "50%25", "a..b", "x+y"} {
+		sound, image := name+".mp3", name+".png"
+		e.write(".cowrite/sounds/"+sound, "x")
+		e.write(".cowrite/materials/"+image, string(picture(t, 8)))
+		// As encodeURIComponent writes it, which leaves brackets alone.
+		at := "/api/sounds/" + strings.NewReplacer("%28", "(", "%29", ")", "+", "%2B", "&", "%26").Replace(url.PathEscape(sound))
+		e.must(200, "GET", at, nil)
+		e.must(204, "DELETE", at, nil)
+		if isThere(e.dir, ".cowrite/sounds", sound) {
+			t.Errorf("%s was not deleted", sound)
+		}
+		at = materialURL(userMaterialPrefix + image)
+		e.must(200, "GET", at, nil)
+		e.must(204, "DELETE", at, nil)
+		if isThere(e.dir, ".cowrite/materials", image) {
+			t.Errorf("%s was not deleted", image)
+		}
+	}
+}
+
+func TestRestoreVersionNotesTitle(t *testing.T) {
+	e := newTestEnv(t)
+	e.write("posts/a.md", "# 旧题\n")
+	e.write("posts/b.md", "# 乙\n\n[新题](a.md)\n")
+	e.sync()
+	id := e.items()["旧题"].ID
+	e.must(201, "POST", "/api/posts/"+id+"/versions", nil)
+	hash := decode[struct{ Hash string }](t, e.do("GET", "/api/posts/"+id, nil, nil)).Hash
+	e.must(200, "PUT", "/api/posts/"+id, map[string]string{"body": "# 新题\n", "baseHash": hash})
+	e.srv.updateLinkTitles("")
+	old := decode[[]struct{ ID int }](t, e.do("GET", "/api/posts/"+id+"/versions", nil, nil))
+	at := fmt.Sprintf("/api/posts/%s/versions/%d/restore", id, old[len(old)-1].ID)
+	e.must(200, "POST", at, map[string]string{})
+	e.srv.updateLinkTitles("")
+	if got := readFile(t, e.dir, "posts/b.md"); !strings.Contains(got, "[旧题](a.md)") {
+		t.Errorf("link still shows the title from before: %q", got)
+	}
+}
+
+func TestWorkspacePathWithSpecialCharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "C#笔记 50% 你?好")
+	if runtime.GOOS == "windows" {
+		dir = filepath.Join(t.TempDir(), "C#笔记 50%")
+	}
+	newTestEnvAt(t, dir)
+	if !isThere(dir, ".cowrite", "index.db") {
+		t.Error("the index was not made in the workspace")
 	}
 }

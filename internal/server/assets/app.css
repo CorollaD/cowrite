@@ -636,6 +636,14 @@ body.rich #toggle, body.focus #toggle { display: none; }
 }
 #rich pre { background: var(--sunken); padding: 1em 1.1em; border-radius: 10px; overflow-x: auto; }
 #rich pre code { background: none; padding: 0; }
+/* HTML with no form in markdown: shown, and kept as it is in the file. */
+#rich .cw-html { cursor: default; }
+#rich div.cw-html { margin: .85em 0; }
+#rich :is(span.cw-html, div.cw-html > pre:only-child) {
+  font: .8em/1.5 var(--mono); color: var(--muted); background: var(--sunken); border-radius: 4px;
+}
+#rich span.cw-html { padding: .1em .35em; }
+#rich div.cw-html > pre:only-child { margin: 0; padding: .5em .8em; white-space: pre-wrap; }
 #rich a { color: var(--accent); text-underline-offset: 2px; }
 #rich table {
   border-collapse: collapse; margin: 1.6em 0; width: 100%; font-size: .94em;

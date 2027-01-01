@@ -3,11 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/corollad/cowrite/internal/store"
+	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -129,5 +133,49 @@ func TestMCPSettingsRefusedWhenExposed(t *testing.T) {
 	}
 	if rec := e.do("POST", "/api/mcp/check", nil, nil); rec.Code != http.StatusForbidden {
 		t.Errorf("check: %d", rec.Code)
+	}
+}
+
+// Files opened from elsewhere are not for the assistant, but counted toward
+// the limit and could hide every post.
+func TestMCPSearchLimitIsForPosts(t *testing.T) {
+	e := newTestEnv(t)
+	p := e.createPost("关键词", "关键词")
+	for i := range 3 {
+		if err := e.srv.db.UpsertPost(&store.Post{ID: fmt.Sprint("out", i), Path: fmt.Sprintf("/elsewhere/%d.md", i),
+			Title: "关键词", Tags: "[]", UpdatedAt: time.Now().Unix() + 100}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.srv.db.IndexForSearch(fmt.Sprint("out", i), "关键词", "关键词"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hits, err := e.srv.db.Search("关键词", 2)
+	if err != nil || len(hits) != 2 || hits[0].PostID == p.ID {
+		t.Fatalf("the files from elsewhere do not come first: %+v (%v)", hits, err)
+	}
+	_, found, err := e.srv.searchIndexed(mcpSearchIn{Query: "关键词", Limit: 2})
+	if err != nil || len(found.Hits) != 1 || found.Hits[0].PostID != p.ID {
+		t.Errorf("search = %+v (%v), want the post", found, err)
+	}
+}
+
+func TestMCPNewTitleReachesLinks(t *testing.T) {
+	e := newTestEnv(t)
+	c := e.mcp()
+	var to, from mcpSaved
+	c.call("create_post", mcpCreateIn{Title: "旧题", Body: "# 旧题\n"}, &to)
+	p, err := e.srv.db.GetPost(to.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.call("create_post", mcpCreateIn{Title: "另一篇", Body: "# 另一篇\n\n见[旧题](" + workspace.LinkDest(filepath.Base(p.Path)) + ")\n"}, &from)
+	if msg := c.call("update_post", mcpUpdateIn{ID: to.ID, Body: "# 新题\n", BaseHash: to.Hash}, nil); msg != "" {
+		t.Fatal(msg)
+	}
+	var got postDetail
+	c.call("get_post", mcpIDIn{ID: from.ID}, &got)
+	if !strings.Contains(got.Body, "[新题](") {
+		t.Errorf("the link still reads %q", got.Body)
 	}
 }

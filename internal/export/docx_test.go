@@ -154,3 +154,66 @@ func TestDOCXKeepsTableText(t *testing.T) {
 		}
 	}
 }
+
+func TestDOCXKeepsNestedListItemsApart(t *testing.T) {
+	data, err := DOCX("<ul><li>父项\n<ul>\n<li>子项一</li>\n<li>子项<b>二</b></li>\n</ul>\n</li><li><p>甲</p><pre><code>a\nb</code></pre></li></ul>", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := open(t, data)
+	var got []string
+	for _, p := range strings.Split(doc, "</w:p>") {
+		if s := strings.Join(strings.Fields(plainText(p)), " "); s != "" {
+			got = append(got, s)
+		}
+	}
+	want := []string{"父项", "子项一", "子项 二", "甲", "a", "b"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("paragraphs = %q, want %q", got, want)
+	}
+}
+
+// Styles that no relationship points to are ignored by Word, which showed
+// every heading as plain text, and pictures and formulas were left out.
+func TestDOCXStylesAndPictures(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	data, err := DOCX(`<h1>题</h1><p>看<img src="data:image/png;base64,`+png+`" alt="一&amp;二"></p>`+
+		`<p><img src="gone.png" alt="丢了"></p><p>式<span data-md="$x^2$"><svg></svg></span></p>`+
+		`<div data-md="a&#10;b"><svg></svg></div><dl><dt>词</dt><dd>义</dd></dl><div>散的 <b>字</b></div>`+
+		`<ul><li><input type="checkbox" checked disabled> 做完</li></ul>`, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rels, doc := readPart(t, data, "word/_rels/document.xml.rels"), readPart(t, data, "word/document.xml")
+	for _, want := range []string{`Target="styles.xml"`, `Target="media/image1.png"`} {
+		if !strings.Contains(rels, want) {
+			t.Errorf("relationships lack %s", want)
+		}
+	}
+	if len(readPart(t, data, "word/media/image1.png")) == 0 {
+		t.Error("no picture in the file")
+	}
+	for _, want := range []string{`r:embed="rIdImage1"`, "一&amp;二", "[丢了]", "$x^2$", ">a<", ">b<", ">词<", ">义<", ">散的 <", "☑"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("document lacks %q", want)
+		}
+	}
+}
+
+func readPart(t *testing.T, data []byte, name string) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := zr.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

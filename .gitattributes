@@ -1,3 +1,6 @@
 # Golden files are compared byte for byte. Without this, a Windows checkout
 # (core.autocrlf=true) turns them into CRLF and the render tests fail.
 internal/render/testdata/** text eol=lf
+
+# Bash on Windows cannot run a script with CRLF.
+*.sh text eol=lf

@@ -157,6 +157,16 @@ func TestRichTextRoundTrip(t *testing.T) {
 		"task list":     "- [ ] 待办\n- [x] 完成\n",
 		"footnote":      "脚注[^1]和[^2]\n\n[^1]: 内容 **粗**\n\n[^2]: 另一个\n",
 		"currency":      "价格 $5 到 $10\n",
+		"video":         "前\n\n<video src=\"a.mp4\" controls></video>\n\n后\n",
+		"iframe":        "<iframe src=\"https://example.com/\"></iframe>\n",
+		"comment":       "前\n\n<!-- 待办 \"x\" -->\n\n后\n",
+		"details":       "<details>\n<summary>更多</summary>\n\n里面 **粗**\n\n</details>\n",
+		"centred":       "<p align=\"center\"><img src=\"a.png\" width=\"200\"></p>\n",
+		"stray end tag": "<center>文</center></div>后\n",
+		"kept tags":     "H<sub>2</sub>O、x<sup>2</sup>、<mark>标</mark>、<kbd>Ctrl</kbd> 和 <u>线</u>\n",
+		"other tags":    "<ruby>漢<rt>kan</rt></ruby>，见<a id=\"x\"></a>这里<!-- 注 -->\n",
+		"in a quote":    "> 引\n> \n> <center>\n> 文\n> </center>\n",
+		"definitions":   "术语\n: 解释\n: 又一个\n\n别的\n\n: 第一段\n  \n  第二段\n",
 	} {
 		res, err := r.Render(md, ProfileRich, "")
 		if err != nil {
@@ -188,6 +198,27 @@ func TestNestedListsStayTight(t *testing.T) {
 		}
 		if got, err := ToMarkdown(res.HTML); err != nil || got != md {
 			t.Errorf("got  %q (%v)\nwant %q", got, err, md)
+		}
+	}
+}
+
+// A line break between Chinese characters is no space, but turned into one
+// when the article was saved from rich text, and was published as such.
+func TestSoftBreaksBetweenChinese(t *testing.T) {
+	r := New()
+	for md, want := range map[string]string{
+		"甲行\n乙行\n":         "甲行乙行\n",
+		"甲**粗**\n乙行\n":     "甲**粗**乙行\n",
+		"foo\nbar\n":       "foo bar\n",
+		"```\n甲\n乙\n```\n": "```\n甲\n乙\n```\n",
+		"- 甲\n  乙\n- 丙\n":  "- 甲乙\n- 丙\n",
+	} {
+		res, err := r.Render(md, ProfileRich, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ToMarkdown(res.HTML); err != nil || got != want {
+			t.Errorf("got  %q (%v)\nwant %q", got, err, want)
 		}
 	}
 }

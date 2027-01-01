@@ -35,11 +35,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 
 	switch format {
 	case "docx":
-		res, err := s.renderer.Render(entry.Post.Body, render.ProfileGeneric, theme)
+		res, err := s.renderer.Render(entry.Post.Body, render.ProfileSource, theme)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "render post", err)
 			return
 		}
+		res.HTML, _ = embedLocalImagesIn(res.HTML, postDir, rootDir)
 		data, err := export.DOCX(res.HTML, p.Title)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "build docx", err)

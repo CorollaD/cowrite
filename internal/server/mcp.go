@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -145,8 +146,21 @@ func (s *Server) mcpSearch(_ context.Context, _ *mcp.CallToolRequest, in mcpSear
 	if err := s.refresh(); err != nil {
 		return nil, out, err
 	}
-	hits, err := s.db.Search(in.Query, in.Limit)
+	return s.searchIndexed(in)
+}
+
+func (s *Server) searchIndexed(in mcpSearchIn) (*mcp.CallToolResult, mcpSearchOut, error) {
+	out := mcpSearchOut{Hits: []store.SearchHit{}}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	// The limit is for what is left without the files opened from elsewhere.
+	hits, err := s.db.Search(in.Query, math.MaxInt32)
 	for _, h := range hits {
+		if len(out.Hits) == limit {
+			break
+		}
 		if p, err := s.db.GetPost(h.PostID); err == nil && !workspace.IsOutside(p.Path) {
 			out.Hits = append(out.Hits, h)
 		}
@@ -236,7 +250,17 @@ func (s *Server) saveForMCP(e *workspace.Entry, body, title string, tags []strin
 	if e.Hash != baseHash {
 		return nil, errChangedSince
 	}
-	post := e.Post
+	d, err := s.writeForMCP(e, body, title, tags, baseHash)
+	if err == nil {
+		s.updateLinkTitles("") // no editor is open here that could still change it
+	}
+	return d, err
+}
+
+func (s *Server) writeForMCP(e *workspace.Entry, body, title string, tags []string, baseHash string) (*postDetail, error) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	post, from := e.Post, e.Post.Meta.Title
 	if _, err := s.history.Snapshot(post.Meta.ID, post.Body, store.KindPreAI); err != nil {
 		return nil, fmt.Errorf("could not keep a copy of the current text: %w", err)
 	}
@@ -259,6 +283,7 @@ func (s *Server) saveForMCP(e *workspace.Entry, body, title string, tags []strin
 	if err != nil {
 		return nil, err
 	}
+	s.titleChanged(post.Meta.ID, from, post.Meta.Title)
 	return s.indexed(saved)
 }
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/zalando/go-keyring"
 )
 
@@ -22,14 +23,18 @@ const service = "cowrite"
 // keyring is available (headless Linux, CI, some containers).
 type Store struct {
 	fallbackPath string
+	oldPath      string // where the file used to be, in the workspace
 
 	mu       sync.Mutex
 	fallback map[string]string
 	useFile  bool
 }
 
-func New(dir string) *Store {
-	return &Store{fallbackPath: filepath.Join(dir, "secrets.json")}
+// New keeps the fallback file in dir, which must not be in the workspace:
+// that may be synced or shared. Earlier versions did put it there, in
+// oldDir, and what is found there is moved.
+func New(dir, oldDir string) *Store {
+	return &Store{fallbackPath: filepath.Join(dir, "secrets.json"), oldPath: filepath.Join(oldDir, "secrets.json")}
 }
 
 // NewFileOnly returns a store that never touches the OS keyring. Tests use
@@ -105,22 +110,51 @@ func (s *Store) loadFileLocked() error {
 	if s.fallback != nil {
 		return nil
 	}
-	data, err := os.ReadFile(s.fallbackPath)
-	if os.IsNotExist(err) {
-		s.fallback = make(map[string]string)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read secrets: %w", err)
-	}
 	// Kept only once it parses: remembering an empty map here would let the
 	// next Set write it over keys that are still recoverable by hand.
-	stored := make(map[string]string)
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return fmt.Errorf("parse secrets: %w", err)
+	stored, err := readFile(s.fallbackPath)
+	if err != nil {
+		return err
+	}
+	if s.oldPath != "" && s.oldPath != s.fallbackPath {
+		old, err := readFile(s.oldPath)
+		if err != nil {
+			return err
+		}
+		for k, v := range old {
+			if _, ok := stored[k]; !ok {
+				stored[k] = v
+			}
+		}
+		if len(old) > 0 {
+			if err := s.writeFile(stored); err != nil {
+				return err
+			}
+			if err := os.Remove(s.oldPath); err != nil {
+				return fmt.Errorf("remove secrets from workspace: %w", err)
+			}
+		}
 	}
 	s.fallback = stored
 	return nil
+}
+
+func readFile(path string) (map[string]string, error) {
+	stored := make(map[string]string)
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return stored, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read secrets: %w", err)
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, fmt.Errorf("parse secrets: %w", err)
+	}
+	if stored == nil { // the file says null
+		stored = make(map[string]string)
+	}
+	return stored, nil
 }
 
 func (s *Store) getFile(key string) (string, error) {
@@ -143,7 +177,11 @@ func (s *Store) setFile(key, value string) error {
 	} else {
 		s.fallback[key] = value
 	}
-	data, err := json.MarshalIndent(s.fallback, "", "  ")
+	return s.writeFile(s.fallback)
+}
+
+func (s *Store) writeFile(secrets map[string]string) error {
+	data, err := json.MarshalIndent(secrets, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode secrets: %w", err)
 	}
@@ -151,7 +189,7 @@ func (s *Store) setFile(key, value string) error {
 		return fmt.Errorf("create secrets dir: %w", err)
 	}
 	// 0600: readable only by the user who owns it.
-	if err := os.WriteFile(s.fallbackPath, data, 0o600); err != nil {
+	if err := workspace.WriteAtomic(s.fallbackPath, data, 0o600); err != nil {
 		return fmt.Errorf("write secrets: %w", err)
 	}
 	return nil

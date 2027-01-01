@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -80,6 +81,38 @@ func (s *Server) saveOutsideMeta(p *store.Post, post *workspace.Post, m postMeta
 	if all[p.ID] = o; o == (outsideMeta{}) {
 		delete(all, p.ID)
 	}
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return s.db.SetSetting(settingOutsideMeta, string(raw))
+}
+
+// moveOutsideMeta carries covers and summaries over to new IDs.
+func (s *Server) moveOutsideMeta(ids map[string]string) error {
+	all, err := s.outsideMetas()
+	if err != nil {
+		return err
+	}
+	// Taken out first: a new ID may be the old one of another file.
+	moved, changed := map[string]outsideMeta{}, false
+	for from, to := range ids {
+		if o, ok := all[from]; ok {
+			moved[to] = o
+		}
+	}
+	for from, to := range ids {
+		for _, id := range []string{from, to} { // to: of a file that used to be there
+			if _, ok := all[id]; ok {
+				delete(all, id)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	maps.Copy(all, moved)
 	raw, err := json.Marshal(all)
 	if err != nil {
 		return err

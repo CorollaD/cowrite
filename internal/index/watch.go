@@ -196,11 +196,10 @@ func (w *Watcher) settle(path string) {
 		w.ix.log.Warn("reindex failed", "path", rel, "err", err)
 		return
 	}
+	// Indexing gives an ID to a file without one, and a new one to a copy.
 	id := entry.Post.Meta.ID
-	if id == "" {
-		if p, err := w.ix.DB().GetPostByPath(rel); err == nil {
-			id = p.ID
-		}
+	if p, err := w.ix.DB().GetPostByPath(rel); err == nil {
+		id = p.ID
 	}
 	w.emit(Change{PostID: id, RelPath: rel, Kind: "updated"})
 }

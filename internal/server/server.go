@@ -60,8 +60,9 @@ type Server struct {
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
+	tools := toolsPath(cfg.Workspace)
 	return newServer(cfg, ws, db, ix, log,
-		secret.New(filepath.Join(cfg.Workspace, ".cowrite")), toolsPath(cfg.Workspace))
+		secret.New(filepath.Dir(tools), filepath.Join(cfg.Workspace, ".cowrite")), tools)
 }
 
 // toolsPath is where the MCP servers are configured: with the user's other

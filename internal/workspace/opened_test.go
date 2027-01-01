@@ -192,3 +192,85 @@ func TestImport(t *testing.T) {
 		}
 	}
 }
+
+// A folder beside a page of the same name holds that page's subpages.
+func TestImportStaysOutOfPages(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.PostsDir(), "旅行.md"), []byte("# 旅行\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	im, err := w.NewImport("旅行")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer im.Discard()
+	if err := im.Add("a.md", time.Now(), strings.NewReader("# 甲\n")); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := im.Finish()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %v, %v", entries, err)
+	}
+	if got := filepath.Base(filepath.Dir(entries[0].Path)); got != "旅行-2" {
+		t.Errorf("imported into %q", got)
+	}
+}
+
+func TestMoveLeavesImageOthersShow(t *testing.T) {
+	w, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "我 图.png"
+	write := func(path, text string) string {
+		path = filepath.Join(w.PostsDir(), filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	img := write("images/"+name, "x")
+	link := "![](" + LinkDest("images/"+name) + ")\n"
+	a := write("a.md", link)
+	write("b.md", link)
+	write("to/c.md", "")
+	if _, err := w.MovePost(a, filepath.Join(w.PostsDir(), "to"), "a", []string{filepath.Join("images", name)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(img); err != nil {
+		t.Errorf("the image b.md shows is gone: %v", err)
+	}
+}
+
+// A page put back beside a folder that has its name by now would take that
+// folder for its subpages.
+func TestRestoreLeavesFoldersAlone(t *testing.T) {
+	ws, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(ws.PostsDir(), "旅行.md")
+	if err := os.WriteFile(page, []byte("# 旅行\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trashed, err := ws.Trash(page, "旅行")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(ws.PostsDir(), "旅行"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	to, err := ws.Restore(trashed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(SubpagesDir(to)) {
+		t.Errorf("%s took over the folder beside it", to)
+	}
+}

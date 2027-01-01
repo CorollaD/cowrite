@@ -139,7 +139,8 @@ func (s *Store) Save(content, replaces string) (Skill, error) {
 	}
 	dir := filepath.Join(s.dir, sk.Name)
 	if sk.Name != replaces {
-		if _, err := os.Stat(dir); err == nil {
+		// The folder alone may be what a deleted skill left behind.
+		if _, err := os.Stat(filepath.Join(dir, fileName)); err == nil {
 			return sk, fmt.Errorf("%w: 已经有一个叫 %s 的 Skill", ErrInvalid, sk.Name)
 		}
 		if replaces != "" {

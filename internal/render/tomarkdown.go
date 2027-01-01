@@ -60,7 +60,10 @@ func markdownConverter() *converter.Converter {
 		conv.Register.RendererFor("input", converter.TagTypeInline, renderCheckbox, converter.PriorityEarly)
 		conv.Register.RendererFor("li", converter.TagTypeBlock, renderTightItem, converter.PriorityEarly)
 		conv.Register.RendererFor("img", converter.TagTypeInline, renderSizedImage, converter.PriorityEarly)
-		conv.Register.RendererFor("u", converter.TagTypeInline, renderUnderline, converter.PriorityEarly)
+		for _, tag := range []string{"u", "sub", "sup", "kbd", "mark"} {
+			conv.Register.RendererFor(tag, converter.TagTypeInline, renderKeptTag, converter.PriorityEarly+1)
+		}
+		conv.Register.RendererFor("dl", converter.TagTypeBlock, renderDefinitions, converter.PriorityEarly)
 	})
 	return conv
 }
@@ -86,6 +89,7 @@ func ToMarkdown(htmlStr string) (string, error) {
 		}
 		n.AppendChild(&html.Node{Type: html.TextNode, Data: "x"})
 	}
+	joinLines(doc)
 	prepareTables(doc)
 	out, err := markdownConverter().ConvertNode(doc)
 	if err != nil {
@@ -94,6 +98,19 @@ func ToMarkdown(htmlStr string) (string, error) {
 	md := string(out)
 	// contenteditable leaves trailing blank lines as people edit.
 	return strings.TrimRight(md, " \n\t") + "\n", nil
+}
+
+// joinLines takes out the line breaks beside Chinese text, which would
+// become spaces that nobody typed.
+func joinLines(n *html.Node) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		switch {
+		case c.Type == html.TextNode && strings.TrimSpace(c.Data) != "":
+			c.Data = collapseSoftBreaks(c.Data)
+		case c.Type == html.ElementNode && c.Data != "pre" && c.Data != "code":
+			joinLines(c)
+		}
+	}
 }
 
 // FilterStyle keeps only the declarations in keptStyles, normalised.
@@ -144,9 +161,43 @@ func renderFontTag(ctx converter.Context, w converter.Writer, n *html.Node) conv
 	return wrapInline(ctx, w, n, `<span style="`+style+`">`, "</span>")
 }
 
-// Markdown has no underline, so it is kept as HTML.
-func renderUnderline(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
-	return wrapInline(ctx, w, n, "<u>", "</u>")
+// renderKeptTag keeps what markdown has no form for, such as underlined
+// text, as HTML.
+func renderKeptTag(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	return wrapInline(ctx, w, n, "<"+n.Data+">", "</"+n.Data+">")
+}
+
+// renderDefinitions writes a list of terms, each followed by ": " and what
+// it means.
+func renderDefinitions(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	var out strings.Builder
+	last := ""
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Data != "dt" && c.Data != "dd" {
+			continue
+		}
+		var part bytes.Buffer
+		ctx.RenderChildNodes(ctx, &part, c)
+		text := strings.Trim(part.String(), " \n")
+		switch {
+		case c.Data == "dt" && last == "dd":
+			out.WriteString("\n\n" + text)
+		case c.Data == "dt":
+			out.WriteString("\n" + text)
+		case last == "":
+			return converter.RenderTryNext // nothing that it explains
+		default:
+			sep := "\n"
+			if dom.FindFirstNode(c, func(n *html.Node) bool { return n.Data == "p" }) != nil {
+				sep = "\n\n" // one with paragraphs has a line between
+			}
+			// Indented, the lines that follow stay part of it.
+			out.WriteString(sep + ": " + strings.ReplaceAll(text, "\n", "\n  "))
+		}
+		last = c.Data
+	}
+	w.WriteString("\n\n" + strings.Trim(out.String(), "\n") + "\n\n")
+	return converter.RenderSuccess
 }
 
 func wrapInline(ctx converter.Context, w converter.Writer, n *html.Node, open, closeTag string) converter.RenderStatus {

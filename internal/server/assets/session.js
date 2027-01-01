@@ -9,7 +9,7 @@
 
 import * as app from './app.js';
 import { T, fromServer } from './i18n.js';
-import { Fail, Stopped, direct, forget, instruct, nameOf, undoLast, unmark } from './agent.js';
+import { Fail, Stopped, direct, forget, instruct, nameOf, pressed, undoLast, unmark } from './agent.js';
 import { closeTop, onWindows, plain, pressByName, topDialog } from './screen.js';
 import { nameFor, perform } from './voice.js';
 import { assistant } from './writing.js';
@@ -216,7 +216,7 @@ async function carryOut(r, signal) {
   const use = (name, args) => direct(r.text, name, args, signal, shows);
   // In a window, its own buttons go first: "保存" is the one in front.
   const named = words.replace(/^(点击|点一下|点|按一下|按下|按)/, '');
-  if (named && (topDialog() || named !== words) && await pressByName(named, shows)) return '';
+  if (named && (topDialog() || named !== words) && await pressByName(named, shows)) { pressed(r.text); return ''; }
 
   switch (r.action) {
     case 'undo': {

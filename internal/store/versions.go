@@ -36,6 +36,14 @@ func (db *DB) AddVersion(v *Version) error {
 	return nil
 }
 
+// SetVersionKind changes what a snapshot was taken for.
+func (db *DB) SetVersionKind(id int64, kind string) error {
+	if _, err := db.Exec(`UPDATE versions SET kind = ? WHERE id = ?`, kind, id); err != nil {
+		return fmt.Errorf("set version kind: %w", err)
+	}
+	return nil
+}
+
 func (db *DB) ListVersions(postID string) ([]Version, error) {
 	var out []Version
 	err := db.Select(&out,

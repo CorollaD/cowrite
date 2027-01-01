@@ -292,6 +292,7 @@ let aiMentioned = [];   // [{ id, title, path }] picked or resolved via @
 let aiLoadedRefs = [];  // [{ id, title, path, body, hash, truncated }] sent in current session
 let aiViewMode = 'plain'; // 'diff' | 'plain'
 let aiFollowBase = null;  // original text when continuing a rewrite from #result
+let aiDoc = '';           // the article when it was asked about
 let mentionRows = [], mentionAt = 0;
 
 function syncAIControls() {
@@ -632,6 +633,7 @@ async function sendAI(prompt, { retry = false } = {}) {
 
   const baseText = retry ? aiLastBase : (cmd === 'edit' ? prevOut : editor.value);
 
+  if (!retry && cmd === 'ask') aiDoc = editor.value;
   aiLastPrompt = instruction;
   aiLastCmd = cmd;
   aiLastBase = baseText;
@@ -734,13 +736,26 @@ aiPromptEl.addEventListener('keydown', e => {
   }
 });
 
+// For a result whose place has been written in since, which must not be
+// replaced. The box stays open.
+async function copyInstead(out) {
+  try {
+    await navigator.clipboard.writeText(out);
+    toast(T('原来的位置已经变了，结果已复制到剪贴板'));
+  } catch { toast(T('请手动复制上面的内容')); }
+}
+
 async function applyAIBox(how) {
   const out = aiOutEl.textContent;
   if (!out) return;
+  const post = app.current;
+  await app.syncRichToEditor();
+  if (!post || app.current !== post || aiOutEl.textContent !== out) return;
   if (how === 'file') {
     const target = aiLoadedRefs[0];
     if (!target || target.truncated) return;
     if (target.id === app.current?.id) {
+      if (editor.value !== target.body) return copyInstead(out);
       closeAIBox(false);
       await app.replaceDocument(out);
       toast(T`已更新「${target.title}」`);
@@ -765,9 +780,22 @@ async function applyAIBox(how) {
     }
     return;
   }
-  const anchor = aiAnchor;
+  const anchor = aiAnchor, text = editor.value;
+  if (how === 'replace' && text !== aiDoc) return copyInstead(out);
+  let whole = how === 'replace' ? out : null;
+  if (how === 'insert' && aiFollowBase !== null) {
+    if (anchor?.range) {
+      if (!isRich() || !richEl.contains(anchor.range.startContainer)) return copyInstead(out);
+    } else {
+      // An insertion point has nothing in it to compare.
+      const { start, end } = anchor || {};
+      if (start === undefined || (end > start && text.slice(start, end) !== aiFollowBase)) return copyInstead(out);
+      // Rich text has no such places, so there the markdown is changed.
+      if (isRich()) whole = text.slice(0, start) + out + text.slice(end);
+    }
+  }
   closeAIBox(false);
-  if (how === 'replace') await app.replaceDocument(out);
+  if (whole !== null) await app.replaceDocument(whole);
   else await app.applyTextAt(anchor, out);
   toast(how === 'replace' ? T('已替换全文') : T('已应用到文档'));
 }

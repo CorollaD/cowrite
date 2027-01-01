@@ -319,8 +319,11 @@ const TOOLS = [
       await app.newPost(dir === POSTS_ROOT ? '' : dir, use);
       const made = app.current?.id;
       if (!made || made === was) throw new Fail('没有新建成功');
+      let left;   // the article as this leaves it
       turn.undo.push(async () => {
         if (app.current?.id === made) await app.flush();
+        // Written in since, it is no longer only what was asked for.
+        if (left !== undefined && !same((await api('GET', `/posts/${made}`)).body, left)) return false;
         await api('DELETE', `/posts/${made}?purge=1`);
         if (app.current?.id === made) app.leaveArticle();
         await app.refreshList();
@@ -331,6 +334,7 @@ const TOOLS = [
       else if (title || text) await write(`# ${title || T('新文章')}\n\n${text.trim()}${text ? '\n' : ''}`);
       turn.kept.add(made);
       await app.flush();
+      left = (await read()).text;
       return `已新建并打开 ${nameOf(made)}。\n` + listBlocks((await read()).blocks, 2000);
     },
   }, {
@@ -381,8 +385,8 @@ const TOOLS = [
         }
         return `已把「${old}」移到回收站`;
       }
-      if (action === 'hide') { await app.hidePost(p); return post(p.id) ? '没有移除' : '已从列表移除，文件还在'; }
-      if (action === 'subpage') { await newSubpage(p); await settle(); return `已在「${old}」下新建子页面`; }
+      if (action === 'hide') { await app.hidePost(p); turn.fixed = true; return post(p.id) ? '没有移除' : '已从列表移除，文件还在'; }
+      if (action === 'subpage') { await newSubpage(p); turn.fixed = true; await settle(); return `已在「${old}」下新建子页面`; }
       if (action === 'compare') { await openReference(p.id); return `右侧正在对照「${old}」`; }
       await revealPost(p);
       return '已在文件管理器里显示';
@@ -400,16 +404,33 @@ const TOOLS = [
         const made = await api('POST', '/folders', { parent, name: value.trim(), number: false });
         app.setExpanded(parent, true);
         await app.refreshList();
-        turn.undo.push(async () => { await api('DELETE', '/folders', { path: made.path }); await app.refreshList(); return true; });
+        turn.undo.push(async () => {
+          await app.refreshList();
+          if (app.allPosts.some(p => p.path.replaceAll('\\', '/').startsWith(made.path + '/'))) return false;   // in use by now
+          await api('DELETE', '/folders', { path: made.path });
+          await app.refreshList();
+          return true;
+        });
         return '已新建。现在的目录：\n' + list();
       }
       const path = folderAt(folder);
       if (path === POSTS_ROOT) throw new Fail('不能对最上层做这个操作，要指明目录');
       const label = path.split('/').pop();
-      if (action === 'rename') { if (!value.trim()) throw new Fail('没有给新名字'); await renameFolder(path, value.trim()); }
-      else if (action === 'move') await put({ folder: path }, folderAt(value));
-      else if (action === 'top_level') await toSection(path);
-      else {
+      if (action === 'rename') {
+        if (!value.trim()) throw new Fail('没有给新名字');
+        const now = await renameFolder(path, value.trim());
+        if (!now) throw new Fail('没有改成');
+        turn.undo.push(async () => Boolean(await renameFolder(now, label)));
+      } else if (action === 'move') {
+        const dir = folderAt(value), was = path.replace(/\/[^/]*$/, '');
+        if (dir === was) return '已经在那个目录里';
+        const now = await put({ folder: path }, dir);
+        if (!now) throw new Fail('没有移动成功');
+        turn.undo.push(async () => Boolean(await put({ folder: now }, was)));
+      } else if (action === 'top_level') {
+        if (!await toSection(path)) throw new Fail('没有设成一级目录');
+        turn.fixed = true;
+      } else {
         if (!await consent(turn, T`删除「${label}」？`, T('连同里面的文章一起移到回收站，可以恢复。'), T('删除'))) return refused;
         const before = new Set((await api('GET', '/trash')).map(t => t.id));
         await app.deleteFolder(path, label);
@@ -428,6 +449,7 @@ const TOOLS = [
       const t = all[Number(String(id).replace(/\D/g, '')) - 1];
       if (!t) throw new Fail('没有这一项，先 list');
       const { postId } = await api('POST', `/trash/${t.id}/restore`);
+      turn.fixed = true;
       await app.refreshList();
       return `已恢复「${t.title}」` + (postId ? `，编号 ${nameOf(postId)}` : '');
     },
@@ -652,10 +674,10 @@ const TOOLS = [
     run: async () => readScreen(),
   }, {
     name: 'press', description: '点击 read_screen 里的一个按钮。', args: { id: str('编号，例如 e12') }, need: ['id'],
-    run: ({ id }, turn) => press(id, turn),
+    run: ({ id }, turn) => { turn.fixed = true; return press(id, turn); },
   }, {
     name: 'fill', description: '填写输入框、选择选项或勾选。选项填选项名，勾选框填 on 或 off。', args: { id: str('编号'), value: str('内容'), enter: yes('填完按回车') }, need: ['id', 'value'],
-    run: ({ id, value, enter }, turn) => fill(id, String(value), enter, turn),
+    run: ({ id, value, enter }, turn) => { turn.fixed = true; return fill(id, String(value), enter, turn); },
   }, {
     name: 'copy_for_wechat', description: '把当前文章带排版复制到剪贴板，用来粘贴到公众号后台。', args: {}, label: () => T('复制到公众号'),
     async run() {
@@ -701,10 +723,12 @@ const talk = [];      // what was said and done, for "again" and "it"
 export const forget = () => { talk.length = 0; };
 
 function begin(signal, show) {
-  return { signal, step: show.step, text: show.text, undo: [], kept: new Set(), selected: null, did: [] };
+  return { signal, step: show.step, text: show.text, undo: [], fixed: false, kept: new Set(), selected: null, did: [] };
 }
+// fixed: some of it cannot be taken back from here. That is remembered too,
+// or "undo" would take back something older instead.
 function finish(turn, said) {
-  if (turn.undo.length) done.push({ said, undo: turn.undo });
+  if (turn.undo.length || turn.fixed) done.push({ said, undo: turn.undo, fixed: turn.fixed });
   if (done.length > 30) done.shift();
 }
 
@@ -713,11 +737,12 @@ function finish(turn, said) {
 export async function undoLast() {
   const last = done.pop();
   if (!last) return '';
-  let missed = false;
+  if (!last.undo.length) return T`「${clip(last.said, 20)}」做的事不能用语音撤销，要手动改回来`;
+  let missed = last.fixed;
   for (const back of last.undo.reverse()) {
     try { if (!await back()) missed = true; } catch { missed = true; }
   }
-  return missed ? T`「${clip(last.said, 20)}」有的地方后来又改过，没能全部撤销，可以在版本历史里找回` : T`已撤销「${clip(last.said, 20)}」`;
+  return missed ? T`「${clip(last.said, 20)}」没能全部撤销：有的地方后来又改过，或者要手动改回来` : T`已撤销「${clip(last.said, 20)}」`;
 }
 
 // What goes wrong is told to the model, or thrown if there is none to tell.
@@ -773,6 +798,9 @@ export async function instruct(said, signal, show) {
     finish(turn, said);
   }
 }
+
+// For what was pressed on the person's word alone.
+export const pressed = said => finish({ undo: [], fixed: true }, said);
 
 // Runs one tool without asking the model which, for the plainest requests.
 // Resolves to what the tool says.

@@ -280,6 +280,7 @@ export async function put(what, dir, spot) {
   app.setExpanded(dir, true);
   await app.refreshList();
   if (from !== dir) toast(T`已移动到「${folderLabel(dir)}」${linkNote(moved)}`);
+  return moved?.path;
 }
 async function resetOrder(dir) {
   if (await attempt(() => api('PUT', '/order', { dir, names: [] }))) await app.refreshList();
@@ -379,16 +380,20 @@ export async function toSection(path) {
   app.moveExpanded(path, at);
   app.setExpanded(at, true);
   await setSections([...app.sections, nameOf(at)]);
+  return at;
 }
 
+// Resolves to where the folder is now, if that worked.
 export async function renameFolder(path, name) {
+  let moved;
   if (!await attempt(async () => {
-    const moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
+    moved = await app.moveFiles(() => api('POST', '/folders/move', { path, parent: parentOf(path), name }));
     if (!moved) return;
     app.moveExpanded(path, moved.path);
     if (linkNote(moved)) toast(T('已重命名') + linkNote(moved));
   })) return;
   await app.refreshList();
+  return moved?.path;
 }
 
 // The tree shows titles, so that is what a page's name is.
@@ -1008,7 +1013,7 @@ function wrapCanvasLines(ctx, text, maxW, maxLines = 3) {
   if (!chars.length) return [];
   const lines = [];
   let line = '';
-  for (const ch of chars) {
+  for (const [i, ch] of chars.entries()) {
     if (ch === '\n') {
       lines.push(line);
       line = '';
@@ -1021,7 +1026,7 @@ function wrapCanvasLines(ctx, text, maxW, maxLines = 3) {
       line = ch;
       if (lines.length >= maxLines - 1) {
         // Fill last line with remaining text truncated by ellipsis.
-        const rest = chars.slice(chars.indexOf(ch)).join('');
+        const rest = chars.slice(i).join('');
         let tail = '';
         for (const c of [...rest]) {
           if (ctx.measureText(tail + c + '…').width > maxW) break;

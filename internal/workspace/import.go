@@ -182,7 +182,7 @@ func (im *Import) Finish() (entries []*Entry, missing int, err error) {
 
 	base := folderName(im.name)
 	dest := filepath.Join(im.w.PostsDir(), base)
-	for i := 2; exists(dest); i++ {
+	for i := 2; exists(dest) || besidePage(dest) != nil; i++ {
 		dest = filepath.Join(im.w.PostsDir(), fmt.Sprintf("%s-%d", base, i))
 	}
 	for _, p := range im.posts {

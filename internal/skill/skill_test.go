@@ -31,6 +31,17 @@ func TestSaveListDelete(t *testing.T) {
 	if all, _ := s.List(); len(all) != 0 {
 		t.Errorf("still listed: %+v", all)
 	}
+
+	// Finder leaves a file of its own, and with it the folder stays.
+	if err := os.MkdirAll(filepath.Join(s.Dir(), "风格"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir(), "风格", ".DS_Store"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(sample, ""); err != nil {
+		t.Errorf("a deleted skill cannot be added again: %v", err)
+	}
 }
 
 func TestRefusesBadSkills(t *testing.T) {

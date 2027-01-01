@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/pressly/goose/v3"
@@ -21,13 +22,17 @@ type DB struct {
 	*sqlx.DB
 }
 
+// pathEscaper keeps what means something in a URI from ending the path early,
+// which would open another file, or one that is thrown away.
+var pathEscaper = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+
 // Open opens the index at path and brings it up to the latest schema.
 func Open(path string) (*DB, error) {
 	// WAL keeps readers from blocking the writer; busy_timeout absorbs the
 	// brief contention when the watcher and an HTTP save overlap.
 	dsn := fmt.Sprintf(
 		"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
-		path,
+		pathEscaper.Replace(path),
 	)
 	db, err := sqlx.Open("sqlite", dsn)
 	if err != nil {

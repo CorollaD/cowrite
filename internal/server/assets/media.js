@@ -164,6 +164,7 @@ richEl.addEventListener('keydown', e => {
 // ---- 出现与消失 -----------------------------------------------------------
 
 richEl.addEventListener('click', e => {
+  if (e.target.closest('.cw-html')) return;   // kept as written, not edited here
   const a = e.target.closest('a[href]'), img = e.target.closest('img');
   if (a && !img) {
     const href = a.getAttribute('href');

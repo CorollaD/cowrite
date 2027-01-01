@@ -343,7 +343,8 @@ func (w *Workspace) Restore(id string) (string, error) {
 	}
 	base := strings.TrimSuffix(filepath.Base(to), ext)
 	taken := func(to string) bool {
-		return exists(to) || tree != "" && (exists(strings.TrimSuffix(to, ext)) || besidePage(strings.TrimSuffix(to, ext)) != nil)
+		// A folder of the same name would become the page's subpages.
+		return exists(to) || tree == "" && isMarkdown(to) && exists(SubpagesDir(to)) || tree != "" && (exists(strings.TrimSuffix(to, ext)) || besidePage(strings.TrimSuffix(to, ext)) != nil)
 	}
 	for i := 2; taken(to); i++ {
 		to = filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, i, ext))

@@ -13,14 +13,24 @@ import (
 )
 
 // useShellPath adds the PATH of the user's login shell to this process's.
-var useShellPath = sync.OnceFunc(addShellPath)
+// Once is enough, but a shell that was too slow is asked again next time.
+func useShellPath() {
+	shellPath.Lock()
+	defer shellPath.Unlock()
+	shellPath.added = shellPath.added || addShellPath()
+}
 
-func addShellPath() {
+var shellPath struct {
+	sync.Mutex
+	added bool
+}
+
+func addShellPath() bool {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	// Marked, because a shell's startup files may print things of their own.
 	const mark = "__cowrite_path__"
@@ -32,9 +42,9 @@ func addShellPath() {
 	out, _ := cmd.Output()
 	parts := strings.Split(string(out), mark)
 	if len(parts) < 3 || parts[1] == "" {
-		return
+		return false
 	}
-	os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+parts[1])
+	return os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+parts[1]) == nil
 }
 
 func hideWindow(*exec.Cmd) {}

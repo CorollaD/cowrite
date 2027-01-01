@@ -36,6 +36,9 @@ const (
 	// converted back with ToMarkdown: whatever markdown cannot be read off
 	// the HTML again is recorded in it.
 	ProfileRich Profile = "rich"
+	// ProfileSource also records the source of formulas and diagrams, for
+	// formats that cannot hold the drawings.
+	ProfileSource Profile = "source"
 )
 
 // Result is rendered output plus what the caller needs to present it.
@@ -56,9 +59,11 @@ type Renderer struct {
 	preview goldmark.Markdown
 	// rich records sources and leaves code unhighlighted, since the
 	// highlighter's output does not say which language it was.
-	rich  goldmark.Markdown
-	cache *svgCache
-	math  *mathRenderer
+	rich goldmark.Markdown
+	// source is rich without what only an editor needs.
+	source goldmark.Markdown
+	cache  *svgCache
+	math   *mathRenderer
 }
 
 func New() *Renderer {
@@ -72,7 +77,8 @@ func (r *Renderer) init() {
 		r.preview.Parser().AddOptions(parser.WithASTTransformers(
 			util.Prioritized(sourceLines{}, 1000),
 		))
-		r.rich = newMarkdown(mathExt{r: r, keep: true}, imageExt{})
+		r.rich = newMarkdown(mathExt{r: r, keep: true}, imageExt{}, rawHTMLExt{})
+		r.source = newMarkdown(mathExt{r: r, keep: true}, imageExt{})
 	})
 }
 
@@ -118,12 +124,14 @@ func (r *Renderer) Render(md string, profile Profile, themeID string) (*Result, 
 		gm = r.preview
 	case ProfileRich:
 		gm = r.rich
+	case ProfileSource:
+		gm = r.source
 	}
 	var buf bytes.Buffer
 	if err := gm.Convert([]byte(md), &buf); err != nil {
 		return nil, fmt.Errorf("render markdown: %w", err)
 	}
-	body := r.applyMermaid(buf.String(), profile == ProfileRich)
+	body := r.applyMermaid(buf.String(), profile == ProfileRich || profile == ProfileSource)
 
 	switch profile {
 	case ProfileWeChat:
@@ -133,7 +141,7 @@ func (r *Renderer) Render(md string, profile Profile, themeID string) (*Result, 
 		}
 		return &Result{HTML: out, Theme: theme.ID}, nil
 
-	case ProfileGeneric, ProfileRich:
+	case ProfileGeneric, ProfileRich, ProfileSource:
 		return &Result{HTML: body, Theme: theme.ID}, nil
 
 	default: // ProfilePreview

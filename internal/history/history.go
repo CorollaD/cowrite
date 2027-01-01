@@ -47,7 +47,15 @@ func (h *History) Snapshot(postID, body, kind string) (*store.Version, error) {
 
 	last, _ := h.db.LatestVersion(postID)
 	if last != nil && last.ContentHash == hash {
-		return last, nil // nothing changed
+		// Nothing changed, but what was asked for must not be pruned like an
+		// automatic one.
+		if last.Kind == store.KindAuto && kind != store.KindAuto {
+			if err := h.db.SetVersionKind(last.ID, kind); err != nil {
+				return nil, err
+			}
+			last.Kind = kind
+		}
+		return last, nil
 	}
 	if kind == store.KindAuto && !h.worthTaking(last, words) {
 		return nil, nil

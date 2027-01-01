@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"sync"
 
 	"github.com/corollad/cowrite/internal/store"
@@ -122,6 +123,9 @@ func (ix *Index) IndexFile(path string) error {
 // matter so hand-dropped markdown becomes a first-class post.
 func (ix *Index) upsert(e workspace.Entry) error {
 	post := e.Post
+	if ix.isCopy(e) {
+		post.Meta.ID = ""
+	}
 	if post.Meta.ID == "" {
 		post.EnsureIDs(e.MTime)
 		saved, err := ix.ws.Save(e.Path, post, e.Hash)
@@ -168,6 +172,32 @@ func (ix *Index) upsert(e workspace.Entry) error {
 		Cover:       post.Meta.Cover,
 		Props:       string(props),
 	})
+}
+
+// isCopy reports whether a file has its ID from another that is still there,
+// as when it was duplicated in the file manager or by a syncing service. With
+// one ID between them only one would be listed, and a save could go to the
+// other.
+func (ix *Index) isCopy(e workspace.Entry) bool {
+	id := e.Post.Meta.ID
+	if id == "" || workspace.IsOutside(e.RelPath) {
+		return false
+	}
+	prior, err := ix.db.GetPost(id)
+	if err != nil || prior.Path == e.RelPath {
+		return false
+	}
+	// Renamed, if only in the case of its letters, it is still the same file.
+	path := ix.ws.Abs(prior.Path)
+	there, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if here, err := os.Stat(e.Path); err != nil || os.SameFile(here, there) {
+		return false
+	}
+	other, err := ix.ws.Load(path)
+	return err == nil && other.Post.Meta.ID == id
 }
 
 // Remove marks a path as deleted in the index.

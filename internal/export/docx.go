@@ -5,14 +5,21 @@ package export
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"strings"
 
 	"golang.org/x/net/html"
 )
 
-// DOCX builds a Word document from rendered HTML.
+// DOCX builds a Word document from rendered HTML. Pictures are taken from
+// data URIs; any other is named in the text, as are formulas and diagrams,
+// which are written as the markdown they were drawn from.
 //
 // A .docx is a zip of OOXML parts, so it is written directly rather than
 // through a library: the ones available either only find-and-replace in an
@@ -25,7 +32,8 @@ func DOCX(htmlStr, title string) ([]byte, error) {
 	}
 
 	var body strings.Builder
-	walkDocx(doc, &body, blockCtx{})
+	media := &docxMedia{}
+	walkDocx(doc, &body, blockCtx{media: media})
 	if strings.TrimSpace(body.String()) == "" {
 		body.WriteString(docxPara("", runProps{}))
 	}
@@ -33,15 +41,21 @@ func DOCX(htmlStr, title string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	parts := map[string]string{
-		"[Content_Types].xml": contentTypes,
-		"_rels/.rels":         rootRels,
-		"word/styles.xml":     docxStyles,
+		"word/_rels/document.xml.rels": media.rels(),
+		"[Content_Types].xml":          contentTypes,
+		"_rels/.rels":                  rootRels,
+		"word/styles.xml":              docxStyles,
 		"word/document.xml": xmlHeader +
-			`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+			`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"` +
+			` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"` +
+			` xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">` +
 			`<w:body>` + body.String() +
 			`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>` +
 			`<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>` +
 			`</w:body></w:document>`,
+	}
+	for i, m := range media.files {
+		parts["word/media/"+mediaName(i, m.ext)] = string(m.data)
 	}
 	for name, content := range parts {
 		w, err := zw.Create(name)
@@ -68,40 +82,197 @@ type blockCtx struct {
 	style string // paragraph style id
 	runs  runProps
 	list  bool
+	depth int // of lists it is in
+	media *docxMedia
 }
 
-// walkDocx turns the HTML tree into OOXML paragraphs.
+// walkDocx turns the HTML tree into OOXML paragraphs. Text and inline
+// elements between blocks become a paragraph of their own.
 func walkDocx(n *html.Node, out *strings.Builder, ctx blockCtx) {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		switch c.Type {
-		case html.TextNode:
-			// Text directly inside a block is emitted by its parent.
-		case html.ElementNode:
-			switch c.Data {
-			case "h1", "h2", "h3", "h4", "h5", "h6":
-				out.WriteString(docxPara(collectText(c), runProps{}, "Heading"+string(c.Data[1])))
-			case "p":
-				out.WriteString(docxParaRich(c, ctx))
-			case "li":
-				inner := blockCtx{runs: ctx.runs, list: true}
-				out.WriteString(docxParaRich(c, inner))
-			case "blockquote":
-				walkDocx(c, out, blockCtx{style: "Quote", runs: ctx.runs})
-			case "pre":
-				for _, line := range strings.Split(collectText(c), "\n") {
-					out.WriteString(docxPara(line, runProps{mono: true}, "Code"))
-				}
-			case "hr":
-				out.WriteString(docxPara("", runProps{}))
-			case "table":
-				// Tables degrade to one paragraph per row; a real w:tbl is
-				// more markup than this is worth for an export.
-				walkDocxTable(c, out)
-			case "ul", "ol", "div", "section", "article", "main", "body", "html", "head":
-				walkDocx(c, out, ctx)
+	text := &html.Node{Type: html.ElementNode, Data: "p"}
+	flush := func() {
+		if strings.TrimSpace(collectText(text)) != "" {
+			trimEnds(text)
+			out.WriteString(docxParaRich(text, ctx))
+		}
+		text = &html.Node{Type: html.ElementNode, Data: "p"}
+	}
+	var next *html.Node
+	for c := n.FirstChild; c != nil; c = next {
+		next = c.NextSibling
+		if c.Type != html.ElementNode {
+			if c.Type == html.TextNode {
+				n.RemoveChild(c)
+				text.AppendChild(c)
 			}
+			continue
+		}
+		_, drawn := sourceOf(c)
+		switch {
+		case drawn && c.Data == "div":
+			flush()
+			docxCode(collectText(c), out)
+			continue
+		case drawn:
+			n.RemoveChild(c)
+			text.AppendChild(c)
+			continue
+		}
+		switch c.Data {
+		case "h1", "h2", "h3", "h4", "h5", "h6":
+			flush()
+			out.WriteString(docxPara(collectText(c), runProps{}, "Heading"+string(c.Data[1])))
+		case "p", "dt", "summary", "figcaption":
+			flush()
+			out.WriteString(docxParaRich(c, ctx))
+		case "li":
+			flush()
+			walkDocx(c, out, blockCtx{runs: ctx.runs, list: true, depth: ctx.depth, media: ctx.media})
+		case "blockquote":
+			flush()
+			walkDocx(c, out, blockCtx{style: "Quote", runs: ctx.runs, media: ctx.media})
+		case "pre":
+			flush()
+			docxCode(collectText(c), out)
+		case "hr":
+			flush()
+			out.WriteString(docxPara("", runProps{}))
+		case "table":
+			flush()
+			// Tables degrade to one paragraph per row; a real w:tbl is
+			// more markup than this is worth for an export.
+			walkDocxTable(c, out)
+		case "ul", "ol", "dd":
+			flush()
+			inner := ctx
+			inner.depth++
+			walkDocx(c, out, inner)
+		case "html", "head", "body", "div", "section", "article", "main", "header", "footer",
+			"aside", "nav", "address", "center", "figure", "details", "dl":
+			flush()
+			walkDocx(c, out, ctx)
+		case "script", "style", "title", "template":
+		default:
+			n.RemoveChild(c)
+			text.AppendChild(c)
 		}
 	}
+	flush()
+}
+
+func docxCode(text string, out *strings.Builder) {
+	for _, line := range strings.Split(text, "\n") {
+		out.WriteString(docxPara(line, runProps{mono: true}, "Code"))
+	}
+}
+
+// sourceOf is the markdown a formula or diagram was drawn from.
+func sourceOf(n *html.Node) (string, bool) { return attr(n, "data-md") }
+
+func attr(n *html.Node, key string) (string, bool) {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val, true
+		}
+	}
+	return "", false
+}
+
+// trimEnds drops the line breaks of the source around the text of an item.
+func trimEnds(n *html.Node) {
+	if c := n.FirstChild; c != nil && c.Type == html.TextNode {
+		c.Data = strings.TrimLeft(c.Data, "\n")
+	}
+	if c := n.LastChild; c != nil && c.Type == html.TextNode {
+		c.Data = strings.TrimRight(c.Data, "\n")
+	}
+}
+
+// docxMedia collects the pictures of a document.
+type docxMedia struct {
+	files []struct {
+		ext  string
+		data []byte
+	}
+}
+
+func mediaName(i int, ext string) string { return fmt.Sprintf("image%d.%s", i+1, ext) }
+
+func (m *docxMedia) rels() string {
+	var sb strings.Builder
+	sb.WriteString(xmlHeader + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		`<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`)
+	for i, f := range m.files {
+		fmt.Fprintf(&sb, `<Relationship Id="rIdImage%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/%s"/>`,
+			i+1, mediaName(i, f.ext))
+	}
+	sb.WriteString(`</Relationships>`)
+	return sb.String()
+}
+
+// Sizes in a document are in EMU: 9525 to a pixel, and this many to the
+// width of the text and to most of the height of a page.
+const (
+	emuPerPixel = 9525
+	maxEMUWidth = 5731510
+	maxEMUTall  = 8000000
+)
+
+// run adds a picture to the document and returns the run that shows it.
+func (m *docxMedia) run(img *html.Node) (string, bool) {
+	src, _ := attr(img, "src")
+	head, body, ok := strings.Cut(src, ";base64,")
+	if m == nil || !ok || !strings.HasPrefix(head, "data:image/") {
+		return "", false
+	}
+	data, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		return "", false
+	}
+	size, ext, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || size.Width <= 0 || size.Height <= 0 {
+		return "", false // a format Word would not show either
+	}
+	w, h := float64(size.Width*emuPerPixel), float64(size.Height*emuPerPixel)
+	scale := min(1, maxEMUWidth/w, maxEMUTall/h)
+	cx, cy := int(w*scale), int(h*scale)
+
+	m.files = append(m.files, struct {
+		ext  string
+		data []byte
+	}{ext, data})
+	id := len(m.files)
+	alt, _ := attr(img, "alt")
+	return fmt.Sprintf(`<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">`+
+		`<wp:extent cx="%[2]d" cy="%[3]d"/><wp:docPr id="%[1]d" name="Picture %[1]d" descr="%[4]s"/>`+
+		`<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">`+
+		`<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">`+
+		`<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">`+
+		`<pic:nvPicPr><pic:cNvPr id="%[1]d" name="Picture %[1]d"/><pic:cNvPicPr/></pic:nvPicPr>`+
+		`<pic:blipFill><a:blip r:embed="rIdImage%[1]d"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`+
+		`<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="%[2]d" cy="%[3]d"/></a:xfrm>`+
+		`<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`+
+		`</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`,
+		id, cx, cy, escapeXML(alt)), true
+}
+
+// imageText stands in for a picture that cannot be shown.
+func imageText(img *html.Node) string {
+	if alt, _ := attr(img, "alt"); strings.TrimSpace(alt) != "" {
+		return "[" + strings.TrimSpace(alt) + "]"
+	}
+	return "[image]"
+}
+
+// checkbox is a task's box, whose state would be lost with the element.
+func checkbox(input *html.Node) string {
+	if t, _ := attr(input, "type"); t != "checkbox" {
+		return ""
+	}
+	if _, done := attr(input, "checked"); done {
+		return "☑"
+	}
+	return "☐"
 }
 
 func walkDocxTable(n *html.Node, out *strings.Builder) {
@@ -141,8 +312,24 @@ func docxParaRich(n *html.Node, ctx blockCtx) string {
 					runs.WriteString(docxRun(c.Data, rp))
 				}
 			case html.ElementNode:
+				if md, ok := sourceOf(c); ok {
+					runs.WriteString(docxRun(md, runProps{mono: true}))
+					continue
+				}
 				next := rp
 				switch c.Data {
+				case "img":
+					if run, ok := ctx.media.run(c); ok {
+						runs.WriteString(run)
+					} else {
+						runs.WriteString(docxRun(imageText(c), rp))
+					}
+					continue
+				case "input":
+					if box := checkbox(c); box != "" {
+						runs.WriteString(docxRun(box, rp))
+					}
+					continue
 				case "strong", "b":
 					next.bold = true
 				case "em", "i":
@@ -166,7 +353,7 @@ func docxParaRich(n *html.Node, ctx blockCtx) string {
 	if ctx.list {
 		style = "ListParagraph"
 	}
-	return `<w:p>` + paraProps(style, ctx.list) + runs.String() + `</w:p>`
+	return `<w:p>` + paraProps(style, ctx.depth) + runs.String() + `</w:p>`
 }
 
 func docxPara(text string, rp runProps, style ...string) string {
@@ -174,11 +361,12 @@ func docxPara(text string, rp runProps, style ...string) string {
 	if len(style) > 0 {
 		st = style[0]
 	}
-	return `<w:p>` + paraProps(st, false) + docxRun(text, rp) + `</w:p>`
+	return `<w:p>` + paraProps(st, 0) + docxRun(text, rp) + `</w:p>`
 }
 
-func paraProps(style string, list bool) string {
-	if style == "" && !list {
+// paraProps indents a paragraph by how many lists it is in.
+func paraProps(style string, depth int) string {
+	if style == "" && depth == 0 {
 		return ""
 	}
 	var sb strings.Builder
@@ -186,8 +374,8 @@ func paraProps(style string, list bool) string {
 	if style != "" {
 		sb.WriteString(`<w:pStyle w:val="` + style + `"/>`)
 	}
-	if list {
-		sb.WriteString(`<w:ind w:left="720"/>`)
+	if depth > 0 {
+		fmt.Fprintf(&sb, `<w:ind w:left="%d"/>`, 720*depth)
 	}
 	sb.WriteString(`</w:pPr>`)
 	return sb.String()
@@ -220,8 +408,19 @@ func collectText(n *html.Node) string {
 		if x.Type == html.TextNode {
 			sb.WriteString(x.Data)
 		}
-		if x.Type == html.ElementNode && x.Data == "br" {
-			sb.WriteString("\n")
+		if x.Type == html.ElementNode {
+			if md, ok := sourceOf(x); ok {
+				sb.WriteString(md)
+				return
+			}
+			switch x.Data {
+			case "br":
+				sb.WriteString("\n")
+			case "img":
+				sb.WriteString(imageText(x))
+			case "input":
+				sb.WriteString(checkbox(x))
+			}
 		}
 		for c := x.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
@@ -242,6 +441,9 @@ const xmlHeader = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\
 const contentTypes = xmlHeader + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="png" ContentType="image/png"/>
+<Default Extension="jpeg" ContentType="image/jpeg"/>
+<Default Extension="gif" ContentType="image/gif"/>
 <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`
@@ -254,6 +456,7 @@ const docxStyles = xmlHeader + `<w:styles xmlns:w="http://schemas.openxmlformats
 <w:docDefaults><w:rPrDefault><w:rPr>
 <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="SimSun"/>
 <w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>
 <w:pPr><w:spacing w:before="320" w:after="160"/></w:pPr>
 <w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>

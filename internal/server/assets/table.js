@@ -85,7 +85,8 @@ const OPS = {
 
 const cellOf = node => {
   const cell = (node?.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.('td, th');
-  return cell && richEl.contains(cell) ? cell : null;
+  // One in a box of HTML is kept as written, so changes would not last.
+  return cell && richEl.contains(cell) && !cell.closest('.cw-html') ? cell : null;
 };
 
 // Rows of equal length. A merged cell keeps its content in the first of its

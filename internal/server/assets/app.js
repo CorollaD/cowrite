@@ -877,7 +877,11 @@ function markEdited(delay) {
 let saveQueue = Promise.resolve(true);
 function save() {
   clearTimeout(saveTimer);
-  saveQueue = saveQueue.then(saveNow);
+  // One that fails must not keep the later ones from running.
+  saveQueue = saveQueue.then(saveNow).catch(err => {
+    setStatus(T('保存失败：') + err.message, true);
+    return false;
+  });
   return saveQueue;
 }
 
@@ -926,9 +930,20 @@ async function resolveConflict(post, disk) {
     return saveNow();
   }
   if (choice === 'disk') {
+    const mine = editor.value, old = post.hash;
     post.hash = disk.diskHash;
     editor.value = disk.diskBody;
-    await afterLoad();
+    try {
+      await afterLoad();
+    } catch (err) {
+      // Rich text still shows the other version, which the next save would
+      // write over the file: back to where the question was asked.
+      if (current !== post) throw err;
+      post.hash = old;
+      editor.value = mine;
+      dirty = true;
+      throw err;
+    }
     setStatus(T('已载入磁盘版本'));
     return true;
   }
@@ -2325,7 +2340,7 @@ $('#resultInsert').onclick = async () => {
 const micBtn = $('#mic'),
       rawToggle = $('#rawToggle'), rawText = $('#rawText');
 
-let recorder = null, chunks = [], recording = false;
+let recording = false;
 let localStatusTimer = null;
 
 async function loadVoice() {
@@ -2471,8 +2486,10 @@ const LOCAL_WAV_RATE = 16000;
 
 let partials = [];      // transcribed text per finished chunk
 let pendingChunks = 0;  // chunk requests still in flight
+let missed = [];        // [wav, index] of the chunks that failed
+let finishing = false;  // the last dictation still needs the three above
 let recorderStream = null;
-let pcmCapture = null;  // active Web Audio PCM recorder for local offline ASR
+let pcmCapture = null;  // the recorder, while recording
 
 // Whether the person still wants to record. Opening the microphone takes a
 // moment, and the key may be up again before it is ready.
@@ -2534,8 +2551,10 @@ function encodeWav16k(buffers, srcRate) {
 }
 
 // onStop gets the whole recording. live also transcribes it in slices while
-// it is still running.
-function startLocalPCMRecorder(stream, { live, onStop }) {
+// it is still running. The slices are WAV because each has to make sense on
+// its own: those of a MediaRecorder after the first do not, and with the
+// first put before them its words are heard again in every one.
+function startPCMRecorder(stream, { live, onStop }) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const ctx = new AudioCtx();
   const source = ctx.createMediaStreamSource(stream);
@@ -2597,6 +2616,7 @@ let recordingFor = 'dictation';
 
 async function startRecording(purpose = 'dictation') {
   if (recording || micWanted) return;
+  if (finishing) { toast(T('上一段还在整理，稍等一下再说')); return; }
   micWanted = true;
   recordingFor = purpose;
   const command = purpose === 'command';
@@ -2608,34 +2628,10 @@ async function startRecording(purpose = 'dictation') {
       return;
     }
     recorderStream = stream;
-    chunks = [];
     partials = [];
+    missed = [];
     pendingChunks = 0;
-
-    if (voiceCfg?.providerId === 'local') {
-      recorder = null;
-      startLocalPCMRecorder(recorderStream, { live: !command, onStop: command ? sendCommand : finishRecording });
-    } else {
-      recorder = new MediaRecorder(recorderStream);
-      recorder.ondataavailable = e => {
-        if (!e.data.size) return;
-        chunks.push(e.data);
-        // Each slice is a standalone clip: transcribe it now.
-        if (!command) transcribeChunk(e.data, partials.length);
-      };
-      recorder.onstop = async () => {
-        // Release the mic as soon as recording ends: a live indicator that
-        // outlasts the recording is alarming and rightly so.
-        recorderStream.getTracks().forEach(t => t.stop());
-        recorderStream = null;
-        if (command) await sendCommand(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), 'clip.webm');
-        else await finishRecording();
-      };
-
-      // timeslice makes MediaRecorder emit data periodically instead of
-      // once at the end.
-      recorder.start(CHUNK_MS);
-    }
+    startPCMRecorder(recorderStream, { live: !command, onStop: command ? sendCommand : finishRecording });
     recording = true;
     if (command) {
       // Whatever result is showing stays: the command may be about it.
@@ -2668,39 +2664,15 @@ async function transcribeWavChunk(wavBlob, index) {
     const fd = new FormData();
     fd.append('audio', wavBlob, 'chunk.wav');
     const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.text && mine === partials) {
+    if (!res.ok) throw new Error(res.statusText);
+    const data = await res.json();
+    if (data.text && mine === partials) {
       mine[index] = data.text;
       showPartials();
     }
   } catch {
-    // A dropped chunk is not fatal: the final pass still has the audio.
-  } finally {
-    if (mine === partials) pendingChunks--;
-  }
-}
-
-async function transcribeChunk(blob, index) {
-  // A webm slice after the first carries no header, so it is sent with
-  // the first slice prepended to stay decodable.
-  const payload = index === 0
-    ? blob
-    : new Blob([chunks[0], blob], { type: recorder.mimeType || 'audio/webm' });
-
-  const mine = partials;   // replaced when this recording is thrown away
-  mine[index] = '';
-  pendingChunks++;
-  try {
-    const fd = new FormData();
-    fd.append('audio', payload, 'chunk.webm');
-    const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.text && mine === partials) {
-      mine[index] = data.text;
-      showPartials();
-    }
-  } catch {
-    // A dropped chunk is not fatal: the final pass still has the audio.
+    // Not fatal: it is tried again when the recording ends.
+    if (mine === partials) missed.push([wavBlob, index]);
   } finally {
     if (mine === partials) pendingChunks--;
   }
@@ -2721,13 +2693,10 @@ function stopRecording() {
     micBtn.classList.remove('rec');
     setStatus(T('整理中…'));
   }
-  if (pcmCapture) {
-    const capture = pcmCapture;
-    pcmCapture = null;
-    capture.stop();
-  } else if (recorder) {
-    recorder.stop();
-  }
+  const capture = pcmCapture;
+  pcmCapture = null;
+  if (recordingFor === 'dictation') finishing = true;
+  capture?.stop().finally(() => { finishing = false; });
 }
 
 // Throws away what is being recorded and lets go of the microphone.
@@ -2737,17 +2706,9 @@ function cancelRecording() {
   recording = false;
   partials = [];
   pendingChunks = 0;
-  if (pcmCapture) {
-    const capture = pcmCapture;
-    pcmCapture = null;
-    capture.stop({ discard: true });
-  } else if (recorder) {
-    const stream = recorderStream;
-    recorderStream = null;
-    recorder.ondataavailable = null;
-    recorder.onstop = () => stream.getTracks().forEach(t => t.stop());
-    recorder.stop();
-  }
+  const capture = pcmCapture;
+  pcmCapture = null;
+  capture?.stop({ discard: true });
   if (recordingFor === 'command') {
     emit('voice-state', { state: 'idle' });
   } else {
@@ -2789,21 +2750,22 @@ function startCommand() {
 
 // finishRecording waits for the chunks still in flight, then cleans up the
 // assembled transcript in one pass rather than per chunk.
-async function finishRecording(fallbackBlob = null, fallbackName = 'clip.webm') {
+async function finishRecording(whole, name) {
   resultTitle.textContent = T('整理中…');
 
   for (let i = 0; i < 60 && pendingChunks > 0; i++) {
     await new Promise(r => setTimeout(r, 200));
   }
 
-  const transcript = partials.filter(Boolean).join('').trim();
-  if (!transcript) {
+  if (!partials.some(Boolean)) {
     // Nothing came back from the chunks; fall back to sending the whole
     // recording, which also covers a clip shorter than one slice.
-    const whole = fallbackBlob || new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
-    await sendAudio(whole, fallbackName);
+    await sendAudio(whole, name);
     return;
   }
+  for (const [wav, index] of missed.splice(0)) await transcribeWavChunk(wav, index);
+  if (missed.length || pendingChunks > 0) toast(T('有一段录音没能转写，请对照检查，补上漏掉的话'));
+  const transcript = partials.filter(Boolean).join('').trim();
 
   setStatus(dirty ? T('未保存') : T('已保存'));
   rawText.textContent = transcript;
@@ -2892,7 +2854,7 @@ function streamCleanup(r, transcript) {
   });
 }
 
-async function sendAudio(blob, filename = 'clip.webm') {
+async function sendAudio(blob, filename) {
   if (!blob.size) { setStatus(T('没有录到声音'), true); return; }
 
   const fd = new FormData();
@@ -3424,6 +3386,7 @@ async function showChanged({ hash, body }) {
 // shared across clips.
 const Ambience = (() => {
   let ctx = null, master = null, source = null, current = null;
+  let turn = 0;   // which start or stop was the last, as a clip may still be loading
   const cache = new Map();
 
   function audio() {
@@ -3449,11 +3412,13 @@ const Ambience = (() => {
     playing: () => current,
     async play(id, url) {
       this.stop();
+      const mine = turn;
       const c = audio();
       // Browsers keep the context suspended until a user gesture.
       if (c.state === 'suspended') await c.resume();
 
       const buf = await buffer(url);
+      if (mine !== turn) return;
       source = c.createBufferSource();
       source.buffer = buf;
       source.loop = true;
@@ -3465,6 +3430,7 @@ const Ambience = (() => {
       current = id;
     },
     stop() {
+      turn++;
       if (source) { try { source.stop(); } catch {} source = null; }
       current = null;
     },
@@ -4381,18 +4347,23 @@ function dispatchPrefix(v, changes) {
 }
 
 // Applies a prefix to every line the selection touches. If every line
-// already has it, it is removed instead.
-function mdLines(prefixFor, strip) {
+// already has it, it is removed instead. Lists leave out the empty
+// lines between selected paragraphs and keep the indent of nested items.
+function mdLines(prefixFor, strip, list = false) {
   const v = mdView(), st = v.state, { from, to } = st.selection.main;
   const first = st.doc.lineAt(from).number, last = st.doc.lineAt(to).number;
   const lines = [];
-  for (let n = first; n <= last; n++) lines.push(st.doc.line(n));
+  for (let n = first; n <= last; n++) {
+    const line = st.doc.line(n);
+    if (!list || first === last || line.text.trim()) lines.push(line);
+  }
 
-  const allHave = lines.every((l, i) => l.text.startsWith(prefixFor(i)));
+  const indent = l => list ? l.text.search(/\S|$/) : 0;
+  const allHave = lines.every((l, i) => l.text.startsWith(prefixFor(i), indent(l)));
   const changes = lines.map((l, i) => {
-    const existing = (l.text.match(strip) || [''])[0];
+    const at = indent(l), existing = (l.text.slice(at).match(strip) || [''])[0];
     const insert = allHave ? '' : prefixFor(i);
-    return { from: l.from, to: l.from + existing.length, insert };
+    return { from: l.from + at, to: l.from + at + existing.length, insert };
   });
   dispatchPrefix(v, changes);
   v.focus();
@@ -4421,7 +4392,9 @@ function mdBlock(text, selectFrom = 0, selectLen = 0, replace = false) {
 
 const stripInline = text => text
   .replace(/<\/?(span|u|font)\b[^>]*>/g, '')
-  .replace(/(\*\*|__|~~|\*|_|`)(.+?)\1/g, '$2')
+  .replace(/(\*\*|~~|\*|`)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+  // Within a word, as in user_id, an underscore is only a character.
+  .replace(/(?<![\p{L}\p{N}_])(__|_)(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/gu, '$2')
   .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
 
 // Removes inline markup and style spans from the selection.
@@ -4436,6 +4409,8 @@ function mdClear() {
 // The selection stays inside the span after a style is applied, so picking
 // another value, or none, has to change that span rather than add to it.
 function mdStyle(prop, value) {
+  // Font names come in double quotes, which would end the attribute.
+  value = value?.replaceAll('"', "'");
   const v = mdView(), st = v.state, { from, to } = st.selection.main;
   const tag = value ? `<span style="${prop}: ${value}">` : '', close = '</span>';
   const open = st.sliceDoc(Math.max(0, from - 200), from).match(/<span style="([\w-]+): [^"]*">$/);
@@ -4476,9 +4451,9 @@ const md = {
     v.focus();
   },
   quote: () => mdLines(() => '> ', /^>\s?/),
-  ul: () => mdLines(() => '- ', heading),
-  ol: () => mdLines(i => `${i + 1}. `, heading),
-  todo: () => mdLines(() => '- [ ] ', heading),
+  ul: () => mdLines(() => '- ', heading, true),
+  ol: () => mdLines(i => `${i + 1}. `, heading, true),
+  todo: () => mdLines(() => '- [ ] ', heading, true),
   hr: () => mdBlock('---'),
   link: () => {
     const v = mdView(), st = v.state, { from, to } = st.selection.main;
@@ -4806,7 +4781,8 @@ document.execCommand('defaultParagraphSeparator', false, 'p');
 
 // Shortcuts the browser does not provide for rich text on its own.
 richEl.addEventListener('keydown', e => {
-  if (!(e.metaKey || e.ctrlKey)) return;
+  // On a Mac, Ctrl+E and Ctrl+K move and delete within the line.
+  if (!(/Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey)) return;
   const k = e.key.toLowerCase();
   const name = k === 'k' ? 'link' : k === 'e' ? 'code' : (k === 'x' && e.shiftKey) ? 'strike' : null;
   if (!name) return;

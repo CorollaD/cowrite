@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,20 @@ var soundExts = map[string]string{
 	".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".oga": "audio/ogg",
 	".wav": "audio/wav", ".m4a": "audio/mp4", ".flac": "audio/flac",
 	".opus": "audio/opus",
+}
+
+// nameParam is a file name from the address. The router matches the address
+// as it was sent if that is not how Go would write it, as with brackets in a
+// name, and otherwise one that is decoded already.
+func nameParam(r *http.Request, key string) string {
+	name := chi.URLParam(r, key)
+	if r.URL.RawPath == "" {
+		return name
+	}
+	if dec, err := url.PathUnescape(name); err == nil {
+		return dec
+	}
+	return name
 }
 
 func (s *Server) soundsDir() string {
@@ -58,9 +73,9 @@ func (s *Server) handleListSounds(w http.ResponseWriter, r *http.Request) {
 
 // handleGetSound serves one audio file from the sounds directory.
 func (s *Server) handleGetSound(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
+	name := nameParam(r, "name")
 	// Only a bare filename: no traversal out of the sounds directory.
-	if name != filepath.Base(name) || strings.Contains(name, "..") {
+	if name != filepath.Base(name) {
 		http.NotFound(w, r)
 		return
 	}
@@ -155,8 +170,8 @@ func (s *Server) handleUploadSound(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteSound removes an uploaded loop.
 func (s *Server) handleDeleteSound(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if name != filepath.Base(name) || strings.Contains(name, "..") {
+	name := nameParam(r, "name")
+	if name != filepath.Base(name) {
 		http.NotFound(w, r)
 		return
 	}

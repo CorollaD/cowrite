@@ -138,7 +138,9 @@ bar.addEventListener('click', e => {
   if (b.dataset.go) go(+b.dataset.go);
   else if (b.classList.contains('close')) close();
   else if (b.dataset.replace === 'one' && matches[at]) {
-    const next = at;
+    // What was just put in may hold the searched text again: go on after it.
+    const fold = s => exact.checked ? s : s.toLowerCase();
+    const next = at + fold(to.value).split(fold(find.value)).length - 1;
     replace([matches[at]]);
     search();
     at = matches.length ? next % matches.length : -1;
