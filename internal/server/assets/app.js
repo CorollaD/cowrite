@@ -3231,6 +3231,10 @@ $('#statsClose').onclick = () => statsDlg.close();
 
 // The desktop app saves PDFs itself instead of opening a print dialog.
 const IN_DESKTOP_APP = navigator.userAgent.includes('Electron/');
+if (IN_DESKTOP_APP) {
+  document.documentElement.classList.add('desktop-app');
+  if (/Mac/.test(navigator.platform)) document.documentElement.classList.add('mac-app');
+}
 
 const EXPORT_FORMATS = [
   ['md',   'Markdown', T('源文件，含 front matter，可无损再导入')],

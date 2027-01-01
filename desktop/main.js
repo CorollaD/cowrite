@@ -49,11 +49,18 @@ function createWindow() {
     minWidth: 760, minHeight: 480,
     title: 'cowrite',
     backgroundColor: '#fcfbf8',
+    ...(isMac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } } : {}),
     show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   win = w;
   w.once('ready-to-show', () => w.show());
+  if (isMac) {
+    const syncFull = on => w.webContents.executeJavaScript(
+      `document.documentElement.classList.toggle('mac-fs', ${on}); 0`).catch(() => {});
+    w.on('enter-full-screen', () => syncFull(true));
+    w.on('leave-full-screen', () => syncFull(false));
+  }
 
   // A page with unsaved text refuses to close and saves instead. A browser
   // would show a prompt; Electron just does nothing, so closing is retried

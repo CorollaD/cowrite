@@ -135,6 +135,12 @@ select:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;
   background: var(--desk); border-bottom: 1px solid var(--border);
 }
+:root.mac-app #topBar { -webkit-app-region: drag; }
+:root.mac-app body:has(dialog[open], :popover-open) #topBar,
+:root.mac-app #topBar :is(button, a, input, select, #status.warn) { -webkit-app-region: no-drag; }
+:root.mac-app:not(.mac-fs) #topBar .top-left { padding-left: 70px; }
+/* Windows and Linux keep a native OS title bar that already names the app. */
+:root.desktop-app:not(.mac-app) .top-brand { visibility: hidden; }
 .top-left { display: flex; align-items: center; gap: 2px; min-width: 0; }
 body:not(.editing) #topBar :is(#undo, #redo) { opacity: 0; pointer-events: none; }
 .top-brand {
