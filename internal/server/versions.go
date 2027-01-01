@@ -138,7 +138,13 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "read post file", err)
 		return
 	}
-	v, err := s.history.Snapshot(postID, entry.Post.Body, store.KindManual)
+	// Those taken before each change by the AI add up, so they may be
+	// cleared in time, unlike the ones a person asked for.
+	kind := store.KindManual
+	if r.URL.Query().Get("before") == "ai" {
+		kind = store.KindPreAI
+	}
+	v, err := s.history.Snapshot(postID, entry.Post.Body, kind)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "snapshot", err)
 		return

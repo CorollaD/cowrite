@@ -8,7 +8,10 @@
 
 import * as app from './app.js';
 import { T, fromServer } from './i18n.js';
-import { BLOCK, INLINE, blocksOf, changed, insertAfter, listBlocks, removeBlocks, setBlock, styleLines, styleWords } from './doc.js';
+import { unmark, write } from './aiedit.js';
+import { mayLook, suggest } from './arrange.js';
+import { BLOCK, INLINE, blocksOf, insertAfter, listBlocks, removeBlocks, setBlock, styleLines, styleWords } from './doc.js';
+import { keepImages, moveFigures } from './figures.js';
 import { Fail, Stopped, closeTop, consent, fill, opened, pick, plain, press, readScreen, refused, settle, topDialog } from './screen.js';
 import {
   STAGES, chooseTemplate, closeReference, favorite, newSubpage, openReference, places, put, readProps,
@@ -114,36 +117,7 @@ async function read() {
   return { text, blocks: blocksOf(text) };
 }
 
-// Rich text shows changes with the browser's own highlights, which are not
-// part of the page and so cannot end up in the file.
-const mark = ranges => {
-  if (!window.Highlight || !CSS.highlights) return;
-  if (ranges.length) CSS.highlights.set('voiced', new Highlight(...ranges));
-  else CSS.highlights.delete('voiced');
-};
-export function unmark() {
-  mark([]);
-  app.markText(null);
-}
-const richBlocks = () => [...richEl.children].map(n => n.outerHTML);
-function markRich(before) {
-  const now = [...richEl.children];
-  let from = 0, tail = 0;
-  while (from < now.length && now[from].outerHTML === before[from]) from++;
-  while (tail < now.length - from && now[now.length - 1 - tail].outerHTML === before[before.length - 1 - tail]) tail++;
-  const fresh = now.slice(from, now.length - tail);
-  mark(fresh.map(n => { const r = document.createRange(); r.selectNodeContents(n); return r; }));
-  (fresh[0] || now[Math.min(from, now.length - 1)])?.scrollIntoView({ block: 'center' });
-}
-
 const same = (a, b) => a.trimEnd() === b.trimEnd();
-
-async function write(text) {
-  const old = editor.value, before = isRich() ? richBlocks() : null;
-  if (!await app.editMarkdown(text)) app.toast(T('还有内容没保存，先处理一下'));
-  if (before) markRich(before);
-  else app.markText(changed(old, text));
-}
 
 // Makes a change to the article's text, to be taken back with the rest of
 // the instruction. was is the text the change was worked out from.
@@ -156,7 +130,7 @@ async function edit(turn, was, text) {
   if (!text.trim() && !await consent(turn, T('清空这篇文章的正文？'), T('之前的内容会留在版本历史里。'), T('清空'))) return refused;
   if (!turn.kept.has(cur.id)) {
     if (!await app.flush()) throw new Fail('文章还没保存成功，没有改动');
-    await api('POST', `/posts/${cur.id}/versions`);
+    await api('POST', `/posts/${cur.id}/versions?before=ai`);
     turn.kept.add(cur.id);
     if (app.current !== cur || editor.value !== was) throw new Fail('正文在这期间被改动了，没有写入');
   }
@@ -466,8 +440,10 @@ const TOOLS = [
     args: { ...BLOCKS, whole: yes('改全文'), instruction: str('改写要求，写完整') }, need: ['instruction'], label: () => T('改写…'),
     async run(args, turn) {
       const t = await target(args, turn);
-      const out = await compose(turn, 'edit', t.text.slice(t.from, t.to), args.instruction);
-      return edit(turn, t.text, splice(t.text, t.from, t.to, out));
+      const old = t.text.slice(t.from, t.to);
+      const out = await compose(turn, 'edit', old, args.instruction);
+      const { text, back } = keepImages(old, out, args.instruction);
+      return (back ? `补回了 ${back} 张漏掉的图片。` : '') + await edit(turn, t.text, splice(t.text, t.from, t.to, text));
     },
   }, {
     name: 'write', description: '让 AI 按要求写一段新内容，直接插入文章。', args: { after: int('插在哪一块后面；0 是最前面，不填是文末'), instruction: str('要写什么，写完整') },
@@ -520,6 +496,20 @@ const TOOLS = [
       const rest = removeBlocks(text, blocks, s.first, s.last);
       const at = after > s.last ? after - (s.last - s.first + 1) : after;
       return edit(turn, text, insertAfter(rest, blocksOf(rest), at, text.slice(s.from, s.to)));
+    },
+  }, {
+    name: 'arrange_images', description: '看图片和正文，自动把文章里的图片移到合适的位置，不改文字。用户指明了某张图放哪里时用 move_blocks。',
+    args: {}, label: () => T('编排图片…'),
+    async run(args, turn) {
+      here();
+      const look = await mayLook(async (title, text) => await consent(turn, title, text + T('取消就只按文字判断。'), T('让 AI 看图')) ? 'yes' : 'once');
+      const { text, figs, moves, unsure } = await suggest(look, turn.signal).catch(err => {
+        if (turn.signal.aborted) throw new Stopped();
+        throw new Fail(err.message);
+      });
+      const left = unsure.length ? `有 ${unsure.length} 张拿不准，留在原处。` : '';
+      if (!moves.length) return left || '图片都已经在合适的位置，没有改动。';
+      return `移动了 ${moves.length} 张图片。${left}` + await edit(turn, text, moveFigures(figs, moves));
     },
   }, {
     name: 'format', description: '设置格式。文字样式：bold italic underline strike code link color highlight size font clear；段落样式：h1 到 h6、paragraph、quote、ul、ol、todo。不给块号时用选中的文字或光标所在的块；words 只对块里的这几个字生效。',
@@ -819,4 +809,4 @@ export async function direct(said, name, args, signal, show) {
     finish(turn, said);
   }
 }
-export { Fail, Stopped };
+export { Fail, Stopped, unmark };

@@ -2260,6 +2260,7 @@ async function runCommand(id, opts = {}) {
   }
   closeResult();
   lastScope = scope;
+  scope.said = opts.instruction || '';
   resultViewMode = 'diff';
   scope.accept = opts.accept || (id === 'summary' && current ? summaryAccept : null);
 
@@ -2363,20 +2364,19 @@ $('#resultInsert').onclick = async () => {
     return;
   }
 
-  const { range, start, end } = lastScope;
+  const { range, start, end, text, said } = lastScope, swap = replaces(lastScope);
   closeResult();
-  if (range) {
-    await insertIntoRich(range, out);   // fires input, which marks the edit
-  } else {
+  // What was dictated adds words of the person's own and takes none away.
+  await applyAI(out, async md => {
+    if (range) {
+      await insertIntoRich(range, md);   // fires input, which marks the edit
+      save();
+      return;
+    }
     // For an insertion the two are the same place.
     const v = editor.value;
-    editor.value = v.slice(0, start) + out + v.slice(end);
-    markEdited(800);
-    updateWords();
-    renderPreview();
-    if (mode === 'rich') { await showRich(); emit('replaced'); }
-  }
-  save();
+    await editMarkdown(v.slice(0, start) + md + v.slice(end));
+  }, { base: swap ? text : '', said, snap: swap || said !== undefined });
 };
 
 // ---- 语音输入 -----------------------------------------------------------
@@ -4875,6 +4875,9 @@ loadFolders().finally(async () => {
 hooks.addEventListener('opened', () => localStorage.setItem('cw.openedOnce', '1'), { once: true });
 setTimeout(checkVersion, 2500);
 
+// How what the AI wrote is put into the article; set by aiedit.js.
+let applyAI = (out, put) => put(out);
+const setApplyAI = fn => { applyAI = fn; };
 const setSummaryAccept = accept => { summaryAccept = accept; };
 const setRichRange = range => { richRange = range; };
 // Nodes are about to be replaced: a pending result aimed into them has lost
@@ -4891,6 +4894,6 @@ export {
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, cursorScope, richSelectionMarkdown, togglePalette, closePalettes,
   encodeWav16k, editMarkdown, markText, voiceCfg, richRange,
   startRecording, startCommand, stopRecording, cancelRecording, micWanted, recordingFor,
-  insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
+  insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setApplyAI, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, providers, listView, POSTS_ROOT, theme, settingsSavers,
 };

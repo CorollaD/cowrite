@@ -2,6 +2,8 @@
 // text, the contents of the page, and the handle for moving blocks in rich text.
 
 import * as app from './app.js';
+import { apply, applyTo, copyInstead } from './aiedit.js';
+import { openArrange } from './arrange.js';
 import { renderDiff } from './diff.js';
 import { T, fromServer } from './i18n.js';
 import { caretIn, changeRich } from './rich.js';
@@ -74,6 +76,7 @@ function slashItems(q) {
       { group: 'AI', label: T('续写'), icon: 'spark', keys: 'ai continue xuxie xx', run: () => app.runCommand('continue') },
       { group: 'AI', label: T('润色全文'), icon: 'spark', keys: 'ai polish runse rs', run: () => app.runCommand('polish') },
       { group: 'AI', label: T('起标题'), icon: 'spark', keys: 'ai title biaoti qbt', run: () => app.runCommand('title') },
+      { group: 'AI', label: T('编排图片'), icon: 'image', keys: 'ai image arrange bianpai tupian bp tp 排图', run: openArrange },
       { group: 'AI', label: T('写摘要'), icon: 'spark', keys: 'ai summary zhaiyao zy', run: () => app.runCommand('summary') },
       ...skills.map(s => ({
         group: T('Skill（润色全文）'), label: s.name, icon: 'brush', keys: 'skill ' + (s.description || ''),
@@ -293,6 +296,7 @@ let aiLoadedRefs = [];  // [{ id, title, path, body, hash, truncated }] sent in 
 let aiViewMode = 'plain'; // 'diff' | 'plain'
 let aiFollowBase = null;  // original text when continuing a rewrite from #result
 let aiDoc = '';           // the article when it was asked about
+let aiSaid = '';          // everything asked for about the result there is
 let mentionRows = [], mentionAt = 0;
 
 function syncAIControls() {
@@ -589,6 +593,7 @@ function openAIBox({ rect, prompt = '', initialOut = '', followBase = null, anch
   aiMentioned = [];
   aiLoadedRefs = [];
   aiFollowBase = followBase;
+  aiSaid = '';
   aiViewMode = followBase !== null ? 'diff' : 'plain';
   aiTitleEl.textContent = T('问 AI');
   aiStatusEl.textContent = '';
@@ -634,6 +639,7 @@ async function sendAI(prompt, { retry = false } = {}) {
   const baseText = retry ? aiLastBase : (cmd === 'edit' ? prevOut : editor.value);
 
   if (!retry && cmd === 'ask') aiDoc = editor.value;
+  if (!retry) aiSaid = (cmd === 'edit' ? aiSaid + '\n' : '') + instruction;
   aiLastPrompt = instruction;
   aiLastCmd = cmd;
   aiLastBase = baseText;
@@ -736,19 +742,12 @@ aiPromptEl.addEventListener('keydown', e => {
   }
 });
 
-// For a result whose place has been written in since, which must not be
-// replaced. The box stays open.
-async function copyInstead(out) {
-  try {
-    await navigator.clipboard.writeText(out);
-    toast(T('原来的位置已经变了，结果已复制到剪贴板'));
-  } catch { toast(T('请手动复制上面的内容')); }
-}
-
+// If its place has been written in since, a result is copied and the box
+// stays open.
 async function applyAIBox(how) {
   const out = aiOutEl.textContent;
   if (!out) return;
-  const post = app.current;
+  const post = app.current, said = aiSaid;
   await app.syncRichToEditor();
   if (!post || app.current !== post || aiOutEl.textContent !== out) return;
   if (how === 'file') {
@@ -757,18 +756,14 @@ async function applyAIBox(how) {
     if (target.id === app.current?.id) {
       if (editor.value !== target.body) return copyInstead(out);
       closeAIBox(false);
-      await app.replaceDocument(out);
-      toast(T`已更新「${target.title}」`);
+      await apply(out, app.replaceDocument, { base: target.body, said, msg: T`已更新「${target.title}」` });
       return;
     }
     const btn = aiActsEl.querySelector('[data-act="file"]');
     btn.disabled = true;
     try {
-      await api('POST', `/posts/${target.id}/versions`).catch(() => {});
-      await api('PUT', `/posts/${target.id}`, { body: out, baseHash: target.hash });
-      await app.refreshList();
+      await applyTo(target, out, said, T`已更新「${target.title}」`);
       closeAIBox(false);
-      toast(T`已更新「${target.title}」（可在版本历史中恢复）`, [T('打开查看'), () => app.open(target.id)]);
     } catch (err) {
       if (err.status === 409) {
         toast(T`「${target.title}」在别处被改过，未能覆盖，请重试或复制结果`);
@@ -782,7 +777,7 @@ async function applyAIBox(how) {
   }
   const anchor = aiAnchor, text = editor.value;
   if (how === 'replace' && text !== aiDoc) return copyInstead(out);
-  let whole = how === 'replace' ? out : null;
+  let whole = null;
   if (how === 'insert' && aiFollowBase !== null) {
     if (anchor?.range) {
       if (!isRich() || !richEl.contains(anchor.range.startContainer)) return copyInstead(out);
@@ -794,10 +789,11 @@ async function applyAIBox(how) {
       if (isRich()) whole = text.slice(0, start) + out + text.slice(end);
     }
   }
+  const base = how === 'replace' ? aiDoc : aiFollowBase || '';
   closeAIBox(false);
-  if (whole !== null) await app.replaceDocument(whole);
-  else await app.applyTextAt(anchor, out);
-  toast(how === 'replace' ? T('已替换全文') : T('已应用到文档'));
+  await apply(out, md => how === 'replace' ? app.replaceDocument(md)
+    : whole !== null ? app.replaceDocument(text.slice(0, anchor.start) + md + text.slice(anchor.end))
+      : app.applyTextAt(anchor, md), { base, said, msg: how === 'replace' ? T('已替换全文') : undefined });
 }
 
 aiActsEl.addEventListener('click', async e => {
@@ -1352,6 +1348,7 @@ if (partnerEl) {
 
   let pStream = null, pJobId = null, pState = 'idle'; // idle | running | done | partial
   let pCmd = null, pBase = '', pAnchor = null, pPreviewDiff = false;
+  let pSaid = '';   // everything asked for about the suggestion there is
 
   const fitPartnerPrompt = () => {
     pPromptEl.style.height = 'auto';
@@ -1467,6 +1464,7 @@ if (partnerEl) {
       return;
     }
 
+    pSaid = (refining ? pSaid + '\n' : '') + instruction;
     if (!refining) {
       pCmd = cmd;
       pBase = base;
@@ -1550,7 +1548,7 @@ if (partnerEl) {
   pApplyBtn.onclick = async () => {
     const out = pTextEl.textContent;
     if (!out) return;
-    const cmd = pCmd, anchor = pAnchor, state = pState, base = pBase;
+    const cmd = pCmd, anchor = pAnchor, state = pState, base = pBase, said = pSaid;
     const partialSwap = state === 'partial' && replacesOriginal();
     if (cmd === 'title' || partialSwap) {
       try {
@@ -1573,20 +1571,9 @@ if (partnerEl) {
     const staleMd = !anchor?.full && !anchor?.append && anchor?.start !== undefined &&
       anchor.raw && editor.value.slice(anchor.start, anchor.end) !== anchor.raw;
     resetPartner();
-    if (staleFull || staleRich || staleMd) {
-      try {
-        await navigator.clipboard.writeText(out);
-        toast(T('原来的位置已经变了，结果已复制到剪贴板'));
-      } catch { toast(T('请手动复制上面的内容')); }
-      return;
-    }
-    if (anchor?.full) {
-      await app.replaceDocument(out);
-      toast(T('已应用到文档'));
-    } else {
-      await app.applyTextAt(anchor, out);
-      toast(T('已应用到文档'));
-    }
+    if (staleFull || staleRich || staleMd) { await copyInstead(out); return; }
+    await apply(out, md => anchor?.full ? app.replaceDocument(md) : app.applyTextAt(anchor, md),
+      { base: anchor?.append ? '' : base, said });
   };
   $('#partnerCfg')?.addEventListener('click', () => app.openSettings('chat'));
   $('#partnerAskDlg')?.addEventListener('click', () => openAIBox());

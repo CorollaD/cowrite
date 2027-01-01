@@ -71,6 +71,29 @@ func fitImage(data []byte, limit int) ([]byte, string, error) {
 	return nil, "", errors.New("图片压缩后仍然超过公众号的大小上限，请先缩小")
 }
 
+// Shrink returns an image as a JPEG no wider or higher than size, the right
+// way up, for showing it to a model.
+func Shrink(data []byte, size int) ([]byte, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
+		return nil, errors.New("image too large")
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	width := size
+	if cfg.Height > cfg.Width {
+		width = max(1, size*cfg.Width/cfg.Height)
+	}
+	var out bytes.Buffer
+	err = jpeg.Encode(&out, turned(flatten(src, width), orientation(data)), &jpeg.Options{Quality: 80})
+	return out.Bytes(), err
+}
+
 // flatten draws an image on white, no wider than width: JPEG has no
 // transparency, and leaving it out would turn it black.
 func flatten(src image.Image, width int) *image.RGBA {

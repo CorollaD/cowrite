@@ -3,6 +3,7 @@ package ai
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,9 @@ type Request struct {
 	// costs 15-25 seconds for a sentence that takes two to produce.
 	NoThinking bool
 
+	// Pictures go after the prompt. Not every model takes them.
+	Pictures []Picture
+
 	// Tools the model may call. CallTool runs one and returns what the
 	// model is told; failures are told to it as text too.
 	Tools    []Tool
@@ -71,6 +75,12 @@ type Request struct {
 	// MaxRounds is how often it may call tools; 0 is for looking things
 	// up while writing.
 	MaxRounds int
+}
+
+// Picture is an image shown to the model, with what it is called.
+type Picture struct {
+	Label string
+	JPEG  []byte
 }
 
 // Tool describes a function the model may call.
@@ -246,7 +256,18 @@ func (c *Client) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 	if req.System != "" {
 		messages = append(messages, openai.SystemMessage(req.System))
 	}
-	messages = append(messages, openai.UserMessage(req.Prompt))
+	if len(req.Pictures) == 0 {
+		messages = append(messages, openai.UserMessage(req.Prompt))
+	} else {
+		parts := []openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(req.Prompt)}
+		for _, p := range req.Pictures {
+			parts = append(parts, openai.TextContentPart(p.Label),
+				openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+					URL: "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(p.JPEG),
+				}))
+		}
+		messages = append(messages, openai.UserMessage(parts))
+	}
 
 	params := openai.ChatCompletionNewParams{
 		Model:    req.Model,

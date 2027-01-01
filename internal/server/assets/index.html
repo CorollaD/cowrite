@@ -154,6 +154,8 @@
       <button data-cmd="continue"><svg class="ico"><use href="#i-pen"/></svg>续写<small>从光标处</small></button>
       <button data-cmd="title"><svg class="ico"><use href="#i-heading"/></svg>起标题</button>
       <button data-cmd="summary"><svg class="ico"><use href="#i-quote"/></svg>摘要</button>
+      <button id="aiArrange"><svg class="ico"><use href="#i-image"/></svg>编排图片<small>放到合适的位置</small></button>
+      <button id="aiRevert" hidden><svg class="ico"><use href="#i-undo"/></svg>撤回这次修改</button>
     </div>
     <div id="moreMenu" class="menu" popover>
       <label>写作模式
@@ -323,7 +325,11 @@
         <button class="partner-act" type="button" data-partner-cmd="summary">
           <svg class="ico"><use href="#i-file"/></svg><span>总结成摘要</span>
         </button>
+        <button class="partner-act" id="partnerArrange" type="button">
+          <svg class="ico"><use href="#i-image"/></svg><span>编排图片</span>
+        </button>
       </div>
+      <button id="partnerRevert" class="partner-link" type="button" hidden><svg class="ico"><use href="#i-undo"/></svg>撤回这次修改</button>
       <div id="partnerSuggestion" class="partner-suggest" hidden>
         <div class="partner-suggest-head">
           <span id="partnerSuggestTitle">建议</span>
@@ -895,6 +901,21 @@
   <button id="tableAddRow" class="table-add" type="button" title="在末尾添加一行" hidden>+</button>
   <button id="tableAddCol" class="table-add" type="button" title="在末尾添加一列" hidden>+</button>
 
+  <dialog id="arrangeDialog" style="width:600px">
+    <div class="dlg-body">
+      <h2>编排图片</h2>
+      <div id="arrangeList"></div>
+      <div id="arrangeNote" class="dlg-note" role="status"></div>
+      <label class="fig-look"><input id="arrangeLook" type="checkbox">让 AI 看图片内容</label>
+      <div class="dlg-actions">
+        <button id="arrangeAgain" type="button">重新编排</button>
+        <span style="flex:1"></span>
+        <button id="arrangeCancel" type="button">取消</button>
+        <button id="arrangeApply" type="button" class="primary">应用</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="askDialog">
     <div class="dlg-body">
       <h2 id="askTitle"></h2>
@@ -918,7 +939,9 @@
 <script type="module" src="app.js"></script>
 <script type="module" src="look.js"></script>
 <script type="module" src="undo.js"></script>
+<script type="module" src="aiedit.js"></script>
 <script type="module" src="writing.js"></script>
+<script type="module" src="arrange.js"></script>
 <script type="module" src="table.js"></script>
 <script type="module" src="typing.js"></script>
 <script type="module" src="media.js"></script>

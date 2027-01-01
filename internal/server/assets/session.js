@@ -201,7 +201,7 @@ const turn = signal => ({
   signal, step: step => show({ step }), text: sofar => sofar && show({ step: sofar.slice(-80) }),
 });
 // What the model wrote is in the article at once; say how to get rid of it.
-const written = result => result.startsWith('已写入') ? T('改好了。不满意就说「撤销」') : T('内容没有变化');
+const written = result => result.includes('已写入') ? T('改好了。不满意就说「撤销」') : T('内容没有变化');
 
 const WINDOWS = {
   settings: 'settings_model', publish: 'publish', export: 'export', history: 'history',

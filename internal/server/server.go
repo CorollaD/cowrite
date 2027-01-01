@@ -158,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/models", s.handleListModels)
 			r.Post("/test", s.handleTestAI)
 			r.Post("/run", s.handleAIRun)
+			r.Post("/arrange", s.handleArrange)
 			r.Get("/stream/{id}", s.handleAIStream)
 			r.Delete("/stream/{id}", s.handleAICancel)
 			r.Post("/approve/{id}", s.handleApproveTool)

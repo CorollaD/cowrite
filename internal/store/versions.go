@@ -12,7 +12,7 @@ const (
 	KindManual     = "manual"
 	KindPrePublish = "pre-publish"
 	KindPreMerge   = "pre-merge"
-	KindPreAI      = "pre-ai" // before an assistant connected over MCP edits
+	KindPreAI      = "pre-ai" // before the AI, or an assistant connected over MCP, edits
 )
 
 type Version struct {

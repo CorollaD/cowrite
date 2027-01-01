@@ -163,3 +163,47 @@ export function renderDiff(beforeText, afterText, { context = 2 } = {}) {
   frag.append(box);
   return frag;
 }
+
+// Takes one change back out of a text that may have been changed elsewhere
+// since: before became after, and after became now. Null if what was changed
+// then has itself been changed again.
+export function takeBack(before, after, now) {
+  if (now === after) return before;
+  // Where each line of after is in now, or -1.
+  const at = [];
+  let n = 0;
+  for (const op of diffLines(after, now)) {
+    if (op.type === 'eq') at.push(n++);
+    else if (op.type === 'del') at.push(-1);
+    else n++;
+  }
+  const lines = splitLines(now), edits = [];
+  let i = 0, open = null;
+  const close = () => {
+    if (!open) return true;
+    const { from, put } = open;
+    open = null;
+    if (i === from) {
+      // Lines that had been taken out: back between the same neighbours.
+      const where = from === 0 ? 0 : at[from - 1] >= 0 ? at[from - 1] + 1 : from < at.length ? at[from] : -1;
+      if (where < 0) return false;
+      edits.push([where, 0, put]);
+      return true;
+    }
+    for (let k = from; k < i; k++) if (at[k] < 0 || at[k] !== at[from] + k - from) return false;
+    // A line written right against it is part of the same paragraph.
+    const above = at[from] - 1, below = at[from] + i - from;
+    const apart = (line, old) => !lines[line]?.trim() || at[old] === line;
+    if (lines[at[from]].trim() && !apart(above, from - 1) || lines[below - 1].trim() && !apart(below, i)) return false;
+    edits.push([at[from], i - from, put]);
+    return true;
+  };
+  for (const op of diffLines(after, before)) {
+    if (op.type === 'eq') { if (!close()) return null; i++; continue; }
+    open ||= { from: i, put: [] };
+    if (op.type === 'del') i++; else open.put.push(op.text);
+  }
+  if (!close()) return null;
+  for (const [from, count, put] of edits.reverse()) lines.splice(from, count, ...put);
+  return lines.join('\n');
+}
