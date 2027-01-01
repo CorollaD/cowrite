@@ -55,7 +55,7 @@ func (s *Server) handleVoiceAgent(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "AI 尚未配置，请先在设置里选择模型", nil)
 		return
 	}
-	key, err := s.secrets.Get(cfg.ProviderID)
+	key, err := s.secrets.Get(chatSecret(cfg.ProviderID, cfg.BaseURL))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read api key", err)
 		return

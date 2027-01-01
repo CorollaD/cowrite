@@ -119,7 +119,7 @@ func NewClient(baseURL, apiKey string) *Client {
 		apiKey = "not-needed"
 	}
 	opts = append(opts, option.WithAPIKey(apiKey))
-	c := &Client{api: openai.NewClient(opts...), baseURL: baseURL}
+	c := &Client{api: openai.NewClient(opts...), baseURL: baseURL, quiet: QuietTemplate}
 	for _, p := range Catalog {
 		if p.BaseURL != "" && p.BaseURL == baseURL {
 			c.quiet = p.Quiet
@@ -143,6 +143,11 @@ func (c *Client) variants(req Request) []variant {
 	all := []variant{{true, Quiet{}}, {}}
 	if req.NoThinking {
 		all = []variant{{true, c.quiet}, {false, c.quiet}, {false, QuietEffortLow}, {}}
+		if c.quiet.Field == QuietTemplate.Field {
+			// Whether the server knows it is a guess, which is no reason to
+			// go without a temperature.
+			all = slices.Insert(all, 1, variant{true, Quiet{}})
+		}
 	}
 	var out []variant
 	for _, v := range all {

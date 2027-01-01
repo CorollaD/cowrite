@@ -1406,12 +1406,30 @@ async function loadAI() {
   aiCfg = r.config;
   describeState();
   updateAIButtons();
-  showProvider(aiCfg.providerId || '', aiCfg.model, aiCfg.hasKey);
+  showProvider(aiCfg.providerId || '', aiCfg.model, aiCfg.hasKey, aiCfg.baseURL);
   await loadVoice();
 }
 
+// A model on a server of one's own: the address is filled in by hand, and a
+// stored key is only used with the server it was saved for.
+const isOwn = id => providers.find(x => x.id === id)?.custom === 'selfhosted';
+const originOf = url => { try { return new URL(url.trim()).origin; } catch { return ''; } };
+function ownServerFields(urlInput, keyInput) {
+  let saved = '';   // where the stored key belongs, if there is one
+  const hint = () => {
+    keyInput.placeholder = !saved ? T('服务器没有设 Key 就留空')
+      : originOf(urlInput.value) === originOf(saved) ? T('已保存，留空则不修改') : T('换了服务器，要重新填 Key；没有设就留空');
+  };
+  urlInput.addEventListener('input', hint);
+  return (url, hasKey) => { urlInput.value = url || ''; saved = hasKey ? url : ''; hint(); };
+}
+const showOwnChat = ownServerFields($('#serverURL'), apiKeyInput);
+const showOwnVoice = ownServerFields($('#vServerURL'), $('#vKey'));
+// A wrong address gives the same error as a wrong model.
+const ownError = (err, own) => err.message + (own && err.message.includes('404') ? T('。也检查一下服务器地址，通常以 /v1 结尾') : '');
+
 // Shows a provider in the form, with a model filled in.
-function showProvider(id, model = '', hasKey = false) {
+function showProvider(id, model = '', hasKey = false, baseURL = '') {
   if (id !== pickedProvider) apiKeyInput.value = '';   // it belongs to the other one
   pickedProvider = id;
   const p = providers.find(x => x.id === id);
@@ -1433,6 +1451,9 @@ function showProvider(id, model = '', hasKey = false) {
   apiKeyInput.disabled = local;
   apiKeyInput.placeholder = local ? T('本地服务，不需要 key')
     : hasKey ? T('已保存，留空则不修改') : T('粘贴你的 API Key');
+  const own = isOwn(id);
+  $('#serverField').hidden = !own;
+  if (own) showOwnChat(baseURL, hasKey);
 
   const models = running[id] || p?.models || [];
   modelInput.value = model || models[0] || '';
@@ -1441,14 +1462,15 @@ function showProvider(id, model = '', hasKey = false) {
 
 async function pickProvider(p) {
   if (p.id === pickedProvider) return;
-  if (p.id === aiCfg?.providerId) { showProvider(p.id, aiCfg.model, aiCfg.hasKey); return; }
+  if (p.id === aiCfg?.providerId) { showProvider(p.id, aiCfg.model, aiCfg.hasKey, aiCfg.baseURL); return; }
   showProvider(p.id);
   const before = modelInput.value;
   try {
     const r = await api('GET', '/ai/saved?provider=' + encodeURIComponent(p.id));
     // Leave alone what was typed or picked in the meantime.
     if (pickedProvider !== p.id) return;
-    if (r.hasKey) apiKeyInput.placeholder = T('已保存，留空则不修改');
+    if (isOwn(p.id)) { if (!$('#serverURL').value) showOwnChat(r.baseURL, r.hasKey); }
+    else if (r.hasKey) apiKeyInput.placeholder = T('已保存，留空则不修改');
     if (r.model && modelInput.value === before) { modelInput.value = r.model; modelPicker.mark(); }
   } catch (err) { aiMessage(err.message, 'bad'); }
 }
@@ -1935,6 +1957,18 @@ dlg.addEventListener('close', () => { apiKeyInput.value = $('#vKey').value = '';
 // The settings as filled in, saved or not.
 const draftAI = () => ({
   providerId: pickedProvider, model: modelInput.value.trim(), apiKey: apiKeyInput.value.trim(),
+  ...(isOwn(pickedProvider) && { baseURL: $('#serverURL').value.trim() }),
+});
+const draftVoice = () => ({
+  providerId: pickedVoiceProvider,
+  model: $('#vModel').value.trim(),
+  language: $('#vLang').value.trim(),
+  vocabulary: $('#vVocab').value.trim(),
+  apiKey: $('#vKey').value,
+  volcAppId: $('#vVolcAppId').value.trim(),
+  volcCluster: $('#vVolcCluster').value.trim(),
+  localModelDir: $('#vLocalDir').value.trim(),
+  ...(isOwn(pickedVoiceProvider) && { baseURL: $('#vServerURL').value.trim() }),
 });
 
 // Not for writing text.
@@ -1953,7 +1987,7 @@ $('#fetchModels').onclick = async () => {
     aiMessage(!models.length ? T('服务商没有返回可用的模型') : T`有 ${models.length} 个模型，点一个使用` +
       (now && !models.includes(now) ? T`。现在填的 ${now} 不在里面，可能已经下线` : ''));
   } catch (err) {
-    if (id === pickedProvider) aiMessage(err.message, 'bad');
+    if (id === pickedProvider) aiMessage(ownError(err, isOwn(id)), 'bad');
   } finally {
     btn.disabled = false;
   }
@@ -1966,14 +2000,33 @@ $('#aiTest').onclick = async () => {
   let text = T`✓ ${draft.model} 连接正常`, kind = '';
   try {
     await api('POST', '/ai/test', draft);
-    const kept = aiCfg?.providerId === draft.providerId && aiCfg.model === draft.model && !draft.apiKey;
+    const kept = aiCfg?.providerId === draft.providerId && aiCfg.model === draft.model && !draft.apiKey &&
+      (draft.baseURL === undefined || aiCfg.baseURL === draft.baseURL);
     if (!kept) text += T('，记得保存');
   } catch (err) {
-    text = err.message;
+    text = ownError(err, isOwn(draft.providerId));
     kind = 'bad';
   }
   btn.disabled = false;
   if (draft.providerId === pickedProvider) aiMessage(text, kind);
+};
+
+const voiceMessage = (text, kind = '') => $('#vMsg').replaceChildren(...(text ? [mcpRow(text, kind === 'bad')] : []));
+$('#vTest').onclick = async () => {
+  const btn = $('#vTest'), draft = draftVoice();
+  btn.disabled = true;
+  voiceMessage(T('测试中…'));
+  let text = T('✓ 转写服务连接正常'), kind = '';
+  try {
+    await api('POST', '/voice/test', draft);
+    const kept = voiceCfg?.providerId === draft.providerId && voiceCfg.model === draft.model && !draft.apiKey && voiceCfg.baseURL === draft.baseURL;
+    if (!kept) text += T('，记得保存');
+  } catch (err) {
+    text = ownError(err, true);
+    kind = 'bad';
+  }
+  btn.disabled = false;
+  if (draft.providerId === pickedVoiceProvider) voiceMessage(text, kind);
 };
 
 $('#aiSave').onclick = async e => {
@@ -1983,16 +2036,7 @@ $('#aiSave').onclick = async e => {
   try {
     aiCfg = await api('PUT', '/ai/config', draftAI());
     apiKeyInput.value = '';
-    voiceCfg = await api('PUT', '/voice/config', {
-      providerId: pickedVoiceProvider,
-      model: $('#vModel').value.trim(),
-      language: $('#vLang').value.trim(),
-      vocabulary: $('#vVocab').value.trim(),
-      apiKey: $('#vKey').value,
-      volcAppId: $('#vVolcAppId').value.trim(),
-      volcCluster: $('#vVolcCluster').value.trim(),
-      localModelDir: $('#vLocalDir').value.trim(),
-    });
+    voiceCfg = await api('PUT', '/voice/config', draftVoice());
     $('#vKey').value = '';
     for (const save of settingsSavers) await save();
     describeState();
@@ -2357,7 +2401,7 @@ async function loadVoice() {
     $('#vLocalDir').placeholder = voiceCfg.localStatus.modelDir;
   }
   renderLocalVoiceStatus(voiceCfg.localStatus, null);
-  showVoiceProvider(voiceCfg.hasKey);
+  showVoiceProvider(voiceCfg.hasKey, voiceCfg.baseURL);
 }
 
 async function pickVoiceProvider(p) {
@@ -2365,9 +2409,18 @@ async function pickVoiceProvider(p) {
   pickedVoiceProvider = p.id;
   $('#vKey').value = '';
   $('#vModel').value = p.id === voiceCfg?.providerId ? voiceCfg.model : p.voiceModels?.[0] || '';
-  showVoiceProvider(p.id === voiceCfg?.providerId && voiceCfg.hasKey);
+  const saved = p.id === voiceCfg?.providerId;
+  showVoiceProvider(saved && voiceCfg.hasKey, saved ? voiceCfg.baseURL : '');
   if (p.custom === 'local') {
     refreshLocalVoiceStatus();
+    return;
+  }
+  if (isOwn(p.id)) {
+    if (saved) return;
+    const r = await api('GET', '/ai/saved?use=voice&provider=' + encodeURIComponent(p.id)).catch(() => null);
+    if (!r || pickedVoiceProvider !== p.id) return;
+    if (!$('#vServerURL').value) showOwnVoice(r.baseURL, r.hasKey);
+    if (!$('#vModel').value) $('#vModel').value = r.model;
     return;
   }
   // The key is shared with the writing model, so it may be there already.
@@ -2375,7 +2428,7 @@ async function pickVoiceProvider(p) {
   if (r && pickedVoiceProvider === p.id) syncVoiceKeyHint(r.hasKey);
 }
 
-function showVoiceProvider(hasKey) {
+function showVoiceProvider(hasKey, baseURL = '') {
   const p = providers.find(x => x.id === pickedVoiceProvider);
   renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
   voicePicker.show(p?.voiceModels || []);
@@ -2389,6 +2442,10 @@ function showVoiceProvider(hasKey) {
   if (local) refreshLocalVoiceStatus();
   else stopLocalStatusPoll();
   syncVoiceKeyHint(hasKey);
+  const own = isOwn(pickedVoiceProvider);
+  $('#vServerField').hidden = $('#vTestField').hidden = !own;
+  voiceMessage('');
+  if (own) showOwnVoice(baseURL, hasKey);
 }
 
 function syncVoiceKeyHint(hasKey) {

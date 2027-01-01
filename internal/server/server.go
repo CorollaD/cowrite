@@ -183,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 			r.Put("/config", s.handleSaveVoiceConfig)
 			r.Post("/transcribe", s.handleTranscribe)
 			r.Post("/partial", s.handlePartial)
+			r.Post("/test", s.handleTestVoice)
 			r.Post("/command", s.handleVoiceCommand)
 			r.Post("/agent", s.handleVoiceAgent)
 			r.Post("/agent/result/{id}", s.handleAgentResult)

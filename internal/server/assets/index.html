@@ -407,6 +407,10 @@
           <div class="pcards small" id="providerCards"></div>
           <div class="dlg-note" id="providerNote"></div>
         </div>
+        <div class="field" id="serverField" hidden>
+          <label for="serverURL">服务器地址</label>
+          <input id="serverURL" type="url" autocomplete="off" spellcheck="false" placeholder="https://ai.example.com/v1">
+        </div>
         <div class="field">
           <label for="apiKey">API Key</label>
           <input id="apiKey" type="password" autocomplete="off" placeholder="粘贴你的 API Key">
@@ -431,6 +435,10 @@
           <label>转写服务</label>
           <div class="pcards" id="vProviderCards"></div>
         </div>
+        <div class="field" id="vServerField" hidden>
+          <label for="vServerURL">服务器地址</label>
+          <input id="vServerURL" type="url" autocomplete="off" spellcheck="false" placeholder="https://asr.example.com/v1">
+        </div>
         <div class="field" id="vKeyField">
           <label for="vKey">API Key</label>
           <input id="vKey" type="password" autocomplete="off" placeholder="留空则不修改">
@@ -439,6 +447,10 @@
           <label for="vModel">转写模型</label>
           <input id="vModel" autocomplete="off" spellcheck="false" placeholder="例如 whisper-large-v3-turbo">
           <div id="vModelPicks"></div>
+        </div>
+        <div class="field" id="vTestField" hidden>
+          <div class="row"><button id="vTest" type="button">测试连接</button></div>
+          <div id="vMsg" role="status"></div>
         </div>
         <div class="field" id="vLocalFields" hidden>
           <label for="vLocalDir">本地模型目录（留空使用默认目录）</label>

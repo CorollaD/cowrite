@@ -19,7 +19,7 @@ export class Stopped extends Error {}
 // the person's own hands: speech can be misheard, and what the model does
 // may have been put in its head by something it read.
 const OFF_LIMITS = [
-  ['input[type="password"], #wxAppId, #vVolcAppId', '密钥和账号要用户自己填写'],
+  ['input[type="password"], #wxAppId, #vVolcAppId, #serverURL, #vServerURL', '密钥、账号和服务器地址要用户自己填写'],
   ['#mcpText, #mcpSave, #connectCmd, #connectJSON', 'MCP 配置要用户自己修改'],
   ['#trashEmpty, .trash-row .danger', '彻底删除要用户自己操作'],
   ['#openFile, #openFolder, #importFiles, #importFolder, #soundPick, #matUploadLocal, #matUploadLib, .picks-file, input[type="file"]',

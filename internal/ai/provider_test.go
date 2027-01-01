@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func TestCatalogIsConsistent(t *testing.T) {
 			t.Errorf("%s is listed twice", p.ID)
 		}
 		seen[p.ID] = true
-		if p.Notes == "" || !strings.HasPrefix(p.KeyURL, "https://") {
+		if p.Notes == "" || p.ID != SelfHosted && !strings.HasPrefix(p.KeyURL, "https://") {
 			t.Errorf("%s lacks notes or a link: %+v", p.ID, p)
 		}
 		if p.Chat && p.Auth == AuthAPIKey && len(p.Models) == 0 {
@@ -141,5 +142,41 @@ func TestFailuresSayWhatToDo(t *testing.T) {
 	code, body = 401, `{"message":"Token is invalid."}`
 	if _, err := ListModels(context.Background(), srv.URL, "k"); err == nil || !strings.Contains(err.Error(), "Token is invalid.") {
 		t.Errorf("models: %v", err)
+	}
+}
+
+// Servers such as vLLM turn thinking off in the chat template. One that does
+// not know the field still gets the temperature.
+func TestUnknownServersAreAskedNotToThink(t *testing.T) {
+	var asked []string
+	strict := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked = append(asked, string(b))
+		if strict && strings.Contains(string(b), "chat_template_kwargs") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	for _, strict = range []bool{false, true} {
+		asked = nil
+		deltas, err := NewClient(srv.URL, "").Stream(context.Background(),
+			Request{Model: fmt.Sprint("m", strict), Prompt: "x", Temperature: 0.3, NoThinking: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for d := range deltas {
+			if d.Err != nil {
+				t.Fatal(d.Err)
+			}
+		}
+		last := asked[len(asked)-1]
+		if !strings.Contains(asked[0], `"chat_template_kwargs":{"enable_thinking":false}`) ||
+			!strings.Contains(last, `"temperature":0.3`) || strict != (len(asked) == 2) {
+			t.Errorf("strict %v: asked %v", strict, asked)
+		}
 	}
 }

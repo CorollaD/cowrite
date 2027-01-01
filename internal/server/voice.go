@@ -92,7 +92,7 @@ func (s *Server) voiceSettings() (voiceConfig, error) {
 		c.Model = p.CurrentVoiceModel(c.Model)
 	}
 	if c.ProviderID != "" && c.ProviderID != providerLocal {
-		key, err := s.secrets.Get(voiceSecretKey(c.ProviderID))
+		key, err := s.secrets.Get(voiceSecretKey(c.ProviderID, c.BaseURL))
 		if err != nil {
 			return c, err
 		}
@@ -139,6 +139,17 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	if p, ok := ai.FindProvider(req.ProviderID); ok && baseURL == "" {
 		baseURL = p.BaseURL
 	}
+	if req.ProviderID == ai.SelfHosted {
+		var err error
+		if baseURL, err = serverURL(req.BaseURL); err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error(), nil)
+			return
+		}
+		if err := s.saveOwn(ownVoice, baseURL, req.Model); err != nil {
+			s.fail(w, http.StatusInternalServerError, "save voice config", err)
+			return
+		}
+	}
 	for k, v := range map[string]string{
 		settingVoiceProvider: req.ProviderID,
 		settingVoiceBaseURL:  baseURL,
@@ -155,7 +166,7 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.APIKey != "" && req.ProviderID != "" && req.ProviderID != providerLocal {
-		if err := s.secrets.Set(voiceSecretKey(req.ProviderID), req.APIKey); err != nil {
+		if err := s.secrets.Set(voiceSecretKey(req.ProviderID, baseURL), req.APIKey); err != nil {
 			s.fail(w, http.StatusInternalServerError, "save api key", err)
 			return
 		}
@@ -304,9 +315,12 @@ type transcribeResponse struct {
 }
 
 // voiceSecretKey names the stored credential for a transcription provider.
-func voiceSecretKey(providerID string) string {
-	if providerID == providerVolcengine {
+func voiceSecretKey(providerID, address string) string {
+	switch providerID {
+	case providerVolcengine:
 		return secretVolcToken
+	case ai.SelfHosted:
+		return ownVoice.secret(address)
 	}
 	return providerID
 }
@@ -339,7 +353,7 @@ func (s *Server) transcribeUpload(w http.ResponseWriter, r *http.Request, cfg vo
 
 	var key string
 	if cfg.ProviderID != providerLocal {
-		key, err = s.secrets.Get(voiceSecretKey(cfg.ProviderID))
+		key, err = s.secrets.Get(voiceSecretKey(cfg.ProviderID, cfg.BaseURL))
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "read api key", err)
 			return "", false
@@ -490,7 +504,7 @@ func (s *Server) finishTranscript(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusOK, transcribeResponse{Raw: raw})
 		return
 	}
-	aiKey, err := s.secrets.Get(aiCfg.ProviderID)
+	aiKey, err := s.secrets.Get(chatSecret(aiCfg.ProviderID, aiCfg.BaseURL))
 	if err != nil {
 		writeJSON(w, http.StatusOK, transcribeResponse{Raw: raw})
 		return

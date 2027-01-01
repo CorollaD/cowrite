@@ -149,7 +149,7 @@ func (s *Server) currentConfig() (aiConfig, error) {
 		c.Model = p.CurrentModel(c.Model)
 	}
 	if c.ProviderID != "" {
-		key, err := s.secrets.Get(c.ProviderID)
+		key, err := s.secrets.Get(chatSecret(c.ProviderID, c.BaseURL))
 		if err != nil {
 			return c, err
 		}
@@ -194,6 +194,17 @@ func (s *Server) handleSaveAIConfig(w http.ResponseWriter, r *http.Request) {
 	if p, ok := ai.FindProvider(req.ProviderID); ok && baseURL == "" {
 		baseURL = p.BaseURL
 	}
+	if req.ProviderID == ai.SelfHosted {
+		var err error
+		if baseURL, err = serverURL(req.BaseURL); err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error(), nil)
+			return
+		}
+		if err := s.saveOwn(ownChat, baseURL, req.Model); err != nil {
+			s.fail(w, http.StatusInternalServerError, "save ai config", err)
+			return
+		}
+	}
 
 	settings := map[string]string{
 		settingProviderID: req.ProviderID,
@@ -213,7 +224,7 @@ func (s *Server) handleSaveAIConfig(w http.ResponseWriter, r *http.Request) {
 	// An empty key means "leave what is stored alone", so that saving the
 	// model does not wipe a key the browser never sees.
 	if req.APIKey != "" && req.ProviderID != "" {
-		if err := s.secrets.Set(req.ProviderID, req.APIKey); err != nil {
+		if err := s.secrets.Set(chatSecret(req.ProviderID, baseURL), req.APIKey); err != nil {
 			s.fail(w, http.StatusInternalServerError, "save api key", err)
 			return
 		}
@@ -237,29 +248,46 @@ func (s *Server) handleDetectAI(w http.ResponseWriter, r *http.Request) {
 func settingModelFor(providerID string) string { return "ai.model." + providerID }
 
 // handleSavedAI reports what is stored for one provider, for switching to it.
+// Only the person's own servers differ between writing and ?use=voice.
 func (s *Server) handleSavedAI(w http.ResponseWriter, r *http.Request) {
 	p, ok := ai.FindProvider(r.URL.Query().Get("provider"))
 	if !ok {
 		s.fail(w, http.StatusNotFound, "没有这个服务商", nil)
 		return
 	}
-	key, err := s.secrets.Get(p.ID)
+	stored, address := ownServer{model: settingModelFor(p.ID), key: p.ID}, p.BaseURL
+	if p.ID == ai.SelfHosted {
+		stored = ownChat
+		if r.URL.Query().Get("use") == "voice" {
+			stored = ownVoice
+		}
+		var err error
+		if address, err = s.db.GetSetting(stored.url); err != nil {
+			s.fail(w, http.StatusInternalServerError, "read ai config", err)
+			return
+		}
+		stored.key = stored.secret(address)
+	}
+	key, err := s.secrets.Get(stored.key)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read api key", err)
 		return
 	}
-	model, err := s.db.GetSetting(settingModelFor(p.ID))
+	model, err := s.db.GetSetting(stored.model)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read ai config", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hasKey": key != "", "model": p.CurrentModel(model)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hasKey": key != "", "model": p.CurrentModel(model), "baseURL": address,
+	})
 }
 
 // draftAI reads settings that are still being filled in, and answers the
 // request itself if they are not usable. A key that was not typed again is
-// the stored one. The address is never taken from the request: that would
-// let it send a stored key anywhere.
+// the stored one. The address is not taken from the request, as that would
+// let it send a stored key anywhere, except for the person's own server,
+// whose key is stored by address.
 func (s *Server) draftAI(w http.ResponseWriter, r *http.Request) (cfg aiConfig, key string, ok bool) {
 	var req saveAIConfigRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -275,13 +303,19 @@ func (s *Server) draftAI(w http.ResponseWriter, r *http.Request) (cfg aiConfig, 
 	if req.ProviderID != cfg.ProviderID || cfg.BaseURL == "" {
 		cfg.BaseURL = p.BaseURL
 	}
+	if req.ProviderID == ai.SelfHosted {
+		if cfg.BaseURL, err = serverURL(req.BaseURL); err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error(), nil)
+			return cfg, "", false
+		}
+	}
 	cfg.ProviderID, cfg.Model = req.ProviderID, strings.TrimSpace(req.Model)
 	if cfg.ProviderID == "" || cfg.BaseURL == "" {
 		s.fail(w, http.StatusBadRequest, "先选一个服务商", nil)
 		return cfg, "", false
 	}
 	if key = strings.TrimSpace(req.APIKey); key == "" {
-		if key, err = s.secrets.Get(cfg.ProviderID); err != nil {
+		if key, err = s.secrets.Get(chatSecret(cfg.ProviderID, cfg.BaseURL)); err != nil {
 			s.fail(w, http.StatusInternalServerError, "read api key", err)
 			return cfg, "", false
 		}
@@ -394,7 +428,7 @@ func (s *Server) handleAIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := s.secrets.Get(cfg.ProviderID)
+	key, err := s.secrets.Get(chatSecret(cfg.ProviderID, cfg.BaseURL))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "read api key", err)
 		return

@@ -16,7 +16,12 @@ const (
 	AuthNone AuthKind = "none"
 	// AuthAPIKey is a key the user pastes in, held in the OS keyring.
 	AuthAPIKey AuthKind = "api_key"
+	// AuthOptional is a key that only some of these servers ask for.
+	AuthOptional AuthKind = "optional"
 )
+
+// SelfHosted is the provider whose address the person fills in.
+const SelfHosted = "selfhosted"
 
 // Quiet is the request field that keeps a reasoning model from thinking, or
 // from thinking long. There is no common one, and most providers refuse a
@@ -31,6 +36,9 @@ var (
 	QuietThinkingFalse = Quiet{"enable_thinking", false}
 	QuietEffortNone    = Quiet{"reasoning_effort", "none"}
 	QuietEffortLow     = Quiet{"reasoning_effort", "low"}
+	// QuietTemplate is what vLLM, SGLang and llama.cpp take, whatever the
+	// model; one whose template has no such switch ignores it.
+	QuietTemplate = Quiet{"chat_template_kwargs", map[string]bool{"enable_thinking": false}}
 )
 
 // Provider is one configurable endpoint.
@@ -103,6 +111,15 @@ var Catalog = []Provider{
 		Notes:   "同样本地运行，带图形界面，适合不想用命令行的用户。需要在软件里加载模型并启动本地服务。",
 		KeyURL:  "https://lmstudio.ai",
 		Chat:    true,
+	},
+	{
+		ID:     SelfHosted,
+		Name:   "自建服务",
+		Auth:   AuthOptional,
+		Custom: SelfHosted,
+		Notes:  "自己部署在服务器上的模型，接口要兼容 OpenAI，例如 vLLM、SGLang、llama.cpp，或转写用的 faster-whisper、FunASR。经过公网的请用 https，否则 Key 和内容都是明文传输。",
+		Chat:   true,
+		Voice:  true,
 	},
 	{
 		ID:      "deepseek",
