@@ -21,6 +21,7 @@ import (
 	"github.com/corollad/cowrite/internal/skill"
 	"github.com/corollad/cowrite/internal/store"
 	"github.com/corollad/cowrite/internal/toolset"
+	"github.com/corollad/cowrite/internal/voice"
 	"github.com/corollad/cowrite/internal/workspace"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -51,6 +52,10 @@ type Server struct {
 	fileMu    sync.Mutex        // held while an article's file is written or moved
 	oldTitles map[string]string // what links may still show, by article; under fileMu
 	releases  releaseCache
+
+	localASRMu sync.Mutex
+	localASR   *voice.LocalASR
+	localDL    localDownloadState
 }
 
 func New(cfg config.Config, ws *workspace.Workspace, db *store.DB, ix *index.Index, log *slog.Logger) *Server {
@@ -176,6 +181,8 @@ func (s *Server) Handler() http.Handler {
 			r.Put("/config", s.handleSaveVoiceConfig)
 			r.Post("/transcribe", s.handleTranscribe)
 			r.Post("/partial", s.handlePartial)
+			r.Get("/local/status", s.handleLocalVoiceStatus)
+			r.Post("/local/download", s.handleLocalVoiceDownload)
 		})
 		r.Get("/themes", s.handleListThemes)
 		r.Get("/sounds", s.handleListSounds)
@@ -236,6 +243,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	stopSweep := s.jobs.startSweeper(time.Minute)
 	defer stopSweep()
 	defer s.tools.Close()
+	defer s.closeLocalASR()
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()

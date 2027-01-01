@@ -13,7 +13,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 .PHONY: build test fmt run tidy vet release clean desktop desktop-dev desktop-test
 
 build:
-	$(GO) build -ldflags "$(LDFLAGS)" -o bin/cowrite ./cmd/cowrite
+	CGO_ENABLED=1 $(GO) build -ldflags "$(LDFLAGS)" -o bin/cowrite ./cmd/cowrite
 
 test:
 	$(GO) test ./...

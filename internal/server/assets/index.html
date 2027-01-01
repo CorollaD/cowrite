@@ -425,7 +425,7 @@
           <label>转写服务</label>
           <div class="pcards" id="vProviderCards"></div>
         </div>
-        <div class="field">
+        <div class="field" id="vKeyField">
           <label for="vKey">API Key</label>
           <input id="vKey" type="password" autocomplete="off" placeholder="留空则不修改">
         </div>
@@ -433,6 +433,14 @@
           <label for="vModel">转写模型</label>
           <input id="vModel" autocomplete="off" spellcheck="false" placeholder="例如 whisper-large-v3-turbo">
           <div id="vModelPicks"></div>
+        </div>
+        <div class="field" id="vLocalFields" hidden>
+          <label for="vLocalDir">本地模型目录（留空使用默认目录）</label>
+          <div class="row">
+            <input id="vLocalDir" autocomplete="off" spellcheck="false" placeholder="默认目录">
+            <button id="vLocalDownload" type="button">下载模型</button>
+          </div>
+          <div id="vLocalStatus" class="dlg-note" role="status"></div>
         </div>
         <div class="field" id="vVolcFields" hidden>
           <label for="vVolcAppId">AppID</label>

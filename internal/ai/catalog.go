@@ -73,6 +73,16 @@ type Provider struct {
 // The settings page can fetch the current list from the provider.
 var Catalog = []Provider{
 	{
+		ID:     "local",
+		Name:   "本地离线（SenseVoice）",
+		Auth:   AuthNone,
+		Custom: "local",
+		Free:   true,
+		Notes:  "完全本地离线运行，内置 Silero VAD 静音切分和 SenseVoice-Small (int8)，免费且音频不出本机。",
+		KeyURL: "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
+		Voice:  true,
+	},
+	{
 		ID:      "ollama",
 		Name:    "Ollama",
 		BaseURL: "http://127.0.0.1:11434/v1",

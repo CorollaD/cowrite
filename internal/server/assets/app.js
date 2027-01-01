@@ -1952,6 +1952,7 @@ $('#aiSave').onclick = async e => {
       apiKey: $('#vKey').value,
       volcAppId: $('#vVolcAppId').value.trim(),
       volcCluster: $('#vVolcCluster').value.trim(),
+      localModelDir: $('#vLocalDir').value.trim(),
     });
     $('#vKey').value = '';
     for (const save of settingsSavers) await save();
@@ -2285,6 +2286,7 @@ const micBtn = $('#mic'),
       rawToggle = $('#rawToggle'), rawText = $('#rawText');
 
 let recorder = null, chunks = [], recording = false;
+let localStatusTimer = null;
 
 async function loadVoice() {
   const r = await api('GET', '/voice/config');
@@ -2295,6 +2297,11 @@ async function loadVoice() {
   $('#vVocab').value = voiceCfg.vocabulary || '';
   $('#vVolcAppId').value = voiceCfg.volcAppId || '';
   $('#vVolcCluster').value = voiceCfg.volcCluster || '';
+  $('#vLocalDir').value = voiceCfg.localModelDir || '';
+  if (voiceCfg.localStatus?.modelDir) {
+    $('#vLocalDir').placeholder = voiceCfg.localStatus.modelDir;
+  }
+  renderLocalVoiceStatus(voiceCfg.localStatus, null);
   showVoiceProvider(voiceCfg.hasKey);
 }
 
@@ -2304,6 +2311,10 @@ async function pickVoiceProvider(p) {
   $('#vKey').value = '';
   $('#vModel').value = p.id === voiceCfg?.providerId ? voiceCfg.model : p.voiceModels?.[0] || '';
   showVoiceProvider(p.id === voiceCfg?.providerId && voiceCfg.hasKey);
+  if (p.custom === 'local') {
+    refreshLocalVoiceStatus();
+    return;
+  }
   // The key is shared with the writing model, so it may be there already.
   const r = await api('GET', '/ai/saved?provider=' + encodeURIComponent(p.id)).catch(() => null);
   if (r && pickedVoiceProvider === p.id) syncVoiceKeyHint(r.hasKey);
@@ -2313,10 +2324,15 @@ function showVoiceProvider(hasKey) {
   const p = providers.find(x => x.id === pickedVoiceProvider);
   renderCards($('#vProviderCards'), pickedVoiceProvider, pickVoiceProvider, canVoice);
   voicePicker.show(p?.voiceModels || []);
-  // Volcengine takes an appid/token/cluster triple instead of a model name.
+  // Volcengine takes an appid/token/cluster triple; local runs SenseVoice offline.
   const volc = p?.custom === 'volcengine';
+  const local = p?.custom === 'local';
   $('#vVolcFields').hidden = !volc;
-  $('#vModelField').hidden = volc;
+  $('#vLocalFields').hidden = !local;
+  $('#vModelField').hidden = volc || local;
+  $('#vKeyField').hidden = local;
+  if (local) refreshLocalVoiceStatus();
+  else stopLocalStatusPoll();
   syncVoiceKeyHint(hasKey);
 }
 
@@ -2325,19 +2341,214 @@ function syncVoiceKeyHint(hasKey) {
   $('#vKey').placeholder = hasKey ? T('已保存，留空则不修改') : volc ? T('粘贴 Access Token') : T('粘贴你的 API Key');
 }
 
+function stopLocalStatusPoll() {
+  if (localStatusTimer) {
+    clearTimeout(localStatusTimer);
+    localStatusTimer = null;
+  }
+}
+
+function renderLocalVoiceStatus(st, dl) {
+  const box = $('#vLocalStatus');
+  const btn = $('#vLocalDownload');
+  if (!box || !btn) return;
+  if (st?.modelDir) $('#vLocalDir').placeholder = st.modelDir;
+
+  if (dl?.downloading) {
+    btn.disabled = true;
+    btn.textContent = T('下载中…');
+    if (dl.stage === 'vad') {
+      box.textContent = T('正在下载静音切分模型（Silero VAD）…');
+    } else if (dl.stage === 'extract') {
+      box.textContent = T('正在解压模型文件…');
+    } else {
+      box.textContent = T`正在下载 SenseVoice-Small (int8) 模型（${dl.percent || 0}%）…`;
+    }
+    return;
+  }
+
+  btn.disabled = !st?.supported;
+  if (!st?.supported) {
+    btn.textContent = T('下载模型');
+    box.textContent = T('当前构建未开启 CGO，请使用 CGO_ENABLED=1 编译后使用本地离线识别。');
+    return;
+  }
+  if (dl?.stage === 'error' && dl.error) {
+    btn.textContent = T('重新下载');
+    box.textContent = T`下载失败：${fromServer(dl.error)}`;
+    return;
+  }
+  if (st.ready) {
+    btn.textContent = T('已下载');
+    btn.disabled = true;
+    box.textContent = T`模型已就绪（约 ${st.modelSizeMB} MB，目录：${st.modelDir}）`;
+    return;
+  }
+  btn.textContent = T('下载模型');
+  box.textContent = T('尚未下载模型（SenseVoice-Small int8 + Silero VAD，约 160 MB），点击右侧按钮一键下载。');
+}
+
+async function refreshLocalVoiceStatus() {
+  stopLocalStatusPoll();
+  const dir = $('#vLocalDir').value.trim();
+  const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
+  try {
+    const r = await api('GET', '/voice/local/status' + q);
+    renderLocalVoiceStatus(r.status, r.download);
+    if (r.download?.downloading && pickedVoiceProvider === 'local') {
+      localStatusTimer = setTimeout(refreshLocalVoiceStatus, 1000);
+    }
+  } catch (err) {
+    $('#vLocalStatus').textContent = err.message;
+  }
+}
+
+$('#vLocalDir').addEventListener('change', () => {
+  if (pickedVoiceProvider === 'local') refreshLocalVoiceStatus();
+});
+
+$('#vLocalDownload').onclick = async () => {
+  const dir = $('#vLocalDir').value.trim();
+  $('#vLocalDownload').disabled = true;
+  try {
+    const r = await api('POST', '/voice/local/download', { modelDir: dir });
+    renderLocalVoiceStatus(r.status, r.download);
+    if (r.download?.downloading) {
+      localStatusTimer = setTimeout(refreshLocalVoiceStatus, 1000);
+    }
+  } catch (err) {
+    $('#vLocalDownload').disabled = false;
+    $('#vLocalStatus').textContent = T`下载失败：${err.message}`;
+  }
+};
+
 // Chunks are transcribed while the recording is still running, so text
 // appears as someone speaks rather than only after they stop. Groq has no
 // streaming transcription endpoint, so the stream is built from short
 // segments instead.
 const CHUNK_MS = 4000;
+const LOCAL_WAV_RATE = 16000;
 
 let partials = [];      // transcribed text per finished chunk
 let pendingChunks = 0;  // chunk requests still in flight
 let recorderStream = null;
+let pcmCapture = null;  // active Web Audio PCM recorder for local offline ASR
 
 // Whether the person still wants to record. Opening the microphone takes a
 // moment, and the key may be up again before it is ready.
 let micWanted = false;
+
+// Encodes Float32 PCM chunks into a 16kHz mono 16-bit PCM WAV Blob so local
+// offline ASR can decode directly in Go without needing ffmpeg.
+function encodeWav16k(buffers, srcRate) {
+  let total = 0;
+  for (const b of buffers) total += b.length;
+  if (!total) return new Blob([], { type: 'audio/wav' });
+
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const b of buffers) {
+    merged.set(b, offset);
+    offset += b.length;
+  }
+
+  let mono = merged;
+  if (srcRate && srcRate !== LOCAL_WAV_RATE) {
+    const ratio = srcRate / LOCAL_WAV_RATE;
+    const outLen = Math.max(1, Math.round(merged.length / ratio));
+    mono = new Float32Array(outLen);
+    const last = merged.length - 1;
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      if (idx >= last) { mono[i] = merged[last]; continue; }
+      const frac = pos - idx;
+      mono[i] = merged[idx] * (1 - frac) + merged[idx + 1] * frac;
+    }
+  }
+
+  const dataBytes = mono.length * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (at, s) => { for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);               // PCM
+  view.setUint16(22, 1, true);               // mono
+  view.setUint32(24, LOCAL_WAV_RATE, true);  // 16kHz
+  view.setUint32(28, LOCAL_WAV_RATE * 2, true);
+  view.setUint16(32, 2, true);               // block align
+  view.setUint16(34, 16, true);              // 16-bit
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  let pos = 44;
+  for (let i = 0; i < mono.length; i++, pos += 2) {
+    const s = Math.max(-1, Math.min(1, mono[i]));
+    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function startLocalPCMRecorder(stream) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  const source = ctx.createMediaStreamSource(stream);
+  const processor = ctx.createScriptProcessor(4096, 1, 1);
+  // Keep ScriptProcessor alive without echoing mic audio to speakers.
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+
+  const allBuffers = [];
+  let cursor = 0;
+  let flushedAny = false;
+
+  processor.onaudioprocess = e => {
+    const ch = e.inputBuffer.getChannelData(0);
+    allBuffers.push(new Float32Array(ch));
+  };
+
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(ctx.destination);
+
+  const flushSlice = () => {
+    if (cursor >= allBuffers.length) return;
+    const slice = allBuffers.slice(cursor);
+    cursor = allBuffers.length;
+    const wav = encodeWav16k(slice, ctx.sampleRate);
+    if (wav.size > 44) {
+      flushedAny = true;
+      transcribeWavChunk(wav, partials.length);
+    }
+  };
+
+  const timer = setInterval(flushSlice, CHUNK_MS);
+
+  pcmCapture = {
+    async stop() {
+      clearInterval(timer);
+      // Only flush as a partial if we already streamed earlier slices; a short
+      // recording (< CHUNK_MS) is sent once as a single clip in finishRecording.
+      if (flushedAny) flushSlice();
+      try {
+        processor.disconnect();
+        source.disconnect();
+        mute.disconnect();
+      } catch {}
+      await ctx.close().catch(() => {});
+      if (recorderStream) {
+        recorderStream.getTracks().forEach(t => t.stop());
+        recorderStream = null;
+      }
+      const fallbackWav = encodeWav16k(allBuffers, ctx.sampleRate);
+      pcmCapture = null;
+      await finishRecording(fallbackWav, 'clip.wav');
+    },
+  };
+}
 
 async function startRecording() {
   if (recording || micWanted) return;
@@ -2353,24 +2564,29 @@ async function startRecording() {
     partials = [];
     pendingChunks = 0;
 
-    recorder = new MediaRecorder(recorderStream);
-    recorder.ondataavailable = e => {
-      if (!e.data.size) return;
-      chunks.push(e.data);
-      // Each slice is a standalone clip: transcribe it now.
-      transcribeChunk(e.data, partials.length);
-    };
-    recorder.onstop = async () => {
-      // Release the mic as soon as recording ends: a live indicator that
-      // outlasts the recording is alarming and rightly so.
-      recorderStream.getTracks().forEach(t => t.stop());
-      recorderStream = null;
-      await finishRecording();
-    };
+    if (voiceCfg?.providerId === 'local') {
+      recorder = null;
+      startLocalPCMRecorder(recorderStream);
+    } else {
+      recorder = new MediaRecorder(recorderStream);
+      recorder.ondataavailable = e => {
+        if (!e.data.size) return;
+        chunks.push(e.data);
+        // Each slice is a standalone clip: transcribe it now.
+        transcribeChunk(e.data, partials.length);
+      };
+      recorder.onstop = async () => {
+        // Release the mic as soon as recording ends: a live indicator that
+        // outlasts the recording is alarming and rightly so.
+        recorderStream.getTracks().forEach(t => t.stop());
+        recorderStream = null;
+        await finishRecording();
+      };
 
-    // timeslice makes MediaRecorder emit data periodically instead of
-    // once at the end.
-    recorder.start(CHUNK_MS);
+      // timeslice makes MediaRecorder emit data periodically instead of
+      // once at the end.
+      recorder.start(CHUNK_MS);
+    }
     recording = true;
     micBtn.classList.add('rec');
     setStatus(T('录音中…'));
@@ -2386,6 +2602,25 @@ async function startRecording() {
   } catch (err) {
     micWanted = false;
     toast(T('无法录音：') + err.message);
+  }
+}
+
+async function transcribeWavChunk(wavBlob, index) {
+  partials[index] = '';
+  pendingChunks++;
+  try {
+    const fd = new FormData();
+    fd.append('audio', wavBlob, 'chunk.wav');
+    const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.text) {
+      partials[index] = data.text;
+      showPartials();
+    }
+  } catch {
+    // A dropped chunk is not fatal: the final pass still has the audio.
+  } finally {
+    pendingChunks--;
   }
 }
 
@@ -2424,13 +2659,17 @@ function stopRecording() {
   if (!recording) return;
   recording = false;
   micBtn.classList.remove('rec');
-  recorder.stop();
   setStatus(T('整理中…'));
+  if (pcmCapture) {
+    pcmCapture.stop();
+  } else if (recorder) {
+    recorder.stop();
+  }
 }
 
 // finishRecording waits for the chunks still in flight, then cleans up the
 // assembled transcript in one pass rather than per chunk.
-async function finishRecording() {
+async function finishRecording(fallbackBlob = null, fallbackName = 'clip.webm') {
   resultTitle.textContent = T('整理中…');
 
   for (let i = 0; i < 60 && pendingChunks > 0; i++) {
@@ -2441,7 +2680,8 @@ async function finishRecording() {
   if (!transcript) {
     // Nothing came back from the chunks; fall back to sending the whole
     // recording, which also covers a clip shorter than one slice.
-    await sendAudio(new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' }));
+    const whole = fallbackBlob || new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
+    await sendAudio(whole, fallbackName);
     return;
   }
 
@@ -2532,11 +2772,11 @@ function streamCleanup(r, transcript) {
   });
 }
 
-async function sendAudio(blob) {
+async function sendAudio(blob, filename = 'clip.webm') {
   if (!blob.size) { setStatus(T('没有录到声音'), true); return; }
 
   const fd = new FormData();
-  fd.append('audio', blob, 'clip.webm');
+  fd.append('audio', blob, filename);
   // With text selected, a short recording is treated as an instruction
   // about it rather than prose to insert.
   const picked = selectionScope();

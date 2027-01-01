@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/corollad/cowrite/internal/ai"
 	"github.com/corollad/cowrite/internal/voice"
@@ -18,28 +20,51 @@ const (
 	settingVocabulary    = "voice.vocabulary"
 	// Volcengine authenticates with an appid/token/cluster triple rather
 	// than a single key, so it needs its own settings.
-	settingVolcAppID   = "voice.volc_appid"
-	settingVolcCluster = "voice.volc_cluster"
-	secretVolcToken    = "volcengine"
+	settingVolcAppID     = "voice.volc_appid"
+	settingVolcCluster   = "voice.volc_cluster"
+	settingLocalModelDir = "voice.local_model_dir"
+	secretVolcToken      = "volcengine"
 )
 
 // providerVolcengine is handled by a dedicated client: its ASR API is not
-// OpenAI-compatible.
-const providerVolcengine = "volcengine"
+// OpenAI-compatible. providerLocal runs offline via sherpa-onnx.
+const (
+	providerVolcengine = "volcengine"
+	providerLocal      = "local"
+)
+
+type localDownloadState struct {
+	mu       sync.Mutex
+	progress voice.DownloadProgress
+}
+
+func (d *localDownloadState) snapshot() voice.DownloadProgress {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.progress
+}
+
+func (d *localDownloadState) set(p voice.DownloadProgress) {
+	d.mu.Lock()
+	d.progress = p
+	d.mu.Unlock()
+}
 
 // maxAudioBytes caps an upload. A few minutes of opus is well under this;
 // the limit exists so a stray request cannot exhaust memory.
 const maxAudioBytes = 25 << 20
 
 type voiceConfig struct {
-	ProviderID  string `json:"providerId"`
-	BaseURL     string `json:"baseURL"`
-	Model       string `json:"model"`
-	Language    string `json:"language"`
-	Vocabulary  string `json:"vocabulary"`
-	HasKey      bool   `json:"hasKey"`
-	VolcAppID   string `json:"volcAppId"`
-	VolcCluster string `json:"volcCluster"`
+	ProviderID    string            `json:"providerId"`
+	BaseURL       string            `json:"baseURL"`
+	Model         string            `json:"model"`
+	Language      string            `json:"language"`
+	Vocabulary    string            `json:"vocabulary"`
+	HasKey        bool              `json:"hasKey"`
+	VolcAppID     string            `json:"volcAppId"`
+	VolcCluster   string            `json:"volcCluster"`
+	LocalModelDir string            `json:"localModelDir"`
+	LocalStatus   voice.ModelStatus `json:"localStatus"`
 }
 
 func (s *Server) voiceSettings() (voiceConfig, error) {
@@ -55,6 +80,7 @@ func (s *Server) voiceSettings() (voiceConfig, error) {
 		{settingVocabulary, &c.Vocabulary},
 		{settingVolcAppID, &c.VolcAppID},
 		{settingVolcCluster, &c.VolcCluster},
+		{settingLocalModelDir, &c.LocalModelDir},
 	} {
 		v, err := s.db.GetSetting(f.key)
 		if err != nil {
@@ -65,13 +91,14 @@ func (s *Server) voiceSettings() (voiceConfig, error) {
 	if p, ok := ai.FindProvider(c.ProviderID); ok {
 		c.Model = p.CurrentVoiceModel(c.Model)
 	}
-	if c.ProviderID != "" {
+	if c.ProviderID != "" && c.ProviderID != providerLocal {
 		key, err := s.secrets.Get(voiceSecretKey(c.ProviderID))
 		if err != nil {
 			return c, err
 		}
 		c.HasKey = key != ""
 	}
+	c.LocalStatus = voice.CheckModelStatus(c.LocalModelDir)
 	return c, nil
 }
 
@@ -88,14 +115,15 @@ func (s *Server) handleGetVoiceConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 type saveVoiceConfigRequest struct {
-	ProviderID  string `json:"providerId"`
-	BaseURL     string `json:"baseURL"`
-	Model       string `json:"model"`
-	Language    string `json:"language"`
-	Vocabulary  string `json:"vocabulary"`
-	APIKey      string `json:"apiKey"`
-	VolcAppID   string `json:"volcAppId"`
-	VolcCluster string `json:"volcCluster"`
+	ProviderID    string `json:"providerId"`
+	BaseURL       string `json:"baseURL"`
+	Model         string `json:"model"`
+	Language      string `json:"language"`
+	Vocabulary    string `json:"vocabulary"`
+	APIKey        string `json:"apiKey"`
+	VolcAppID     string `json:"volcAppId"`
+	VolcCluster   string `json:"volcCluster"`
+	LocalModelDir string `json:"localModelDir"`
 }
 
 func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +134,7 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.APIKey = strings.TrimSpace(req.APIKey)
+	req.LocalModelDir = strings.TrimSpace(req.LocalModelDir)
 	baseURL := req.BaseURL
 	if p, ok := ai.FindProvider(req.ProviderID); ok && baseURL == "" {
 		baseURL = p.BaseURL
@@ -118,17 +147,37 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		settingVocabulary:    req.Vocabulary,
 		settingVolcAppID:     req.VolcAppID,
 		settingVolcCluster:   req.VolcCluster,
+		settingLocalModelDir: req.LocalModelDir,
 	} {
 		if err := s.db.SetSetting(k, v); err != nil {
 			s.fail(w, http.StatusInternalServerError, "save voice config", err)
 			return
 		}
 	}
-	if req.APIKey != "" && req.ProviderID != "" {
+	if req.APIKey != "" && req.ProviderID != "" && req.ProviderID != providerLocal {
 		if err := s.secrets.Set(voiceSecretKey(req.ProviderID), req.APIKey); err != nil {
 			s.fail(w, http.StatusInternalServerError, "save api key", err)
 			return
 		}
+	}
+
+	// Reload or release the local recognizer if local settings changed.
+	if req.ProviderID != providerLocal {
+		s.closeLocalASR()
+	} else {
+		want := voice.DefaultLocalASRConfig(req.LocalModelDir)
+		want.Language = req.Language
+		want = want.Resolve()
+		s.localASRMu.Lock()
+		if s.localASR != nil {
+			cur := s.localASR.Config()
+			if cur.ModelPath != want.ModelPath || cur.TokensPath != want.TokensPath ||
+				cur.VADModelPath != want.VADModelPath || cur.Language != want.Language {
+				s.localASR.Close()
+				s.localASR = nil
+			}
+		}
+		s.localASRMu.Unlock()
 	}
 
 	cfg, err := s.voiceSettings()
@@ -137,6 +186,113 @@ func (s *Server) handleSaveVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) closeLocalASR() {
+	s.localASRMu.Lock()
+	defer s.localASRMu.Unlock()
+	if s.localASR != nil {
+		s.localASR.Close()
+		s.localASR = nil
+	}
+}
+
+// getLocalASR returns a globally reused LocalASR instance matching cfg,
+// initializing it lazily on first use.
+func (s *Server) getLocalASR(cfg voiceConfig) (*voice.LocalASR, error) {
+	want := voice.DefaultLocalASRConfig(cfg.LocalModelDir)
+	want.Language = cfg.Language
+	want = want.Resolve()
+
+	s.localASRMu.Lock()
+	defer s.localASRMu.Unlock()
+	if s.localASR != nil {
+		cur := s.localASR.Config()
+		if cur.ModelPath == want.ModelPath &&
+			cur.TokensPath == want.TokensPath &&
+			cur.VADModelPath == want.VADModelPath &&
+			cur.Language == want.Language {
+			return s.localASR, nil
+		}
+		s.localASR.Close()
+		s.localASR = nil
+	}
+	asr, err := voice.NewLocalASR(want)
+	if err != nil {
+		return nil, err
+	}
+	s.localASR = asr
+	return asr, nil
+}
+
+func (s *Server) handleLocalVoiceStatus(w http.ResponseWriter, r *http.Request) {
+	dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	if dir == "" {
+		if saved, err := s.db.GetSetting(settingLocalModelDir); err == nil {
+			dir = saved
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   voice.CheckModelStatus(dir),
+		"download": s.localDL.snapshot(),
+	})
+}
+
+func (s *Server) handleLocalVoiceDownload(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ModelDir string `json:"modelDir"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	dir := strings.TrimSpace(req.ModelDir)
+	if dir == "" {
+		if saved, err := s.db.GetSetting(settingLocalModelDir); err == nil {
+			dir = saved
+		}
+	}
+
+	s.localDL.mu.Lock()
+	if s.localDL.progress.Downloading {
+		prog := s.localDL.progress
+		s.localDL.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   voice.CheckModelStatus(dir),
+			"download": prog,
+		})
+		return
+	}
+	start := voice.DownloadProgress{
+		Downloading: true,
+		Stage:       "vad",
+	}
+	s.localDL.progress = start
+	s.localDL.mu.Unlock()
+
+	go func() {
+		err := voice.DownloadLocalModels(context.Background(), dir, func(p voice.DownloadProgress) {
+			s.localDL.set(p)
+		})
+		if err != nil {
+			s.localDL.set(voice.DownloadProgress{
+				Downloading: false,
+				Stage:       "error",
+				Err:         err.Error(),
+			})
+			return
+		}
+		s.closeLocalASR()
+		s.localDL.set(voice.DownloadProgress{
+			Downloading: false,
+			Stage:       "done",
+			Percent:     100,
+		})
+	}()
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":   voice.CheckModelStatus(dir),
+		"download": start,
+	})
 }
 
 type transcribeResponse struct {
@@ -157,7 +313,8 @@ func voiceSecretKey(providerID string) string {
 
 // ready reports whether a transcription service has been chosen.
 func (c voiceConfig) ready() bool {
-	return c.ProviderID != "" && (c.ProviderID == providerVolcengine || c.BaseURL != "")
+	return c.ProviderID != "" &&
+		(c.ProviderID == providerVolcengine || c.ProviderID == providerLocal || c.BaseURL != "")
 }
 
 // transcribeUpload transcribes the "audio" file of a parsed multipart
@@ -179,18 +336,29 @@ func (s *Server) transcribeUpload(w http.ResponseWriter, r *http.Request, cfg vo
 		s.fail(w, http.StatusRequestEntityTooLarge, "录音太长（上限 25MB）", nil)
 		return "", false
 	}
-	key, err := s.secrets.Get(voiceSecretKey(cfg.ProviderID))
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "read api key", err)
-		return "", false
+
+	var key string
+	if cfg.ProviderID != providerLocal {
+		key, err = s.secrets.Get(voiceSecretKey(cfg.ProviderID))
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "read api key", err)
+			return "", false
+		}
 	}
 
 	var raw string
-	if cfg.ProviderID == providerVolcengine {
+	switch cfg.ProviderID {
+	case providerVolcengine:
 		vc := &voice.Volcengine{AppID: cfg.VolcAppID, Token: key, Cluster: cfg.VolcCluster}
 		raw, err = vc.Transcribe(r.Context(), audio,
 			voice.FormatFromFilename(header.Filename), cfg.Language)
-	} else {
+	case providerLocal:
+		var asr *voice.LocalASR
+		asr, err = s.getLocalASR(cfg)
+		if err == nil {
+			raw, err = asr.Transcribe(r.Context(), audio, header.Filename)
+		}
+	default:
 		tr := &voice.Transcriber{BaseURL: cfg.BaseURL, APIKey: key, Model: cfg.Model}
 		raw, err = tr.Transcribe(r.Context(), audio, header.Filename, cfg.Language, cfg.Vocabulary)
 	}

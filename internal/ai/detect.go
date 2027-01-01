@@ -25,7 +25,7 @@ type Detected struct {
 func DetectLocal(ctx context.Context) []Detected {
 	candidates := make([]Provider, 0, len(Catalog))
 	for _, p := range Catalog {
-		if p.Auth == AuthNone {
+		if p.Auth == AuthNone && p.BaseURL != "" {
 			candidates = append(candidates, p)
 		}
 	}
