@@ -398,6 +398,40 @@ func (s *Server) handlePartial(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"text": raw})
 }
 
+type voiceCommandResponse struct {
+	// Text is what was heard, empty if nothing was.
+	Text string `json:"text"`
+	voice.Intent
+}
+
+// handleVoiceCommand transcribes a spoken command and tells what it asks
+// for. The page carries it out: most operations are its own, and one that
+// needs the model goes through /ai/run like any other.
+func (s *Server) handleVoiceCommand(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.voiceSettings()
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "read voice config", err)
+		return
+	}
+	if !cfg.ready() {
+		s.fail(w, http.StatusBadRequest, "语音尚未配置，请先在设置里选择转写服务", nil)
+		return
+	}
+	if err := r.ParseMultipartForm(maxAudioBytes); err != nil {
+		s.fail(w, http.StatusBadRequest, "读取音频失败", err)
+		return
+	}
+	raw, ok := s.transcribeUpload(w, r, cfg)
+	if !ok {
+		return
+	}
+	res := voiceCommandResponse{Text: strings.TrimSpace(raw)}
+	if res.Text != "" {
+		res.Intent = voice.ParseIntent(res.Text)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // handleTranscribe accepts recorded audio, transcribes it, and prepares the
 // cleanup pass as a streaming job.
 //

@@ -1302,6 +1302,9 @@ drawToc();
 
 // ---- 右侧写作搭档面板 ---------------------------------------------------
 
+// For spoken commands: the panel's buttons, and whatever else holds a result.
+export const assistant = { ask: prompt => openAIBox({ prompt }) };
+
 const partnerEl = $('#partner');
 if (partnerEl) {
   const pSugEl = $('#partnerSuggestion'),
@@ -1380,7 +1383,8 @@ if (partnerEl) {
     pSendBtn.disabled = running;
   }
 
-  async function runPartner(cmd, instruction = '') {
+  // whole runs polish and edit on the entire article despite a selection.
+  async function runPartner(cmd, instruction = '', { whole = false } = {}) {
     if (!app.current) { toast(T('先打开一篇文章')); return; }
     if (!aiReady()) {
       toast(T('AI 尚未配置，请先在设置里选择模型'));
@@ -1388,7 +1392,10 @@ if (partnerEl) {
       return;
     }
 
-    const refining = cmd === 'ask' && pState === 'done' && Boolean(pTextEl.textContent.trim());
+    // Newly selected text is what an edit is about, not the last suggestion.
+    const picked = cmd === 'edit' ? app.selectionScope()?.text : '';
+    const sameText = !picked || picked === (pAnchor?.range?.toString() ?? pAnchor?.raw);
+    const refining = (cmd === 'ask' || cmd === 'edit') && !whole && sameText && pState === 'done' && Boolean(pTextEl.textContent.trim());
     const prevOut = pTextEl.textContent.trim();
     stopPartner();
     await app.syncRichToEditor();
@@ -1403,8 +1410,8 @@ if (partnerEl) {
       text = prevOut;
       base = pBase;
       anchor = pAnchor;
-    } else if (cmd === 'polish') {
-      const sel = app.selectionScope();
+    } else if (cmd === 'polish' || cmd === 'edit') {
+      const sel = whole ? null : app.selectionScope();
       if (sel?.text?.trim()) {
         text = sel.range ? (await app.richSelectionMarkdown(sel.range) || sel.text) : sel.text;
         base = text;
@@ -1532,11 +1539,13 @@ if (partnerEl) {
       return;
     }
     await app.syncRichToEditor();
+    // A whole article is replaced only if nothing was written in it since.
+    const staleFull = anchor?.full && editor.value !== base;
     const staleRich = anchor?.range && (app.mode !== 'rich' || !richEl.contains(anchor.range.startContainer));
     const staleMd = !anchor?.full && !anchor?.append && anchor?.start !== undefined &&
       anchor.raw && editor.value.slice(anchor.start, anchor.end) !== anchor.raw;
     resetPartner();
-    if (staleRich || staleMd) {
+    if (staleFull || staleRich || staleMd) {
       try {
         await navigator.clipboard.writeText(out);
         toast(T('原来的位置已经变了，结果已复制到剪贴板'));
@@ -1556,4 +1565,36 @@ if (partnerEl) {
   $('#partnerTitleCmd')?.addEventListener('click', () => runPartner('title'));
   hooks.addEventListener('opened', resetPartner);
   hooks.addEventListener('left', resetPartner);
+
+  // Of the places a result can be, the one on top: the result panel, the AI
+  // box, then the partner. Each gives its buttons by what they do.
+  const shows = b => b && !b.hidden && !b.disabled ? b : null;
+  const aiAct = name => aiActsEl.querySelector(`[data-act="${name}"]`);
+  const holder = () => {
+    if ($('#result').classList.contains('show')) {
+      return {
+        running: false,   // discarding stops it as well
+        apply: $('#resultInsert'), discard: $('#resultDismiss'), stop: $('#resultStop'),
+        compare: $('#resultView').hidden ? null : $('#resultView [aria-pressed="false"]'),
+      };
+    }
+    if (!aiBox.hidden) {
+      return {
+        running: aiState === 'running',
+        apply: shows(aiAct('file')) || aiAct('insert'), discard: aiBox.querySelector('.ai-close'), stop: aiAct('stop'),
+        compare: aiViewEl.hidden ? null : aiViewEl.querySelector('[aria-pressed="false"]'),
+      };
+    }
+    if (pState === 'idle') return null;
+    return { running: pState === 'running', apply: pApplyBtn, discard: pDiscardBtn, stop: pStopBtn, compare: pPrevBtn };
+  };
+  Object.assign(assistant, {
+    run: runPartner,
+    press(what) {
+      const h = holder();
+      const b = shows(h?.[what === 'cancel' ? (h.running ? 'stop' : 'discard') : what]);
+      b?.click();
+      return Boolean(b);
+    },
+  });
 }

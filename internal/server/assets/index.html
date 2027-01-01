@@ -343,8 +343,10 @@
       </div>
     </div>
     <div class="partner-foot">
+      <button id="partnerHeard" class="partner-heard" type="button" title="听错了？点一下放进输入框修改" hidden></button>
       <div class="partner-input-wrap">
         <textarea id="partnerPrompt" rows="1" placeholder="问问写作搭档…" aria-label="问问写作搭档"></textarea>
+        <button id="partnerMic" class="icon partner-send" type="button" aria-pressed="false"><svg class="ico"><use href="#i-mic"/></svg></button>
         <button id="partnerSend" class="icon partner-send" type="button" title="发送"><svg class="ico"><use href="#i-send"/></svg></button>
       </div>
       <div class="partner-local-card">
@@ -898,5 +900,6 @@
 <script type="module" src="place.js"></script>
 <script type="module" src="library.js"></script>
 <script type="module" src="publish.js"></script>
+<script type="module" src="voice.js"></script>
 </body>
 </html>

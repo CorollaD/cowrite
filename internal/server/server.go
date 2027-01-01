@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 			r.Put("/config", s.handleSaveVoiceConfig)
 			r.Post("/transcribe", s.handleTranscribe)
 			r.Post("/partial", s.handlePartial)
+			r.Post("/command", s.handleVoiceCommand)
 			r.Get("/local/status", s.handleLocalVoiceStatus)
 			r.Post("/local/download", s.handleLocalVoiceDownload)
 		})

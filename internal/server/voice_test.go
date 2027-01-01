@@ -113,3 +113,52 @@ func TestLocalVoiceTranscribeReportsMissingModel(t *testing.T) {
 		t.Errorf("expected missing model hint, got: %s", rec.Body.String())
 	}
 }
+
+// A spoken command comes back as what was heard and what to do about it.
+func TestVoiceCommand(t *testing.T) {
+	heard := ""
+	asr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"text": heard})
+	}))
+	defer asr.Close()
+
+	env := newTestEnv(t)
+	send := func() *httptest.ResponseRecorder {
+		var mp bytes.Buffer
+		mw := multipart.NewWriter(&mp)
+		fw, err := mw.CreateFormFile("audio", "clip.wav")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fw.Write([]byte("RIFF"))
+		_ = mw.Close()
+		return env.do("POST", "/api/voice/command", mp.String(),
+			map[string]string{"Content-Type": mw.FormDataContentType()})
+	}
+
+	if rec := send(); rec.Code != http.StatusBadRequest {
+		t.Fatalf("without a transcription service = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	rec := env.do("PUT", "/api/voice/config", saveVoiceConfigRequest{
+		ProviderID: "groq", BaseURL: asr.URL, Model: "whisper", APIKey: "k",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save config: %d %s", rec.Code, rec.Body)
+	}
+
+	for said, want := range map[string]voiceCommandResponse{
+		"润色全文。":       {Text: "润色全文。", Intent: voice.Intent{Action: "polish", Whole: true}},
+		"打开《春日散记》。":   {Text: "打开《春日散记》。", Intent: voice.Intent{Action: "open", Arg: "春日散记"}},
+		"写一段关于春天的开头。": {Text: "写一段关于春天的开头。", Intent: voice.Intent{Action: "prompt"}},
+		"":            {},
+	} {
+		heard = said
+		rec := send()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%q = %d: %s", said, rec.Code, rec.Body)
+		}
+		if got := decode[voiceCommandResponse](t, rec); got != want {
+			t.Errorf("%q = %+v, want %+v", said, got, want)
+		}
+	}
+}

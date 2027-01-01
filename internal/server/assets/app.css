@@ -1752,6 +1752,14 @@ button[hidden], .seg[hidden], .diff-box[hidden], #resultText[hidden], #tabs[hidd
 #partnerPrompt::placeholder { color: var(--muted); }
 .partner-send { width: 28px; height: 28px; flex: none; border-radius: 6px; color: var(--muted); }
 .partner-send:hover { background: var(--tint); color: var(--accent); }
+#partnerMic.rec { background: var(--red); color: var(--bg); animation: pulse 1.2s infinite; }
+.partner-heard {
+  display: block; height: auto; padding: 0 2px; border: 0; background: transparent;
+  color: var(--muted); font-size: 12px; line-height: 1.5; text-align: left;
+  white-space: normal; word-break: break-word; max-height: 4.5em; overflow: hidden;
+}
+.partner-heard:hover { color: var(--text); background: transparent; }
+.partner-heard[hidden] { display: none; }
 .partner-local-card {
   display: flex; align-items: center; gap: 11px;
   padding: 10px 12px; border-radius: 8px;

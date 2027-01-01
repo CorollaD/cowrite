@@ -52,7 +52,7 @@ app.searchEl.addEventListener('keydown', e => {
   }
 });
 
-$('#footJump')?.addEventListener('click', palette);
+$('#footJump')?.addEventListener('click', () => palette());
 if (!/Mac/.test(navigator.platform)) {
   const k = $('#footJumpKey'), ico = $('#footJump .ico');
   if (k) k.textContent = 'Ctrl K';
@@ -170,7 +170,7 @@ const placeOf = p => app.treePath(p).map(app.dirTitle).join(' / ');
 const postChoice = group => p => ({ group, title: titleOf(p), sub: placeOf(p), run: () => app.open(p.id) });
 
 let searchTimer = 0;
-function palette() {
+export function palette(query = '') {
   choose(T('搜标题、正文或命令…'), (q, more) => {
     const commands = [
       ...(app.current ? HERE.map(command(T('当前文章'))) : []), ...COMMANDS.map(command(T('命令'))),
@@ -194,10 +194,10 @@ function palette() {
       ...byTitle.slice(0, 20).map(postChoice(T('文章'))),
       ...commands.filter(c => c.title.toLowerCase().includes(low) || c.keys.split(' ').some(k => k.startsWith(low))),
     ];
-  });
+  }, query);
 }
-hooks.addEventListener('palette', palette);
-$('#openPalette').onclick = palette;
+hooks.addEventListener('palette', () => palette());
+$('#openPalette').onclick = () => palette();
 if (!/Mac/.test(navigator.platform)) $('#openPalette').textContent = 'Ctrl K';
 
 addEventListener('keydown', e => {
@@ -817,7 +817,7 @@ function drawTemplates() {
   }
 }
 
-async function chooseTemplate(dir = '') {
+export async function chooseTemplate(dir = '') {
   let list;
   if (!await attempt(async () => { list = await api('GET', '/templates'); })) return;
   tplDir = dir;
@@ -867,7 +867,7 @@ $('#saveTemplate').onclick = async () => {
 
 const trashDlg = $('#trashDialog'), trashSearch = $('#trashSearch');
 trashSearch.oninput = () => attempt(drawTrash);
-async function showTrash() {
+export async function showTrash() {
   trashSearch.value = '';
   if (await attempt(drawTrash) && !trashDlg.open) trashDlg.showModal();
 }

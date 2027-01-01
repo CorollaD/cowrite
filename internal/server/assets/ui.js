@@ -83,10 +83,10 @@ ctx.addEventListener('keydown', e => {
 const dlg = $('#palette'), input = $('#palInput'), list = $('#palList');
 let source = null, shown = [], at = 0, seq = 0;
 
-export function choose(placeholder, from) {
+export function choose(placeholder, from, query = '') {
   source = from;
   input.placeholder = placeholder;
-  input.value = '';
+  input.value = query;
   if (!dlg.open) dlg.showModal();
   refresh();
 }

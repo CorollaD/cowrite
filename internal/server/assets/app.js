@@ -2145,7 +2145,8 @@ function setResult(state, note = '') {
 }
 
 // opts: instruction for the edit command, a skill to apply, and accept,
-// { label, run }, for what taking the result does instead of the usual.
+// { label, run }, for what taking the result does instead of the usual;
+// whole, to rewrite the entire article despite a selection.
 async function runCommand(id, opts = {}) {
   const cmd = commands.find(c => c.id === id);
   if (!cmd) return;
@@ -2153,7 +2154,8 @@ async function runCommand(id, opts = {}) {
   // The whole-article scopes read the markdown, which must include the
   // latest rich-text edits.
   await syncRichToEditor();
-  const scope = textFor(cmd.scope);
+  const scope = opts.whole && cmd.scope === 'selection'
+    ? { text: editor.value, start: 0, end: editor.value.length } : textFor(cmd.scope);
   if (!scope.text.trim()) { toast(T('没有可处理的文字')); return; }
   if (scope.range && !scope.append) {
     const md = await richSelectionMarkdown(scope.range);
@@ -2437,6 +2439,7 @@ let pcmCapture = null;  // active Web Audio PCM recorder for local offline ASR
 // Whether the person still wants to record. Opening the microphone takes a
 // moment, and the key may be up again before it is ready.
 let micWanted = false;
+let micTurn = 0;   // which start that is, as an earlier one may still be opening
 
 // Encodes Float32 PCM chunks into a 16kHz mono 16-bit PCM WAV Blob so local
 // offline ASR can decode directly in Go without needing ffmpeg.
@@ -2492,7 +2495,9 @@ function encodeWav16k(buffers, srcRate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
-function startLocalPCMRecorder(stream) {
+// onStop gets the whole recording. live also transcribes it in slices while
+// it is still running.
+function startLocalPCMRecorder(stream, { live, onStop }) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const ctx = new AudioCtx();
   const source = ctx.createMediaStreamSource(stream);
@@ -2525,37 +2530,42 @@ function startLocalPCMRecorder(stream) {
     }
   };
 
-  const timer = setInterval(flushSlice, CHUNK_MS);
+  const timer = live ? setInterval(flushSlice, CHUNK_MS) : 0;
 
   pcmCapture = {
-    async stop() {
+    async stop({ discard = false } = {}) {
       clearInterval(timer);
       // Only flush as a partial if we already streamed earlier slices; a short
       // recording (< CHUNK_MS) is sent once as a single clip in finishRecording.
-      if (flushedAny) flushSlice();
+      if (flushedAny && !discard) flushSlice();
       try {
         processor.disconnect();
         source.disconnect();
         mute.disconnect();
       } catch {}
+      stream.getTracks().forEach(t => t.stop());
+      if (recorderStream === stream) recorderStream = null;
       await ctx.close().catch(() => {});
-      if (recorderStream) {
-        recorderStream.getTracks().forEach(t => t.stop());
-        recorderStream = null;
-      }
+      if (discard) return;
       const fallbackWav = encodeWav16k(allBuffers, ctx.sampleRate);
-      pcmCapture = null;
-      await finishRecording(fallbackWav, 'clip.wav');
+      await onStop(fallbackWav, 'clip.wav');
     },
   };
 }
 
-async function startRecording() {
+// What is being recorded: a 'dictation' to write down, or a 'command' to
+// carry out.
+let recordingFor = 'dictation';
+
+async function startRecording(purpose = 'dictation') {
   if (recording || micWanted) return;
   micWanted = true;
+  recordingFor = purpose;
+  const command = purpose === 'command';
+  const turn = ++micTurn;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!micWanted) {
+    if (!micWanted || turn !== micTurn) {
       stream.getTracks().forEach(t => t.stop());
       return;
     }
@@ -2566,21 +2576,22 @@ async function startRecording() {
 
     if (voiceCfg?.providerId === 'local') {
       recorder = null;
-      startLocalPCMRecorder(recorderStream);
+      startLocalPCMRecorder(recorderStream, { live: !command, onStop: command ? sendCommand : finishRecording });
     } else {
       recorder = new MediaRecorder(recorderStream);
       recorder.ondataavailable = e => {
         if (!e.data.size) return;
         chunks.push(e.data);
         // Each slice is a standalone clip: transcribe it now.
-        transcribeChunk(e.data, partials.length);
+        if (!command) transcribeChunk(e.data, partials.length);
       };
       recorder.onstop = async () => {
         // Release the mic as soon as recording ends: a live indicator that
         // outlasts the recording is alarming and rightly so.
         recorderStream.getTracks().forEach(t => t.stop());
         recorderStream = null;
-        await finishRecording();
+        if (command) await sendCommand(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), 'clip.webm');
+        else await finishRecording();
       };
 
       // timeslice makes MediaRecorder emit data periodically instead of
@@ -2588,6 +2599,11 @@ async function startRecording() {
       recorder.start(CHUNK_MS);
     }
     recording = true;
+    if (command) {
+      // Whatever result is showing stays: the command may be about it.
+      emit('voice-state', { state: 'listening' });
+      return;
+    }
     micBtn.classList.add('rec');
     setStatus(T('录音中…'));
 
@@ -2600,27 +2616,29 @@ async function startRecording() {
     rawText.classList.remove('show');
     resultEl.classList.add('show');
   } catch (err) {
+    if (turn !== micTurn) return;
     micWanted = false;
     toast(T('无法录音：') + err.message);
   }
 }
 
 async function transcribeWavChunk(wavBlob, index) {
-  partials[index] = '';
+  const mine = partials;   // replaced when this recording is thrown away
+  mine[index] = '';
   pendingChunks++;
   try {
     const fd = new FormData();
     fd.append('audio', wavBlob, 'chunk.wav');
     const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.text) {
-      partials[index] = data.text;
+    if (res.ok && data.text && mine === partials) {
+      mine[index] = data.text;
       showPartials();
     }
   } catch {
     // A dropped chunk is not fatal: the final pass still has the audio.
   } finally {
-    pendingChunks--;
+    if (mine === partials) pendingChunks--;
   }
 }
 
@@ -2631,21 +2649,22 @@ async function transcribeChunk(blob, index) {
     ? blob
     : new Blob([chunks[0], blob], { type: recorder.mimeType || 'audio/webm' });
 
-  partials[index] = '';
+  const mine = partials;   // replaced when this recording is thrown away
+  mine[index] = '';
   pendingChunks++;
   try {
     const fd = new FormData();
     fd.append('audio', payload, 'chunk.webm');
     const res = await fetch('/api/voice/partial', { method: 'POST', body: fd });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.text) {
-      partials[index] = data.text;
+    if (res.ok && data.text && mine === partials) {
+      mine[index] = data.text;
       showPartials();
     }
   } catch {
     // A dropped chunk is not fatal: the final pass still has the audio.
   } finally {
-    pendingChunks--;
+    if (mine === partials) pendingChunks--;
   }
 }
 
@@ -2658,12 +2677,75 @@ function stopRecording() {
   micWanted = false;
   if (!recording) return;
   recording = false;
-  micBtn.classList.remove('rec');
-  setStatus(T('整理中…'));
+  if (recordingFor === 'command') {
+    emit('voice-state', { state: 'working' });
+  } else {
+    micBtn.classList.remove('rec');
+    setStatus(T('整理中…'));
+  }
   if (pcmCapture) {
-    pcmCapture.stop();
+    const capture = pcmCapture;
+    pcmCapture = null;
+    capture.stop();
   } else if (recorder) {
     recorder.stop();
+  }
+}
+
+// Throws away what is being recorded and lets go of the microphone.
+function cancelRecording() {
+  micWanted = false;
+  if (!recording) return;
+  recording = false;
+  partials = [];
+  pendingChunks = 0;
+  if (pcmCapture) {
+    const capture = pcmCapture;
+    pcmCapture = null;
+    capture.stop({ discard: true });
+  } else if (recorder) {
+    const stream = recorderStream;
+    recorderStream = null;
+    recorder.ondataavailable = null;
+    recorder.onstop = () => stream.getTracks().forEach(t => t.stop());
+    recorder.stop();
+  }
+  if (recordingFor === 'command') {
+    emit('voice-state', { state: 'idle' });
+  } else {
+    micBtn.classList.remove('rec');
+    resultText.style.opacity = '';
+    closeResult();
+    setStatus(dirty ? T('未保存') : T('已保存'));
+  }
+}
+
+// Has a spoken command understood; voice.js carries it out.
+async function sendCommand(blob, filename) {
+  try {
+    if (!blob.size) { toast(T('没有录到声音')); return; }
+    const fd = new FormData();
+    fd.append('audio', blob, filename);
+    const res = await fetch('/api/voice/command', { method: 'POST', body: fd });
+    const r = await res.json();
+    if (!res.ok) throw new Error(fromServer(r.error) || res.statusText);
+    if (r.text) emit('voice-command', { heard: r });
+    else toast(T('没有识别到内容'));
+  } catch (err) {
+    toast(T('语音指令失败：') + err.message);
+  } finally {
+    emit('voice-state', { state: 'idle' });
+  }
+}
+
+// Starts a spoken command. Without a transcription service there is nothing
+// to hear it with, so that leads to the settings instead.
+function startCommand() {
+  if (!voiceCfg?.providerId) {
+    toast(T('语音尚未配置，请先在设置里选择转写服务'));
+    openSettings('voice');
+  } else {
+    startRecording('command');
   }
 }
 
@@ -2851,7 +2933,7 @@ addEventListener('keydown', e => {
   if (e.code === 'F2' && !e.repeat && current) { e.preventDefault(); startRecording(); }
 });
 addEventListener('keyup', e => {
-  if (e.code === 'F2') { e.preventDefault(); stopRecording(); }
+  if (e.code === 'F2') { e.preventDefault(); if (recordingFor === 'dictation') stopRecording(); }
 });
 
 // Right-click the mic to jump straight to transcription settings.
@@ -4736,6 +4818,7 @@ export {
   open, openSettings, renderPreview, dropInherited, newPost, flush, changeFile, showChanged, moveFiles, refreshList, leaveArticle, deletePost, hidePost, deleteFolder, closeFolder,
   formatCommand, stripInline, escapeHTML, exec, restoreRich, inRichCell, richChanged, mdBlock,
   rich as richCommands, AFTER_CODE, showCaption, pendingPastes, setRichRange, loseScopeIn, selectionScope, cursorScope, richSelectionMarkdown, togglePalette, closePalettes,
+  startRecording, startCommand, stopRecording, cancelRecording, micWanted, recordingFor,
   insertImages, insertImagePath, uploadImage, runCommand, syncRichToEditor, approveTool, applyTextAt, replaceDocument, setSummaryAccept, setExpanded, moveExpanded, applyListView, treePath, inFolder, subDir, pageAt, dirTitle, namesIn, order,
   current, mode, dirty, edits, painter, allPosts, sections, isSection, emptyFolders, openedFolders, commands, aiCfg, providers, listView, POSTS_ROOT, theme, settingsSavers,
 };
