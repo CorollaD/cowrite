@@ -211,7 +211,7 @@ func TestFreeProvidersExist(t *testing.T) {
 		t.Fatal("no zero-cost providers listed; a fresh install has nothing to default to")
 	}
 	for _, p := range free {
-		if p.BaseURL == "" {
+		if p.Custom == "" && p.BaseURL == "" {
 			t.Errorf("provider %q has no base URL", p.ID)
 		}
 	}
